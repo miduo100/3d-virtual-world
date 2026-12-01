@@ -140,7 +140,11 @@ async function handleTeleportArrival(teleportToken) {
       localStorage.setItem('characterId', data.user?.characterId || '');
       localStorage.setItem('userInfo', JSON.stringify(data.user));
 
-      // ── 写入源世界角色配置（绝对URL，GLB/动画/武器直接跨域加载）──
+      // ── 写入源世界角色配置 ──
+      // 两条路径：
+      //   ① 新 token（引用式）：characterConfig.templateRef → 回源拉整行配置
+      //   ② 老 token（内联）：characterConfig 里直接带 glbUrl/animUrls/骨骼/音效
+      // 两条都要先清掉目标世界本地旧模板缓存，否则会串角色。
       const cc = data.characterConfig;
       if (cc) {
         const ANIM_KEYS = ['idle','walk','run','jump','attack1','attack2','attack3','hit','death',
@@ -149,25 +153,42 @@ async function handleTeleportArrival(teleportToken) {
         ANIM_KEYS.forEach(k => localStorage.removeItem('selectedTemplateAnim_' + k));
         localStorage.removeItem('selectedTemplateId');
         localStorage.removeItem('selectedTemplateSkillAnims');
-        // 写入源世界角色配置
-        if (cc.glbUrl)             localStorage.setItem('selectedTemplateGlbUrl',       cc.glbUrl);
-        if (cc.templateName)       localStorage.setItem('selectedTemplateName',         cc.templateName);
-        if (cc.modelHeight)        localStorage.setItem('selectedTemplateHeight',       cc.modelHeight);
-        if (cc.boneMapConfig)      localStorage.setItem('selectedTemplateBoneMap',      JSON.stringify(cc.boneMapConfig));
-        if (cc.weaponSocketConfig) localStorage.setItem('selectedTemplateWeaponSocket', JSON.stringify(cc.weaponSocketConfig));
-        if (cc.calibrationConfig)  localStorage.setItem('selectedTemplateCalibration',  JSON.stringify(cc.calibrationConfig));
-        if (cc.weaponConfig)       localStorage.setItem('selectedTemplateWeaponConfig', JSON.stringify(cc.weaponConfig));
-        if (cc.animUrls) {
-          ANIM_KEYS.forEach(k => {
-            if (cc.animUrls[k]) localStorage.setItem('selectedTemplateAnim_' + k, cc.animUrls[k]);
-          });
+
+        const _ref = cc.templateRef;
+        if (_ref && _ref.templateId && _ref.sourceWorldUrl && window.FedTemplateArrival) {
+          // ── ① 引用式：交给 fedTemplateArrival.js 回源拉取（内部三级降级，绝不抛异常）──
+          // ⚠️ 这里不能 abort 整个到达流程：拉取失败它会自己降级成「只有模型」或「默认角色」。
+          await window.FedTemplateArrival.apply(cc, data.token);
+          if (window.SelfContainedChar) window.SelfContainedChar.applyReceived(cc);
+          console.log('✅ [Teleport] 角色按引用载入完成:', JSON.stringify(_ref));
+        } else {
+          // ── ② 老 token：内联配置（绝对URL，GLB/动画/武器直接跨域加载）—— 原逻辑不动 ──
+          // 【2026-11-30】老 token 说明角色配置是内联带来的、没有模板引用。
+          // 必须清掉上一次联邦到达留下的 fedSource*，否则下一次传送会把**过期的引用**
+          // 一路透传下去（指向旧世界的旧模板），到那边拉到的是另一个角色。
+          if (window.FederationPayload && window.FederationPayload.clearFedSource) {
+            window.FederationPayload.clearFedSource();
+          }
+          // 写入源世界角色配置
+          if (cc.glbUrl)             localStorage.setItem('selectedTemplateGlbUrl',       cc.glbUrl);
+          if (cc.templateName)       localStorage.setItem('selectedTemplateName',         cc.templateName);
+          if (cc.modelHeight)        localStorage.setItem('selectedTemplateHeight',       cc.modelHeight);
+          if (cc.boneMapConfig)      localStorage.setItem('selectedTemplateBoneMap',      JSON.stringify(cc.boneMapConfig));
+          if (cc.weaponSocketConfig) localStorage.setItem('selectedTemplateWeaponSocket', JSON.stringify(cc.weaponSocketConfig));
+          if (cc.calibrationConfig)  localStorage.setItem('selectedTemplateCalibration',  JSON.stringify(cc.calibrationConfig));
+          if (cc.weaponConfig)       localStorage.setItem('selectedTemplateWeaponConfig', JSON.stringify(cc.weaponConfig));
+          if (cc.animUrls) {
+            ANIM_KEYS.forEach(k => {
+              if (cc.animUrls[k]) localStorage.setItem('selectedTemplateAnim_' + k, cc.animUrls[k]);
+            });
+          }
+          // 音效（绝对URL）：跨世界传递，实现在 soundFederation.js
+          const _sndCount = window.SoundFederation
+            ? window.SoundFederation.applyReceived(cc)
+            : { anim: 0, weapon: 0 };
+          if (window.SelfContainedChar) window.SelfContainedChar.applyReceived(cc);
+          console.log('✅ [Teleport] 角色配置已从源世界同步（内联）:', cc.sourceWorldUrl, '| GLB:', cc.glbUrl, '| 音效:', _sndCount.anim + '动作/' + _sndCount.weapon + '武器');
         }
-        // 音效（绝对URL）：跨世界传递，实现在 soundFederation.js
-        const _sndCount = window.SoundFederation
-          ? window.SoundFederation.applyReceived(cc)
-          : { anim: 0, weapon: 0 };
-        if (window.SelfContainedChar) window.SelfContainedChar.applyReceived(cc);
-        console.log('✅ [Teleport] 角色配置已从源世界同步:', cc.sourceWorldUrl, '| GLB:', cc.glbUrl, '| 音效:', _sndCount.anim + '动作/' + _sndCount.weapon + '武器');
       }
 
       // ── 写入源世界背包API信息（目标世界背包将直接读取源世界数据）──
@@ -198,6 +219,23 @@ async function handleTeleportArrival(teleportToken) {
         localStorage.removeItem('homeWorldToken');
       }
 
+      // ── 落地坐标：源世界在 token 的 context.position 里给的 ──
+      // null/缺失 = 「出生点模式」，落到本世界自己的 world_spawn_point（initializeGame 默认行为）
+      try {
+        const ap = data.context && data.context.position;
+        if (ap && [ap.x, ap.y, ap.z].every((v) => Number.isFinite(Number(v)))) {
+          sessionStorage.setItem('teleportArrival', JSON.stringify({
+            x: Number(ap.x), y: Number(ap.y), z: Number(ap.z)
+          }));
+          console.log('✅ [Teleport] 收到落地坐标:', ap);
+        } else {
+          sessionStorage.removeItem('teleportArrival');
+          console.log('✅ [Teleport] 未指定落地坐标，将使用本世界出生点');
+        }
+      } catch (e) {
+        console.warn('[Teleport] 解析落地坐标失败:', e);
+      }
+
       // 清除URL参数后初始化游戏
       const cleanUrl = window.location.origin + window.location.pathname;
       window.history.replaceState({}, document.title, cleanUrl);
@@ -222,6 +260,8 @@ async function handleTeleportArrival(teleportToken) {
     } else {
       // 传送验证失败，显示登录页
       console.warn('传送验证失败:', data.error);
+      // 清掉残留的落地坐标，避免玩家之后以游客/手动登录进来被拉到别处
+      try { sessionStorage.removeItem('teleportArrival'); } catch (_) {}
       // 清除URL参数
       window.history.replaceState({}, document.title, window.location.origin + window.location.pathname);
       showLoginScreen();
@@ -516,7 +556,23 @@ async function initializeGame() {
 
     // Create player controller at spawn position
     // Note: World will load spawn point asynchronously, but provides default position immediately
-    const spawnPosition = gameWorld.getSpawnPosition();
+    let spawnPosition = gameWorld.getSpawnPosition();
+    // 跨世界传送落地：源世界在联邦 token 里带了坐标就用它，没带（出生点模式）用本世界出生点。
+    // handleTeleportArrival 把坐标写进 sessionStorage，这里消费一次就删，
+    // 避免玩家之后手动刷新页面还被拉回那个坐标。
+    try {
+      const rawArrival = sessionStorage.getItem('teleportArrival');
+      if (rawArrival) {
+        sessionStorage.removeItem('teleportArrival');
+        const ap = JSON.parse(rawArrival);
+        if (ap && [ap.x, ap.y, ap.z].every((v) => Number.isFinite(Number(v)))) {
+          spawnPosition = { x: Number(ap.x), y: Number(ap.y), z: Number(ap.z) };
+          console.log('🎯 [Teleport] 使用跨世界落地坐标:', spawnPosition);
+        }
+      }
+    } catch (e) {
+      console.warn('[Teleport] 读取落地坐标失败，按出生点处理:', e);
+    }
     console.log('🎮 初始化玩家位置:', spawnPosition);
 
     // 读取已选角色模板 GLB 及所有MVP动画
@@ -669,14 +725,26 @@ async function initializeGame() {
     if (skipTemplateApi) {
       console.log('[main] 自包含角色包模式：跳过本地模板 API 补全，使用源世界动画');
     }
-    if (!skipTemplateApi && (selectedTemplateId || selectedGlbUrl)) {
+
+    // 【2026-11-30 引用式改造】联邦到达：角色配置来自源世界，已写进 localStorage。
+    // ⚠️ 这里必须跳过 loadTemplateFromApi —— 它内部有一段兜底反查（按 glbUrl 尾段匹配
+    //    **本世界**模板），两站 uploads 是同步的，同相对路径几乎必然命中，
+    //    然后用本世界的 bone_mapping_config / calibration_config / weapon_socket_config /
+    //    fit_config 硬覆盖刚拉来的源世界配置。这就是「同源保证」会被破坏的位置。
+    //    判据用 isActive()（有 fedSourceTemplateId 且未重选本地模板），刷新页面也成立。
+    const skipFederatedOverride = !!(window.FedTemplateArrival && window.FedTemplateArrival.isActive());
+    if (skipFederatedOverride) {
+      console.log('[main] 联邦到达：跳过本地模板 API 补全（防止本世界配置覆盖源世界配置）');
+    }
+
+    if (!skipTemplateApi && !skipFederatedOverride && (selectedTemplateId || selectedGlbUrl)) {
       try {
         _finalGlbUrl = await loadTemplateFromApi(selectedGlbUrl);
         console.log('✅ [main] 模板配置预加载完成，动画:', Object.keys(selectedAnimUrls).join('/') || '(无)');
       } catch (err) {
         console.warn('🚫 [main] 模板配置预加载失败，使用缓存:', err);
       }
-    } else if (!skipTemplateApi) {
+    } else if (!skipTemplateApi && !skipFederatedOverride) {
       console.log('[main] 未选择角色模板，跳过预加载，将使用默认外观');
     }
 
@@ -882,7 +950,9 @@ async function loadPortals() {
         portal.name,
         portal.source_position,
         portal.target_position,
-        portal.portal_type
+        portal.portal_type,
+        portal.target_world_url || null,
+        portal.target_world_name || null
       );
 
       // 【2026-09-16 修复】传送门 rotation/scale 持久化在 transform_overrides，
@@ -2353,6 +2423,13 @@ async function loadCharacterTemplates() {
 
           // 写入基础字段（过滤 null/undefined，避免存入字符串 "null"）
           localStorage.setItem('selectedTemplateId', template.id);
+          // 【2026-11-30 引用式改造】玩家在本世界手动选了模板 → 角色已归本世界所有，
+          // 必须清掉上一跳留下的「模板原始世界 + 模板ID」，否则下次传送还会去原始世界
+          // 拉一个玩家已经不再使用的角色。（federationUI.js buildTemplateRef 也有本地优先
+          // 的判断，这里是双保险，并顺手把 localStorage 里的过期标识清干净。）
+          if (window.FederationPayload && window.FederationPayload.clearFedSource) {
+            window.FederationPayload.clearFedSource();
+          }
           const validGlbUrl = (template.glb_url && template.glb_url !== 'null') ? template.glb_url : '';
           localStorage.setItem('selectedTemplateGlbUrl', validGlbUrl);
           localStorage.setItem('selectedTemplateName', template.name || '');

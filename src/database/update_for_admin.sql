@@ -43,12 +43,22 @@ BEGIN
         RAISE NOTICE 'Column source_position renamed to position';
     END IF;
     
-    -- 使target_position可为null
+    -- 使target_position可为null（跨服门的「出生点模式」= NULL）
     ALTER TABLE portals ALTER COLUMN target_position DROP NOT NULL;
+
+    -- 跨服门的目标世界名称（原先缺这列，「千鹤展厅」这类名字从未落库）
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name='portals' AND column_name='target_world_name'
+    ) THEN
+        ALTER TABLE portals ADD COLUMN target_world_name VARCHAR(100);
+    END IF;
 END $$;
 
 -- 创建第一个管理员账户（请修改用户名）
 -- 取消注释下面的行并修改用户名来创建管理员
 -- UPDATE users SET role = 'admin' WHERE username = 'your_admin_username';
 
-RAISE NOTICE '数据库更新完成！';
+-- ⚠️ 原写法把 RAISE NOTICE 放在 DO $$ 块外面，整个文件跑到底会语法报错
+-- （前面已提交的语句不受影响）。这里包进 DO 块。
+DO $$ BEGIN RAISE NOTICE '数据库更新完成！'; END $$;

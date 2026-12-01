@@ -203,7 +203,8 @@ app.use('/api/shop', apiWriteGuard.forMount('/api/shop'), shopRoutes);
 app.use('/api/plot', apiWriteGuard.forMount('/api/plot'), plotRoutes);
 app.use('/api/skills', apiWriteGuard.forMount('/api/skills'), skillRoutes);
 app.use('/api/monster', apiWriteGuard.forMount('/api/monster'), monsterRoutes);
-app.use('/api/portal', portalRoutes);
+// 安全修复：portal 纳入写守卫。玩家操作由 apiWriteGuard.PATH_RULES 放行（含 /use 跨世界传送入口）
+app.use('/api/portal', apiWriteGuard.forMount('/api/portal'), portalRoutes);
 app.use('/api/admin-auth', adminAuthRoutes);  // 管理员认证路由
 app.use('/api/admin', adminRoutes);  // 管理后台路由（需要管理员认证）
 app.use('/api/admin/maintenance', adminMaintenanceRoutes);  // 维护工具路由
@@ -607,6 +608,15 @@ async function start() {
     } catch (dbError) {
       dbInitIssues.push({ step: 'initializeDatabase', error: dbError.message });
       console.error('❌ 数据库初始化失败（继续启动）:', dbError.message);
+    }
+
+    // portals 表列懒迁移（幂等）：show_in_list / target_world_name / target_position 可空
+    // 放在启动期跑，保证老库升级代码后玩家端读 target_world_name 时列已存在
+    try {
+      const { ensurePortalColumns } = require('./database/ensurePortalColumns');
+      await ensurePortalColumns();
+    } catch (e) {
+      console.error('❌ portals 列迁移失败（继续启动）:', e.message);
     }
 
     try {

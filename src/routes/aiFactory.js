@@ -22,9 +22,11 @@ const storage = multer.diskStorage({
         cb(null, dir);
     },
     filename: (req, file, cb) => {
-        const charId = req.body.characterId || 'unknown';
+        // 安全修复：清洗用户可控的文件名片段，防路径穿越写
+        const safeSeg = (s) => String(s || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+        const charId = safeSeg(req.body.characterId) || 'unknown';
         const ext = path.extname(file.originalname).toLowerCase();
-        const name = path.basename(file.originalname, ext);
+        const name = safeSeg(path.basename(file.originalname, ext)) || 'model';
         cb(null, `${charId}_${name}_${Date.now()}${ext}`);
     }
 });
@@ -333,11 +335,21 @@ router.post('/generate', async (req, res) => {
             fs.mkdirSync(animDir, { recursive: true });
         }
         
+        // 安全修复：清洗用户可控的路径片段，防路径穿越写
+        const safeAnimSeg = (s) => String(s || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+        const safeCharId = safeAnimSeg(characterId);
+        const safeMotion = safeAnimSeg(motionKey);
+        if (!safeCharId || !safeMotion) {
+            return res.status(400).json({ success: false, message: 'characterId/motionKey 参数非法' });
+        }
         // 生成文件名
-        const animFileName = `${characterId}_${motionKey}_${Date.now()}.glb`;
+        const animFileName = `${safeCharId}_${safeMotion}_${Date.now()}.glb`;
         const animUrl = `/uploads/character-templates/${animFileName}`;
-        const animPath = path.join(animDir, animFileName);
-        
+        const animPath = path.resolve(animDir, animFileName);
+        if (!animPath.startsWith(path.resolve(animDir) + path.sep)) {
+            return res.status(400).json({ success: false, message: '无效的路径' });
+        }
+
         // 复制模型文件作为动画文件（实际项目中这里应该调用AI服务生成动画）
         // 目前先复制T-Pose模型作为占位
         fs.copyFileSync(modelPath, animPath);

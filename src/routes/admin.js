@@ -70,8 +70,9 @@ router.delete('/users/:userId', async (req, res) => {
     await client.query('UPDATE world_drops SET picked_by = NULL WHERE picked_by = $1', [userId]);
     await client.query('UPDATE reward_codes SET claimed_by = NULL WHERE claimed_by = $1', [userId]);
     await client.query('UPDATE portals SET created_by = NULL WHERE created_by = $1', [userId]);
-    await client.query('UPDATE ai_provider_configs SET updated_by = NULL WHERE updated_by = $1', [userId]);
-    await client.query('UPDATE ai_provider_audit_log SET changed_by = NULL WHERE changed_by = $1', [userId]);
+    // 安全修复：删除两条 ai_provider_* 的 UPDATE —— updated_by/changed_by 都是 integer(引用 admin_users)，
+    // 传用户 uuid 会触发 invalid input syntax for type integer，导致整个删除事务回滚（管理员删不掉任何用户）
+    // ai_provider_configs.updated_by (db_export.sql:570) 与 ai_provider_audit_log.changed_by (:533) 同型，一并移除
 
     // 删除用户的角色（其余表均有 ON DELETE CASCADE 自动清理）
     await client.query('DELETE FROM characters WHERE user_id = $1', [userId]);
@@ -154,10 +155,12 @@ router.post('/portals', async (req, res) => {
       position,
       target_position,
       target_world_url,
+      target_world_name,
       required_level,
       cooldown_seconds,
       description,
-      show_in_list
+      show_in_list,
+      is_active
     } = req.body;
 
     // 验证必填字段
@@ -184,21 +187,25 @@ router.post('/portals', async (req, res) => {
 
     const result = await query(`
       INSERT INTO portals (
-        name, description, source_position, target_position, target_world_url,
-        portal_type, is_bidirectional, cooldown_seconds, required_level, show_in_list
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        name, description, source_position, target_position, target_world_url, target_world_name,
+        portal_type, is_bidirectional, cooldown_seconds, required_level, show_in_list, is_active
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
       RETURNING id
     `, [
       name,
       description || '',
       JSON.stringify(position),
+      // 跨服门的「出生点模式」= NULL；「指定坐标」= 对象。本地门必有值（上面已校验）
       target_position ? JSON.stringify(target_position) : null,
       target_world_url || null,
+      target_world_name || null,
       portal_type,
-      true,
+      // 跨服门是单向的（传过去就传过去了，不会在对方世界自动生成返程门）
+      portal_type === 'local',
       cooldown_seconds || 0,
       required_level || 1,
-      show_in_list !== false
+      show_in_list !== false,
+      is_active !== false
     ]);
 
     res.json({
@@ -223,10 +230,12 @@ router.put('/portals/:portalId', async (req, res) => {
       position,
       target_position,
       target_world_url,
+      target_world_name,
       required_level,
       cooldown_seconds,
       description,
-      show_in_list
+      show_in_list,
+      is_active
     } = req.body;
 
     await ensureShowInListColumn();
@@ -242,8 +251,10 @@ router.put('/portals/:portalId', async (req, res) => {
         is_bidirectional = $7,
         cooldown_seconds = $8,
         required_level = $9,
-        show_in_list = $10
-      WHERE id = $11
+        show_in_list = $10,
+        target_world_name = $11,
+        is_active = $12
+      WHERE id = $13
     `, [
       name,
       description || '',
@@ -251,10 +262,12 @@ router.put('/portals/:portalId', async (req, res) => {
       target_position ? JSON.stringify(target_position) : null,
       target_world_url || null,
       portal_type,
-      true,
+      portal_type === 'local',
       cooldown_seconds || 0,
       required_level || 1,
       show_in_list !== false,
+      target_world_name || null,
+      is_active !== false,
       portalId
     ]);
 

@@ -34,13 +34,13 @@ const upload = multer({
     files: 20
   },
   fileFilter: (req, file, cb) => {
-    const allowed = /jpg|jpeg|png|gif|webp|svg/;
+    const allowed = /jpg|jpeg|png|gif|webp/;  // 安全修复：移除 svg（内嵌脚本可执行）；口径与原版一致，匹配 path.extname 返回值
     const extOk = allowed.test(path.extname(file.originalname).toLowerCase());
     const mimeOk = file.mimetype.startsWith('image/');
     if (extOk && mimeOk) {
       cb(null, true);
     } else {
-      cb(new Error('只支持图片格式：JPG、PNG、GIF、WEBP、SVG'));
+      cb(new Error('只支持图片格式：JPG、PNG、GIF、WEBP'));
     }
   }
 });
@@ -107,7 +107,7 @@ router.get('/images', async (req, res) => {
     await fs.mkdir(uploadDir, { recursive: true });
     
     const files = await fs.readdir(uploadDir);
-    const imageFiles = files.filter(f => /\.(jpg|jpeg|png|gif|webp|svg)$/i.test(f));
+    const imageFiles = files.filter(f => /\.(jpg|jpeg|png|gif|webp)$/i.test(f));
     
     const images = await Promise.all(imageFiles.map(async filename => {
       try {
@@ -142,7 +142,7 @@ router.delete('/images/:filename', async (req, res) => {
     const { filename } = req.params;
     
     // 安全校验：只允许删除图片格式文件，防止路径穿越
-    if (!/^img-[\w-]+\.(jpg|jpeg|png|gif|webp|svg)$/i.test(filename)) {
+    if (!/^img-[\w-]+\.(jpg|jpeg|png|gif|webp)$/i.test(filename)) {
       return res.status(400).json({ success: false, error: '无效的文件名' });
     }
 

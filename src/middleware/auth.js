@@ -19,6 +19,9 @@ function authenticateToken(req, res, next) {
       return res.status(403).json({ error: '无效的token' });
     }
     req.user = user;
+    // 安全修复：portal.js 等处用 req.userId（此前只设 req.user，导致 created_by 恒 null、
+    // 玩家删不掉自己建的传送门）。与 req.user.userId 同源，不改 JWT payload 结构。
+    req.userId = user.userId;
 
     // 滑动续期：剩余有效期不足 1 天时签发新 token（7 天），
     // 前端 api.js 读取 X-Renewed-Token 响应头更新 localStorage，

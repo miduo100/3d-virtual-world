@@ -15,12 +15,15 @@ const { query } = require('../database/db');
 const { parseJsonValue } = require('../utils/jsonValue');
 const jwt = require('jsonwebtoken');
 const { v4: uuidv4 } = require('uuid');
+const crypto = require('crypto');
+const axios = require('axios');
 const { authenticateToken } = require('../middleware/auth');
 const { authenticateAdminToken } = require('../middleware/adminAuth');
 const trustManager = require('../services/federationTrustManager');
 const { upsertTrustedWorld, endpointKey, backfillEndpointKeys } = require('../services/trustedWorldStore');
 const { checkRegistration } = require('../services/worldReachabilityChecker');
 const { findOrCreateFederatedUser } = require('../services/federationUserProvisioner');
+const { loadTemplateBundle } = require('../services/federatedTemplateBundle');
 
 // 初始化联邦系统
 let federationSystem = null;
@@ -629,6 +632,439 @@ function securityCheck(req, res, next) {
   next();
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// 联邦角色「引用式」接口（2026-11-30 新增）
+//
+// 背景：传送 token 里原先打包角色完整配置（GLB + 17 段动画 + 骨骼映射 + 音效），
+// 而 token 走 URL 参数 → 长度随骨骼数线性膨胀（0 骨 6KB / 67 骨 9.7KB），
+// 超 Nginx 8K 上限回程直接 414，玩家被困在目标世界无法返回。
+// 改造后 token 只带 { sourceWorldUrl, templateId }，目标世界按需回源拉整行记录。
+//
+// 为什么是两个接口（一个给浏览器、一个给服务器）：
+//   签名必须用**调用方私钥**，而私钥只在服务器上。浏览器拿不到私钥，所以：
+//     ① 浏览器 → 自己的服务器（同源、玩家 JWT）：POST /fetch-character-template
+//     ② 自己的服务器 → 源世界（服务端到服务端、RSA 签名）：GET /character-template/:id
+//
+// 本段是**纯新增**：不修改任何既有路由，老 token（内联 characterConfig）继续走老路径。
+// ═══════════════════════════════════════════════════════════════════════════
+
+const FED_TEMPLATE_TIMEOUT_MS = 3000;          // 回源超时：3s 后一律走降级，绝不拖住进世界
+const FED_TEMPLATE_TS_TOLERANCE = 60;          // 时间戳允许偏差（秒），防重放
+const FED_TEMPLATE_CACHE_TTL_MS = 30 * 60 * 1000; // 服务端缓存兜底上限（版本键是 glbHash）
+const FED_TEMPLATE_CACHE_MAX = 200;            // 缓存条目上限，防内存无界增长
+const FED_TEMPLATE_RATE_LIMIT = 300;           // 独立限速桶（次/分钟）
+const FED_TEMPLATE_RATE_WINDOW = 60 * 1000;
+
+// 拉模板专用限速桶。
+// ⚠️ 刻意不复用 securityCheck：那个桶是**所有联邦接口共用 60 次/分/IP**，
+//    而回源请求的 IP 是对方世界服务器 —— 多人同时传送会互相挤占，
+//    还会连带把 sync-user / handshake 打到 429。
+const _fedTemplateHits = new Map();   // ip -> { count, windowStart }
+// 目标世界侧的模板缓存：`实际拨通的源世界地址|templateId` -> { data, at }
+// key 里带地址是必须的：同一 templateId 在不同源世界的资源绝对地址不同。
+const _fedTemplateCache = new Map();
+
+function fedTemplateRateLimit(req, res, next) {
+  const ip = req.ip || req.connection.remoteAddress || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const rec = _fedTemplateHits.get(ip);
+
+  if (!rec || now - rec.windowStart > FED_TEMPLATE_RATE_WINDOW) {
+    _fedTemplateHits.set(ip, { count: 1, windowStart: now });
+    // 顺带清理过期桶（只在桶数量偏大时做，避免每请求都遍历）
+    if (_fedTemplateHits.size > 500) {
+      for (const [k, v] of _fedTemplateHits) {
+        if (now - v.windowStart > FED_TEMPLATE_RATE_WINDOW) _fedTemplateHits.delete(k);
+      }
+    }
+    return next();
+  }
+
+  rec.count++;
+  if (rec.count > FED_TEMPLATE_RATE_LIMIT) {
+    return res.status(429).json({
+      success: false,
+      code: 'FEDERATION_RATE_LIMITED',
+      error: '请求过于频繁，请稍后再试'
+    });
+  }
+  next();
+}
+
+/** 签名原文：`${templateId}|${worldId}|${ts}`（两端必须逐字节一致） */
+function fedSignPayload(templateId, worldId, ts) {
+  return `${templateId}|${worldId}|${ts}`;
+}
+
+/** 用本世界私钥签名（调用方 = 目标世界） */
+function signFedTemplateRequest(templateId, worldId, ts) {
+  const buf = crypto.sign('sha256', Buffer.from(fedSignPayload(templateId, worldId, ts), 'utf8'), federationSystem.privateKey);
+  return buf.toString('base64url');
+}
+
+/** 用调用方世界公钥验签（被调用方 = 源世界） */
+function verifyFedTemplateSignature(templateId, worldId, ts, sig, publicKey) {
+  try {
+    if (!publicKey) return false;
+    // 容错：标准 base64 的 +/ 被 URL 编码后可能原样传过来
+    const normalized = String(sig).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const sigBuf = Buffer.from(normalized, 'base64url');
+    return crypto.verify('sha256', Buffer.from(fedSignPayload(templateId, worldId, ts), 'utf8'), publicKey, sigBuf);
+  } catch (e) {
+    return false;
+  }
+}
+
+/** 在本世界信任表里按地址找世界（端点头比对：忽略协议、尾斜杠，比端口） */
+function findTrustedWorldByUrl(url) {
+  const want = endpointKey(String(url || '').trim());
+  if (!want) return null;
+  for (const w of federationSystem.trustedWorlds.values()) {
+    const k = endpointKey(w.worldUrl) || String(w.worldUrl || '');
+    if (k === want) return w;
+  }
+  return null;
+}
+
+/**
+ * 这个地址是不是「本世界自己」？
+ *
+ * 为什么必须单独判：角色模板本来就归本世界所有时，玩家 A→B→A 回来，
+ * B 透传的 templateRef 仍然指向 A（这是**正确**的多跳行为，不漂移）。
+ * 但 A 的信任表里没有自己 —— 按常规 SSRF 白名单会被自己拒掉，
+ * 降级成「只有模型」，表现就是回程角色没有动作（2026-11-30 生产实测踩到）。
+ *
+ * 两个判据：① 等于本世界配置的 worldUrl；② 等于本次请求的 Host
+ * （世界可能通过多个域名/IP 访问，浏览器用的那个 origin 一定会出现在 Host 里）。
+ */
+function isSelfEndpoint(url, req) {
+  const want = endpointKey(String(url || '').trim());
+  if (!want) return false;
+  const selfKey = endpointKey(federationSystem.worldUrl);
+  if (selfKey && want === selfKey) return true;
+  const hostKey = req && req.get ? endpointKey(`http://${req.get('host') || ''}`) : null;
+  return !!(hostKey && want === hostKey);
+}
+
+/** 相对资源路径 → 绝对 URL（绝对地址 / 协议相对地址原样保留） */
+function absolutizeUrl(u, base) {
+  if (typeof u !== 'string') return u;
+  const s = u.trim();
+  if (!s || s === 'null') return u;
+  if (/^https?:\/\//i.test(s)) return s;
+  const root = base.replace(/\/+$/, '');
+  if (s.startsWith('//')) return root.replace(/^https?:/i, '') + s;
+  if (s.startsWith('/')) return root + s;
+  return root + '/' + s;
+}
+
+/**
+ * 音效字典绝对化：值可能是 string / string[] / {url} / {urls:[]} / {synth:{...}}。
+ * **绝不改动非 URL 结构** —— `{ synth: {...} }` 是合成音参数，改了就没声音。
+ */
+function absolutizeSoundDict(dict, base) {
+  const out = {};
+  Object.keys(dict || {}).forEach(k => {
+    const v = dict[k];
+    if (typeof v === 'string') {
+      out[k] = absolutizeUrl(v, base);
+    } else if (Array.isArray(v)) {
+      out[k] = v.map(x => (typeof x === 'string' ? absolutizeUrl(x, base) : x));
+    } else if (v && typeof v === 'object') {
+      const copy = Object.assign({}, v);
+      if (typeof copy.url === 'string') copy.url = absolutizeUrl(copy.url, base);
+      if (Array.isArray(copy.urls)) copy.urls = copy.urls.map(x => (typeof x === 'string' ? absolutizeUrl(x, base) : x));
+      out[k] = copy;
+    } else {
+      out[k] = v;
+    }
+  });
+  return out;
+}
+
+/**
+ * 把模板包里所有资源地址变成绝对地址。
+ * 用的是**实际拨通了的源世界地址**（不是源世界自报的 worldUrl）——
+ * 源世界后台配错域名 / 换过域名时，自报地址可能是死链，而拨通地址一定可达。
+ */
+function absolutizeTemplate(template, base) {
+  if (!template) return template;
+  const t = Object.assign({}, template);
+  t.glbUrl = template.glbUrl ? absolutizeUrl(template.glbUrl, base) : null;
+  t.thumbnailUrl = template.thumbnailUrl ? absolutizeUrl(template.thumbnailUrl, base) : null;
+  t.animUrls = {};
+  Object.keys(template.animUrls || {}).forEach(k => {
+    t.animUrls[k] = absolutizeUrl(template.animUrls[k], base);
+  });
+  if (template.weaponConfig && typeof template.weaponConfig === 'object') {
+    t.weaponConfig = Object.assign({}, template.weaponConfig);
+    if (typeof t.weaponConfig.glb_url === 'string') {
+      t.weaponConfig.glb_url = absolutizeUrl(t.weaponConfig.glb_url, base);
+    }
+  }
+  t.anim_sounds = absolutizeSoundDict(template.anim_sounds, base);
+  t.weapon_sounds = absolutizeSoundDict(template.weapon_sounds, base);
+  return t;
+}
+
+/**
+ * ① 源世界侧：按模板 ID 返回整行配置（服务端到服务端调用）
+ *
+ * 四重鉴权，缺一不可：
+ *   1. worldId ∈ federationSystem.trustedWorlds（**内存 Map**，不查表）
+ *      —— trustedWorlds 是启动时从表载入、握手后即时更新的；直接查表会漏掉
+ *         「刚握手还没落库」或「要重启才重载」的世界。
+ *   2. sig = 调用方私钥对 `${templateId}|${worldId}|${ts}` 的签名，用该世界公钥验
+ *      —— worldId 是调用方**自称**的，任何人都能伪造，签名才能证明身份。
+ *   3. |now - ts| ≤ 60 秒（防重放）
+ *   4. 独立限速桶（中间件，先于以上三步执行）
+ *
+ * 身份放 query 而非 header：服务端到服务端不受 CORS 约束，放 query 便于 curl 调试，
+ * 也不会被 Access-Control-Allow-Headers 白名单卡住。
+ */
+router.get('/character-template/:templateId', fedTemplateRateLimit, async (req, res) => {
+  try {
+    if (!federationSystem) {
+      return res.status(503).json({ success: false, error: '联邦系统未初始化' });
+    }
+
+    const templateId = String(req.params.templateId || '').trim();
+    const worldId = String(req.query.worldId || '').trim();
+    const ts = String(req.query.ts || '').trim();
+    const sig = String(req.query.sig || '').trim();
+
+    if (!templateId || !worldId || !ts || !sig) {
+      return res.status(400).json({
+        success: false,
+        code: 'FEDERATION_BAD_REQUEST',
+        error: '缺少必要参数：worldId / ts / sig'
+      });
+    }
+
+    // ① 信任校验（内存 Map）
+    const caller = federationSystem.trustedWorlds.get(worldId);
+    if (!caller) {
+      console.warn(`[FedTemplate] 拒绝(未信任世界): ${worldId} → ${templateId}`);
+      return res.status(403).json({
+        success: false,
+        code: 'FEDERATION_SOURCE_UNTRUSTED',
+        error: '调用方世界未在本世界信任列表中'
+      });
+    }
+
+    // ② 验签
+    if (!verifyFedTemplateSignature(templateId, worldId, ts, sig, caller.publicKey)) {
+      console.warn(`[FedTemplate] 拒绝(验签失败): ${caller.worldName || worldId} → ${templateId}`);
+      return res.status(403).json({
+        success: false,
+        code: 'FEDERATION_BAD_SIGNATURE',
+        error: '请求签名校验失败'
+      });
+    }
+
+    // ③ 时间戳（防重放）。签名覆盖了 ts，所以必须先验签再判过期，
+    //    否则任何人都能构造"过期"请求来掩盖身份。
+    const tsNum = Number(ts);
+    const drift = Number.isFinite(tsNum) ? Math.abs(Math.floor(Date.now() / 1000) - tsNum) : Infinity;
+    if (drift > FED_TEMPLATE_TS_TOLERANCE) {
+      console.warn(`[FedTemplate] 拒绝(时间戳过期): ${caller.worldName || worldId} drift=${drift}s`);
+      return res.status(403).json({
+        success: false,
+        code: 'FEDERATION_STALE_REQUEST',
+        error: `请求时间戳偏差过大（${drift}s > ${FED_TEMPLATE_TS_TOLERANCE}s）`
+      });
+    }
+
+    // ④ 取数据
+    const bundle = await loadTemplateBundle(templateId);
+    if (!bundle.ok) {
+      if (bundle.code === 'INACTIVE') {
+        return res.status(410).json({
+          success: false,
+          code: 'FEDERATION_TEMPLATE_INACTIVE',
+          error: '模板已停用'
+        });
+      }
+      return res.status(404).json({
+        success: false,
+        code: 'FEDERATION_TEMPLATE_NOT_FOUND',
+        error: '模板不存在'
+      });
+    }
+
+    const t = bundle.template;
+    console.log(`[FedTemplate] 源世界响应 ${caller.worldName || worldId}: ${templateId}` +
+      ` (${Object.keys(t.animUrls).length} 段动画, ${Object.keys(t.boneMapConfig || {}).length} 骨)`);
+
+    res.json({
+      success: true,
+      template: t,
+      sourceWorldUrl: federationSystem.worldUrl
+    });
+  } catch (error) {
+    handleError(res, error, '[FedTemplate] 读取模板失败');
+  }
+});
+
+/**
+ * ② 目标世界侧：浏览器请求本服务器代拉源世界模板（同源，玩家 JWT 鉴权）
+ *
+ * Body: { sourceWorldUrl, templateId }
+ * 服务端动作：用本世界私钥签 `${templateId}|${worldId}|${ts}` → 请求源世界 → 回传前端
+ *
+ * ⚠️ sourceWorldUrl 来自浏览器，属于**用户可控 URL**，必须防 SSRF：
+ *    只允许拨本世界信任表里登记过的端点，否则等于给全网开了个内网探测代理。
+ */
+router.post('/fetch-character-template', authenticateToken, fedTemplateRateLimit, async (req, res) => {
+  const startedAt = Date.now();
+  try {
+    if (!federationSystem) {
+      return res.status(503).json({ success: false, error: '联邦系统未初始化' });
+    }
+
+    const sourceWorldUrlRaw = String((req.body && req.body.sourceWorldUrl) || '').trim();
+    const templateId = String((req.body && req.body.templateId) || '').trim();
+
+    if (!sourceWorldUrlRaw || !templateId) {
+      return res.status(400).json({
+        success: false,
+        code: 'FEDERATION_BAD_REQUEST',
+        error: '缺少必要参数：sourceWorldUrl / templateId'
+      });
+    }
+
+    // ── 自引用短路：模板就归本世界所有 → 直接读本地库，不走网络 ──
+    // 场景：玩家 A→B→A 回来，B 透传的 templateRef 仍指向 A。见 isSelfEndpoint() 注释。
+    // 这里连签名都省了：数据本来就在自己的库里，没有任何"跨世界"成分。
+    if (isSelfEndpoint(sourceWorldUrlRaw, req)) {
+      const selfBase = sourceWorldUrlRaw.replace(/\/+$/, '');
+      console.log(`[FedTemplate] 自引用，直接读本地库: ${templateId}`);
+      const selfBundle = await loadTemplateBundle(templateId);
+      if (!selfBundle.ok) {
+        const isInactive = selfBundle.code === 'INACTIVE';
+        return res.status(isInactive ? 410 : 404).json({
+          success: false,
+          code: isInactive ? 'FEDERATION_TEMPLATE_INACTIVE' : 'FEDERATION_TEMPLATE_NOT_FOUND',
+          error: isInactive ? '模板已停用' : '模板不存在'
+        });
+      }
+      // 资源地址仍按对外的 sourceWorldUrl 绝对化（与跨世界路径口径一致）
+      const selfTemplate = absolutizeTemplate(selfBundle.template, selfBase);
+      console.log(`[FedTemplate] 本地命中: ${Object.keys(selfTemplate.animUrls).length} 段动画, ` +
+        `${Object.keys(selfTemplate.boneMapConfig || {}).length} 骨`);
+      return res.json({
+        success: true,
+        template: selfTemplate,
+        sourceWorldUrl: selfBase,
+        local: true
+      });
+    }
+
+    // SSRF 防护：必须是本世界已信任的端点（端点头比对，忽略协议/尾斜杠）
+    const trusted = findTrustedWorldByUrl(sourceWorldUrlRaw);
+    if (!trusted) {
+      console.warn(`[FedTemplate] 拒绝回源(未信任端点): ${sourceWorldUrlRaw}`);
+      return res.status(403).json({
+        success: false,
+        code: 'FEDERATION_SOURCE_UNTRUSTED',
+        error: '该世界不在本世界信任列表中，拒绝回源'
+      });
+    }
+    // ⚠️ 回源用 **token 里带的地址**，而不是信任表里的 worldUrl。
+    // 原因（2026-11-30 实测）：信任表的 worldUrl 会被联邦状态监控「纠正」，
+    // 出现过 http://127.0.0.1:3999 被改成 https://127.0.0.1:3999 → 回源直接 SSL 报错。
+    // token 里的 sourceWorldUrl 是发送端当时的 location.origin，是**浏览器实际用通的地址**，
+    // 比库里的历史记录可靠；SSRF 白名单已经在上面按端点校验过了，安全性不变。
+    const base = sourceWorldUrlRaw.replace(/\/+$/, '');
+    if (trusted.worldUrl && endpointKey(trusted.worldUrl) !== endpointKey(base)) {
+      console.warn(`[FedTemplate] 信任表地址与 token 地址不一致（按 token 地址回源）: ` +
+        `${trusted.worldUrl} ≠ ${base}`);
+    }
+
+    // 缓存命中直接返回（同角色被多人传入同一世界时只拉一次；TTL 内不重复回源）
+    const cacheKey = `${endpointKey(base) || base}|${templateId}`;
+    const cached = _fedTemplateCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < FED_TEMPLATE_CACHE_TTL_MS) {
+      const left = Math.round((FED_TEMPLATE_CACHE_TTL_MS - (Date.now() - cached.at)) / 1000);
+      console.log(`[FedTemplate] 缓存命中（剩余 TTL ${left}s）: ${base}/${templateId}`);
+      return res.json(Object.assign({}, cached.data, { cached: true }));
+    }
+
+    console.log(`[FedTemplate] 开始拉取: ${base}/${templateId}`);
+
+    const worldId = federationSystem.worldId;
+    const ts = Math.floor(Date.now() / 1000);
+    const sig = signFedTemplateRequest(templateId, worldId, ts);
+    const url = `${base}/api/federation/character-template/${encodeURIComponent(templateId)}` +
+      `?worldId=${encodeURIComponent(worldId)}&ts=${ts}&sig=${encodeURIComponent(sig)}`;
+
+    let upstream;
+    try {
+      upstream = await axios.get(url, {
+        timeout: FED_TEMPLATE_TIMEOUT_MS,
+        // ⚠️ 必须显式关掉环境代理（proxy: false）。
+        // axios 默认会读 `http_proxy`/`https_proxy`/`all_proxy` 环境变量，把请求塞进代理；
+        // 本机实测：设了 http_proxy 后，一个**根本不通**的端口（127.0.0.1:9599）居然返回 200，
+        // 因为请求被代理接管了 —— 服务端到服务端的联邦回源必须直连，绝不能走环境代理，
+        // 否则源世界地址、错误码、超时全都不可信（生产机上装了代理就会静默串到别处）。
+        proxy: false,
+        // 4xx 也要读 body（403/404/410 的错误码要原样透传给前端做日志分级）
+        validateStatus: (s) => s < 500,
+        maxRedirects: 2,
+        headers: { 'User-Agent': `Genesis-Federation/${federationSystem.worldId}` }
+      });
+    } catch (e) {
+      const isTimeout = e.code === 'ECONNABORTED' || e.code === 'ETIMEDOUT' || /timeout/i.test(String(e.message));
+      console.warn(`[FedTemplate] 失败(${isTimeout ? '超时' : '不可达'}) ${base}: ${e.message}`);
+      return res.status(isTimeout ? 504 : 502).json({
+        success: false,
+        code: isTimeout ? 'FEDERATION_SOURCE_TIMEOUT' : 'FEDERATION_SOURCE_UNREACHABLE',
+        error: isTimeout ? '源世界响应超时' : '源世界不可达'
+      });
+    }
+
+    const body = upstream.data || {};
+    if (upstream.status !== 200 || !body.success || !body.template) {
+      const passThrough = [400, 403, 404, 410, 429].includes(upstream.status) ? upstream.status : 502;
+      const code = body.code || (passThrough === 404 ? 'FEDERATION_TEMPLATE_NOT_FOUND' : 'FEDERATION_SOURCE_ERROR');
+      console.warn(`[FedTemplate] 失败(${upstream.status} ${code})，降级: ${base}/${templateId}`);
+      return res.status(passThrough).json({
+        success: false,
+        code,
+        error: body.error || `源世界返回 ${upstream.status}`
+      });
+    }
+
+    // 资源地址绝对化：源世界返回的是库里原样的相对路径
+    const template = absolutizeTemplate(body.template, base);
+    const payload = {
+      success: true,
+      template,
+      // 用**实际拨通的地址**回填：这就是 templateRef.sourceWorldUrl 的来源，
+      // 多跳时透传它即可保证「永远回真正的原始世界取资源」。
+      sourceWorldUrl: base
+    };
+    if (body.sourceWorldUrl && endpointKey(body.sourceWorldUrl) !== endpointKey(base)) {
+      console.warn(`[FedTemplate] 源世界自报地址与实际拨通地址不一致（已按实际地址绝对化）: ` +
+        `${body.sourceWorldUrl} ≠ ${base}`);
+    }
+
+    console.log(`[FedTemplate] 成功: ${Object.keys(template.animUrls).length} 段动画, ` +
+      `${Object.keys(template.boneMapConfig || {}).length} 骨, 耗时 ${Date.now() - startedAt}ms`);
+
+    _fedTemplateCache.set(cacheKey, { data: payload, at: Date.now() });
+    if (_fedTemplateCache.size > FED_TEMPLATE_CACHE_MAX) {
+      // 简单淘汰：删掉最早插入的一条（Map 保持插入顺序）
+      const oldest = _fedTemplateCache.keys().next().value;
+      if (oldest) _fedTemplateCache.delete(oldest);
+    }
+
+    res.json(payload);
+  } catch (error) {
+    handleError(res, error, '[FedTemplate] 代拉模板失败');
+  }
+});
+
 // 处理握手请求（其他世界建立信任）
 router.post('/handshake', securityCheck, async (req, res) => {
   try {
@@ -711,62 +1147,168 @@ router.post('/trust', authenticateAdminToken, securityCheck, async (req, res) =>
 });
 
 // 生成跨世界传送Token
+//
+// 三种调用方式（向后兼容）：
+//   ① { targetWorldId }    —— 老调用（联邦面板 / Agent）
+//   ② { targetWorldUrl }   —— 只知道对方地址
+//   ③ { portalId }         —— 踩传送门：坐标 / 等级 / 冷却 全部从库里取
+//
+// ⚠️ 传 portalId 时**不信前端传的坐标**。坐标若由前端决定，玩家可以把自己
+//    扔进别人世界的任意位置（包括墙里、禁区、其他玩家头顶）。
+// 落地坐标语义：portals.target_position 为 NULL = 落到目标世界自己的出生点。
 router.post('/teleport/generate', authenticateToken, securityCheck, async (req, res) => {
   try {
-    const { targetWorldId, context } = req.body;
+    const { targetWorldId, targetWorldUrl, portalId, context } = req.body || {};
 
-    if (!targetWorldId) {
-      return res.status(400).json({
+    // ① 传送门配置（坐标 / 等级 / 冷却的权威来源）
+    let portal = null;
+    if (portalId) {
+      const pr = await query(
+        `SELECT id, name, portal_type, target_position, target_world_url,
+                required_level, cooldown_seconds
+           FROM portals WHERE id = $1`,
+        [portalId]
+      );
+      if (pr.rows.length === 0) {
+        return res.status(404).json({ success: false, error: '传送门不存在' });
+      }
+      portal = pr.rows[0];
+      if (portal.portal_type !== 'remote') {
+        return res.status(400).json({ success: false, error: '这不是跨服传送门' });
+      }
+    }
+
+    // ② 解析目标世界（worldId 优先；否则按门的 URL 在信任表里匹配端点键）
+    let worldId = targetWorldId || null;
+    const desiredUrl = (portal && portal.target_world_url) || targetWorldUrl || null;
+
+    if (!worldId) {
+      if (!desiredUrl) {
+        return res.status(400).json({
+          success: false,
+          error: '请指定目标世界（targetWorldId / targetWorldUrl，或传 portalId）'
+        });
+      }
+      const wantKey = endpointKey(desiredUrl);
+      for (const w of federationSystem.trustedWorlds.values()) {
+        const k = endpointKey(w.worldUrl) || w.worldUrl;
+        if (k === wantKey) { worldId = w.worldId; break; }
+      }
+      if (!worldId) {
+        return res.status(409).json({
+          success: false,
+          code: 'WORLD_NOT_TRUSTED',
+          error: `目标世界还未建立信任：${desiredUrl}。请先到「联邦与传送 → 受信任世界」握手。`
+        });
+      }
+    }
+
+    const targetWorld = federationSystem.trustedWorlds.get(worldId);
+    if (!targetWorld) {
+      return res.status(409).json({
         success: false,
-        error: '请指定目标世界ID'
+        code: 'WORLD_NOT_TRUSTED',
+        error: '目标世界不存在或未信任'
       });
     }
 
-    // 获取用户信息
+    // ③ 用户 + 角色（等级、冷却都挂在角色上）
     const userResult = await query(
       'SELECT id, username, email, role FROM users WHERE id = $1',
       [req.user.userId]
     );
-
     if (userResult.rows.length === 0) {
-      return res.status(404).json({
-        success: false,
-        error: '用户不存在'
-      });
+      return res.status(404).json({ success: false, error: '用户不存在' });
     }
-
     const user = userResult.rows[0];
 
-    // 获取角色昵称（用户可能在个人资料中修改过）
+    // 角色资料（昵称/真实姓名/个性签名）+ 等级
     const charResult = await query(
-      'SELECT name FROM characters WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1',
+      'SELECT id, name, realname, bio, level FROM characters WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1',
       [user.id]
     );
-    if (charResult.rows.length > 0) {
-      user.characterName = charResult.rows[0].name;
+    const character = charResult.rows[0] || null;
+    if (character) {
+      user.characterName = character.name;
+      user.realname = character.realname;
+      user.bio = character.bio;
     }
 
-    // 生成传送Token
+    // ④ 等级 / 冷却校验
+    //    跨服门不走 /portal/use，原来这两条限制会整个被绕过 —— 必须在这里补回来
+    if (portal) {
+      const needLevel = portal.required_level || 1;
+      const myLevel = character ? Number(character.level) || 1 : 1;
+      if (myLevel < needLevel) {
+        return res.status(403).json({
+          success: false,
+          error: `等级不足：这扇门需要等级 ${needLevel}，你当前 ${myLevel}`
+        });
+      }
+
+      const cdSeconds = portal.cooldown_seconds || 0;
+      if (cdSeconds > 0 && character) {
+        // 容错（2026-11-30）：portal_logs 是后加的表，老库可能没有。
+        // 冷却校验属于"锦上添花"，绝不能因为表缺失就把整个传送打成 500。
+        try {
+          const last = await query(
+            `SELECT used_at FROM portal_logs
+              WHERE portal_id = $1 AND character_id = $2
+              ORDER BY used_at DESC LIMIT 1`,
+            [portal.id, character.id]
+          );
+          if (last.rows.length > 0) {
+            const elapsed = Date.now() - new Date(last.rows[0].used_at).getTime();
+            const remain = cdSeconds * 1000 - elapsed;
+            if (remain > 0) {
+              return res.status(429).json({
+                success: false,
+                error: `传送门冷却中，还需 ${Math.ceil(remain / 1000)} 秒`
+              });
+            }
+          }
+        } catch (cdErr) {
+          console.warn('[teleport/generate] 冷却校验跳过（portal_logs 不可用，不影响传送）:', cdErr.message);
+        }
+      }
+    }
+
+    // ⑤ 落地坐标：门的 target_position（NULL = 目标世界出生点）
+    let arrivalPos = null;
+    const rawPos = portal ? parseJsonValue(portal.target_position, null) : (context && context.position) || null;
+    if (rawPos && [rawPos.x, rawPos.y, rawPos.z].every((v) => Number.isFinite(Number(v)))) {
+      arrivalPos = { x: Number(rawPos.x), y: Number(rawPos.y), z: Number(rawPos.z) };
+    }
+
+    const teleportContext = Object.assign({}, context || {}, { position: arrivalPos });
+
+    // ⑥ 签发（context 写进 token，目标世界 receive 时原样取回）
     const teleportToken = await federationSystem.generateTeleportToken(
       user,
-      targetWorldId,
-      context
+      worldId,
+      teleportContext
     );
 
-    // 获取目标世界URL
-    const targetWorld = federationSystem.trustedWorlds.get(targetWorldId);
-    if (!targetWorld) {
-      return res.status(404).json({
-        success: false,
-        error: '目标世界不存在或未信任'
-      });
+    // ⑦ 签发即视为使用：宁可多记一次，也不让人靠反复点门绕过冷却
+    if (portal && character) {
+      try {
+        await query(
+          'INSERT INTO portal_logs (portal_id, character_id) VALUES ($1, $2)',
+          [portal.id, character.id]
+        );
+      } catch (logErr) {
+        console.warn('[teleport/generate] 写 portal_logs 失败（不影响本次传送）:', logErr.message);
+      }
     }
 
     res.json({
       success: true,
       teleportToken,
       targetUrl: targetWorld.worldUrl,
-      targetWorldName: targetWorld.worldName
+      targetWorldName: targetWorld.worldName,
+      portalName: portal ? portal.name : null,
+      // 回显用，前端一律以 token 内的 context 为准
+      arrivalPosition: arrivalPos
     });
 
   } catch (error) {
@@ -840,13 +1382,25 @@ router.post('/teleport/receive', securityCheck, async (req, res) => {
       );
       if (charResult.rows.length > 0) {
         localCharacter = charResult.rows[0];
+        // 跨世界身份同步：已存在的联邦用户再次传送时，把源站的基本资料同步过来
+        // （此前只复用旧角色不更新，导致改了昵称/签名后传送过去仍是旧值或空值）
+        const syncName = user.characterName || localCharacter.name;
+        const syncRealname = user.realname != null ? user.realname : localCharacter.realname;
+        const syncBio = user.bio != null ? user.bio : localCharacter.bio;
+        if (syncName !== localCharacter.name || syncRealname !== localCharacter.realname || syncBio !== localCharacter.bio) {
+          const upd = await query(
+            'UPDATE characters SET name = $1, realname = $2, bio = $3, updated_at = NOW() WHERE id = $4 RETURNING *',
+            [syncName, syncRealname, syncBio, localCharacter.id]
+          );
+          if (upd.rows.length > 0) localCharacter = upd.rows[0];
+        }
       } else {
-        // 联邦用户首次到达，自动创建默认角色（优先使用角色昵称）
+        // 联邦用户首次到达，自动创建默认角色（昵称/真实姓名/个性签名来自源站令牌）
         const displayName = user.characterName || user.username;
         const newCharResult = await query(
-          `INSERT INTO characters (user_id, name, level, health, max_health, attack_power, defense, experience, position, respawn_point, created_at, updated_at)
-           VALUES ($1, $2, 1, 100, 100, 10, 5, 0, $3, $3, NOW(), NOW()) RETURNING *`,
-          [localUser.id, displayName, JSON.stringify({ x: 0, y: 0, z: 0 })]
+          `INSERT INTO characters (user_id, name, realname, bio, level, health, max_health, attack_power, defense, experience, position, respawn_point, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, 1, 100, 100, 10, 5, 0, $5, $5, NOW(), NOW()) RETURNING *`,
+          [localUser.id, displayName, user.realname || null, user.bio || null, JSON.stringify({ x: 0, y: 0, z: 0 })]
         );
         localCharacter = newCharResult.rows[0];
       }

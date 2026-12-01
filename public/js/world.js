@@ -4758,7 +4758,7 @@ class World {
    * @param {string} portalType - 传送门类型 (local/remote)
    * @returns {THREE.Group} 传送门模型组
    */
-  addPortal(portalId, name, sourcePosition, targetPosition, portalType = 'local') {
+  addPortal(portalId, name, sourcePosition, targetPosition, portalType = 'local', targetWorldUrl = null, targetWorldName = null) {
     const portalGroup = new THREE.Group();
 
     // 1. 创建外框 (发光的矩形门框)
@@ -4846,6 +4846,9 @@ class World {
       sourcePosition,
       targetPosition,
       portalType,
+      // 跨服门的目标世界（本地门为 null）：缺了这两项，玩家踩门时永远走不到跨服分支
+      targetWorldUrl,
+      targetWorldName,
       frame,
       portalDisc,
       particleRing,

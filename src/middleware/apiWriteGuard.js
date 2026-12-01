@@ -50,6 +50,7 @@ const MOUNT_DEFAULT = {
   '/api/free-assets': 'admin',          // 互联网免费模型库：/import 会落盘+写 uploaded_models（GET providers 放行）
   '/api/gameplay': 'user',              // Phase 6：真人玩法（interact/claim/join；GET 公开读不拦）
   '/api/world-doors': 'user',           // 🚪 门开关（登录玩家；游客只读看别人开）
+  '/api/portal': 'admin',               // 安全修复：传送门默认 admin；玩家操作由 PATH_RULES 放行
   '/api': 'admin',                      // uploadedModels / uploadedModelMeta / modelBundleUpload 三个挂载
   '/api/ai-scene': 'quota',             // 生成类=花钱；写库类见 PATH_RULES
   '/api/ai-factory': 'quota',
@@ -85,6 +86,13 @@ const MOUNT_SCOPE = {
 const PATH_RULES = [
   // ── 红线：家园世界跨域回写，任何情况下保持匿名 ──
   { method: 'POST', path: '/api/inventory/remote-add', policy: 'public' },
+
+  // ── 传送门（⚠️ 跨世界传送命脉：/use 必须放行，否则玩家传送 403）──
+  // 玩家用自己 JWT 使用传送门；create/update/delete 同样玩家级，handler 内 req.userId 属主校验
+  { method: 'POST', path: '/api/portal/use', policy: 'user' },
+  { method: 'POST', path: '/api/portal/create', policy: 'user' },
+  { method: 'PUT', path: '/api/portal/:id', policy: 'user' },
+  { method: 'DELETE', path: '/api/portal/:id', policy: 'user' },
 
   // ── 玩家级（D2）：身份只从 token 派生，handler 内做属主校验 ──
   { method: 'POST', path: '/api/skills/trigger', policy: 'user' },

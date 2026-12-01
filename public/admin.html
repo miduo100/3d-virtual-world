@@ -2982,28 +2982,50 @@
           <input type="number" id="portal-position-z" placeholder="Z" step="any" required style="width:33%">
         </div>
       </div>
-      <div id="local-fields">
-        <div class="form-group">
-          <div style="display:flex;align-items:center;gap:8px;">
-            <label data-i18n="adminFed.fedPortalTargetLabel" style="margin-bottom:0;">目标位置 (x, y, z)</label>
-            <button type="button" class="btn btn-sm" onclick="AdminPortalPaste.pasteInto('portal-target')" title="粘贴整段坐标，如 X:-247.9 Y:0.4 Z:452.5" data-i18n="adminFed.fedPortalPasteBtn">📋 粘贴坐标</button>
-          </div>
-          <div style="display:flex;gap:8px;">
-            <input type="number" id="portal-target-x" placeholder="X" step="any" style="width:33%">
-            <input type="number" id="portal-target-y" placeholder="Y" step="any" style="width:33%">
-            <input type="number" id="portal-target-z" placeholder="Z" step="any" style="width:33%">
-          </div>
-        </div>
-      </div>
+      <!-- local-fields 保留为空壳：admin.html 内联脚本与 js/admin.js 里都曾引用该 id，
+           删掉会让旧引用抛错（Cannot read properties of null）。坐标输入已抽到下方共用块。 -->
+      <div id="local-fields"></div>
       <div id="remote-fields" style="display:none">
         <div class="form-group">
-          <label data-i18n="adminFed.fedPortalUrlLabel">目标服务器 URL</label>
-          <input type="text" id="portal-target-url" placeholder="http://server2.com:3000">
+          <label>目标世界（仅列出已握手的世界）*</label>
+          <select id="portal-target-world" onchange="onPortalTargetWorldChange()">
+            <option value="">加载中…</option>
+          </select>
+          <div id="portal-target-world-hint" style="font-size:12px;color:#888;margin-top:4px;"></div>
+          <!-- 未握手兜底：列表为空 / 门指向的世界已不在信任列表时自动展开。
+               手填能建门，但 P2 的联邦传送会因为验签失败走不通，所以只当应急口。 -->
+          <div id="portal-manual-url-box" style="display:none;margin-top:8px;">
+            <div class="form-group" style="margin-bottom:8px;">
+              <label style="font-size:12px;">目标服务器 URL（未握手）</label>
+              <input type="text" id="portal-target-url-manual" placeholder="http://server2.com:3000">
+            </div>
+            <div class="form-group">
+              <label style="font-size:12px;">目标世界名称</label>
+              <input type="text" id="portal-target-name-manual" placeholder="梦幻世界">
+            </div>
+          </div>
         </div>
         <div class="form-group">
-          <label data-i18n="adminFed.fedPortalWorldLabel">目标世界名称</label>
-          <input type="text" id="portal-target-name" placeholder="梦幻世界" data-i18n-placeholder="adminFed.fedPortalWorldPlaceholder">
+          <label>落地方式</label>
+          <select id="portal-landing-mode" onchange="togglePortalTypeFields()">
+            <option value="spawn">对方世界出生点（默认）</option>
+            <option value="position">指定坐标</option>
+          </select>
         </div>
+      </div>
+      <!-- 目标坐标：本地门必填；跨服门选「指定坐标」时才显示。
+           跨服门留空 = 落到对方世界的出生点（DB 里存 NULL）。 -->
+      <div class="form-group" id="target-position-block">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <label id="target-position-label" data-i18n="adminFed.fedPortalTargetLabel" style="margin-bottom:0;">目标位置 (x, y, z)</label>
+          <button type="button" class="btn btn-sm" onclick="AdminPortalPaste.pasteInto('portal-target')" title="粘贴整段坐标，如 X:-247.9 Y:0.4 Z:452.5" data-i18n="adminFed.fedPortalPasteBtn">📋 粘贴坐标</button>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <input type="number" id="portal-target-x" placeholder="X" step="any" style="width:33%">
+          <input type="number" id="portal-target-y" placeholder="Y" step="any" style="width:33%">
+          <input type="number" id="portal-target-z" placeholder="Z" step="any" style="width:33%">
+        </div>
+        <div id="target-position-hint" style="display:none;font-size:12px;color:#888;margin-top:4px;">留空则落到对方世界的出生点</div>
       </div>
       <div class="form-row">
         <div class="form-group">
@@ -3900,7 +3922,7 @@
 </style>
 
 <script src="js/adminConfig.js" defer></script>
-<script src="js/admin.js?v=2" defer></script>
+<script src="js/admin.js?v=4" defer></script>
 <script src="js/adminPortalPaste.js" defer></script>
 <script src="js/adminAIProviders.js" defer></script>
 <script src="js/adminMaintenance.js" defer></script>

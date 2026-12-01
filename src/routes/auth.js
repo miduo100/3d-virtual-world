@@ -49,6 +49,16 @@ router.post('/register', registerRateLimiter(), async (req, res) => {
       return res.status(400).json({ error: 'Missing required fields' });
     }
 
+    // 安全修复：用户名白名单（防存储型 XSS，联邦 sync-user 直插库不走这里，不受影响）
+    const USERNAME_RE = /^[\w\u4e00-\u9fa5\-]{2,32}$/;
+    if (!USERNAME_RE.test(String(username))) {
+      return res.status(400).json({ error: '用户名只能包含中文、字母、数字、下划线、连字符，长度 2-32' });
+    }
+    const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+    if (!EMAIL_RE.test(String(email))) {
+      return res.status(400).json({ error: '邮箱格式非法' });
+    }
+
     if (!securityQuestionId || !securityAnswer) {
       return res.status(400).json({ error: '请选择安全问题并填写答案' });
     }

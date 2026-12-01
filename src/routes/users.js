@@ -187,6 +187,10 @@ router.put('/character/:characterId/profile', authenticateToken, async (req, res
       return res.status(400).json({ error: '昵称不能为空' });
     }
 
+    // 安全修复：属主校验（此前 IDOR 可改任意角色资料）
+    const owner = await checkCharacterOwner(req, res, characterId);
+    if (!owner.ok) return;
+
     // 先获取 character 关联的 user_id
     const charResult = await query(
       'SELECT user_id FROM characters WHERE id = $1',

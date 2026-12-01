@@ -220,10 +220,10 @@ function renderPortals(portals) {
         ${portals.map(p => `
           <tr>
             <td>${p.id}</td>
-            <td>${p.name}${p.description && String(p.description).trim() ? '' : ' <span class="badge badge-inactive" title="未填描述：AI 读不到这个传送门的用途（编辑器弹窗里可补）">🤖 未填</span>'}</td>
+            <td>${escapeHtml(p.name)}${p.description && String(p.description).trim() ? '' : ' <span class="badge badge-inactive" title="未填描述：AI 读不到这个传送门的用途（编辑器弹窗里可补）">🤖 未填</span>'}</td>
             <td><span class="badge badge-${p.portal_type}">${p.portal_type === 'local' ? t('adminFed.fedLocal') : t('adminFed.fedRemote')}</span></td>
             <td>${formatPosition(p.source_position)}</td>
-            <td>${p.portal_type === 'local' ? formatPosition(p.target_position) : (p.target_world_name || p.target_world_url)}</td>
+            <td>${formatPortalTarget(p)}</td>
             <td>${p.required_level}</td>
             <td>${p.usage_count}</td>
             <td><span class="badge badge-${p.is_active ? 'active' : 'inactive'}">${p.is_active ? t('adminFed.fedActive') : t('adminFed.fedInactive')}</span></td>
@@ -248,24 +248,137 @@ function formatPosition(pos) {
   return `(${pos.x}, ${pos.y}, ${pos.z})`;
 }
 
+/**
+ * 列表「目标」列：
+ *   本地门 → 坐标
+ *   跨服门 + 有坐标 → 「千鹤展厅 @ (0, 1, 0)」
+ *   跨服门 + NULL   → 「千鹤展厅（出生点）」
+ */
+function formatPortalTarget(p) {
+  if (p.portal_type !== 'remote') return formatPosition(p.target_position);
+  const name = escapeHtml(p.target_world_name || p.target_world_url || '(未配置目标世界)');
+  const pos = formatPosition(p.target_position);
+  return pos === '-' ? `${name}（出生点）` : `${name} @ ${pos}`;
+}
+
 function showCreatePortalModal() {
   currentPortalId = null;
   document.getElementById('portalModalTitle').textContent = window.i18n ? window.i18n.t('adminFed.fedPortalModalTitle') : '创建传送门';
   document.getElementById('portalForm').reset();
   document.getElementById('portal-id').value = '';
   document.getElementById('portal-show-in-list').value = '1';
+  // 新建默认：跨服门的落点 = 对方出生点
+  document.getElementById('portal-landing-mode').value = 'spawn';
+  syncPortalManualMode(false);   // 手输兜底先收起，loadPortalTargetWorlds 视列表情况再决定
   document.getElementById('portalModal').classList.add('active');
   togglePortalTypeFields();
+  // 预拉已握手世界列表（即使当前选的是本地门，切到跨服时也已经有数据）
+  loadPortalTargetWorlds();
 }
 
 function closePortalModal() {
   document.getElementById('portalModal').classList.remove('active');
 }
 
+/**
+ * 切换「本地 / 跨服」两套字段的显示。
+ * 跨服门的落点有两种：spawn = 对方世界出生点（DB 存 NULL）；position = 指定坐标。
+ */
 function togglePortalTypeFields() {
   const type = document.getElementById('portal-type').value;
-  document.getElementById('local-fields').style.display = type === 'local' ? 'block' : 'none';
-  document.getElementById('remote-fields').style.display = type === 'remote' ? 'block' : 'none';
+  const isRemote = type === 'remote';
+
+  // local-fields 已退化成空壳（仅保留 id，防止 admin.html 内联旧代码引用报错）
+  document.getElementById('remote-fields').style.display = isRemote ? 'block' : 'none';
+
+  const modeEl = document.getElementById('portal-landing-mode');
+  const mode = modeEl ? modeEl.value : 'spawn';
+  const showTargetPos = !isRemote || mode === 'position';
+
+  const block = document.getElementById('target-position-block');
+  if (block) block.style.display = showTargetPos ? 'block' : 'none';
+
+  const label = document.getElementById('target-position-label');
+  if (label) label.textContent = isRemote ? '落地坐标 (x, y, z)' : '目标位置 (x, y, z)';
+
+  const hint = document.getElementById('target-position-hint');
+  if (hint) hint.style.display = isRemote && showTargetPos ? 'block' : 'none';
+}
+
+/**
+ * 已握手世界缓存（loadPortalTargetWorlds 填充）
+ */
+let _portalTargetWorlds = [];
+
+/**
+ * 「未握手兜底」手输入端显隐。
+ * 只在两种情况下展开：① 一个已握手世界都没有 ② 编辑的老门指向的世界已不在信任列表。
+ * 手填能建门，但联邦传送会因验签失败走不通，所以默认收起。
+ */
+function syncPortalManualMode(show) {
+  const box = document.getElementById('portal-manual-url-box');
+  if (!box) return;
+  box.style.display = show ? 'block' : 'none';
+}
+
+/**
+ * 加载「目标世界」下拉。
+ * 数据源：GET /api/federation/worlds —— 内存里的 trustedWorlds（启动时从 trusted_worlds 表载入）。
+ * ⚠️ 不要改用 /api/admin/worlds：那是 SELECT DISTINCT target_world_url FROM portals，
+ *    从「已有门」反推世界列表 —— 第一次建门时它必然是空的（这也是之前只能手打 URL 的原因）。
+ */
+async function loadPortalTargetWorlds() {
+  const sel = document.getElementById('portal-target-world');
+  const hint = document.getElementById('portal-target-world-hint');
+  if (!sel) return;
+
+  sel.innerHTML = '<option value="">加载中…</option>';
+  if (hint) hint.textContent = '';
+
+  try {
+    const data = await apiRequest('/federation/worlds');
+    const worlds = (data && Array.isArray(data.worlds)) ? data.worlds : [];
+    _portalTargetWorlds = worlds;
+
+    if (!worlds.length) {
+      sel.innerHTML = '<option value="">（没有已握手的世界）</option>';
+      if (hint) hint.textContent = '还没有和任何世界建立信任。请先到「联邦与传送 → 受信任世界」握手，再回来建跨服门。';
+      syncPortalManualMode(true);
+      return;
+    }
+
+    sel.innerHTML = '<option value="">请选择目标世界…</option>' + worlds.map(w => {
+      const url = escapeHtml(w.worldUrl || '');
+      const name = escapeHtml(w.worldName || w.worldUrl || '');
+      return `<option value="${url}" data-name="${escapeHtml(w.worldName || '')}">${name} — ${url}</option>`;
+    }).join('');
+    syncPortalManualMode(false);
+  } catch (e) {
+    sel.innerHTML = '<option value="">加载失败</option>';
+    if (hint) hint.textContent = '加载已握手世界失败：' + e.message + '（可临时在下方手填 URL）';
+    syncPortalManualMode(true);
+  }
+}
+
+/**
+ * 选中目标世界后：把对方的身份异常提示出来（worldId 变了要先重新绑定）
+ */
+function onPortalTargetWorldChange() {
+  const sel = document.getElementById('portal-target-world');
+  const hint = document.getElementById('portal-target-world-hint');
+  if (!hint || !sel) return;
+
+  if (!sel.value) { hint.textContent = ''; return; }
+
+  // 选中了已握手世界 → 收起手输兜底，避免两处值打架
+  syncPortalManualMode(false);
+  document.getElementById('portal-target-url-manual').value = '';
+  document.getElementById('portal-target-name-manual').value = '';
+
+  const w = _portalTargetWorlds.find(x => x.worldUrl === sel.value);
+  hint.textContent = (w && w.identityChanged)
+    ? '⚠️ 对方世界自报的 worldId 与本地记录不一致，建议先到联邦面板点「重新绑定」，否则传送会验签失败。'
+    : '';
 }
 
 async function editPortal(id) {
@@ -284,15 +397,44 @@ async function editPortal(id) {
     document.getElementById('portal-position-y').value = portal.source_position.y;
     document.getElementById('portal-position-z').value = portal.source_position.z;
     
-    if (portal.portal_type === 'local' && portal.target_position) {
-      document.getElementById('portal-target-x').value = portal.target_position.x;
-      document.getElementById('portal-target-y').value = portal.target_position.y;
-      document.getElementById('portal-target-z').value = portal.target_position.z;
+    // 目标坐标：本地门必定有；跨服门「指定坐标」模式才有，NULL = 对方出生点模式
+    let tp = portal.target_position;
+    if (typeof tp === 'string') {
+      try { tp = JSON.parse(tp); } catch (_) { tp = null; }
     }
-    
+    document.getElementById('portal-target-x').value = tp ? tp.x : '';
+    document.getElementById('portal-target-y').value = tp ? tp.y : '';
+    document.getElementById('portal-target-z').value = tp ? tp.z : '';
+
     if (portal.portal_type === 'remote') {
-      document.getElementById('portal-target-url').value = portal.target_world_url || '';
-      document.getElementById('portal-target-name').value = portal.target_world_name || '';
+      document.getElementById('portal-landing-mode').value = tp ? 'position' : 'spawn';
+
+      await loadPortalTargetWorlds();
+      const sel = document.getElementById('portal-target-world');
+      // 按「忽略 http/https + 忽略尾斜杠」匹配，兼容老门里手打的 URL
+      const norm = (u) => String(u || '').replace(/^https?:\/\//i, '').replace(/\/+$/, '').toLowerCase();
+      const want = norm(portal.target_world_url);
+      const hit = Array.from(sel.options).find((o) => o.value && norm(o.value) === want);
+
+      if (hit) {
+        sel.value = hit.value;
+        onPortalTargetWorldChange();
+      } else if (portal.target_world_url) {
+        // 老门指向的世界已不在信任列表：切到手输兜底并回填原值，
+        // 否则一编辑一保存就把 target_world_url 清空了。
+        sel.value = '';
+        document.getElementById('portal-target-url-manual').value = portal.target_world_url;
+        document.getElementById('portal-target-name-manual').value = portal.target_world_name || '';
+        syncPortalManualMode(true);
+        const hint = document.getElementById('portal-target-world-hint');
+        if (hint) {
+          hint.textContent = '⚠️ 这扇门指向的世界已不在信任列表（可能已解绑或改了地址）。原值已保留，可直接保存；要正常传送请先重新握手。';
+        }
+      } else {
+        onPortalTargetWorldChange();
+      }
+    } else {
+      document.getElementById('portal-landing-mode').value = 'spawn';
     }
     
     document.getElementById('portal-level').value = portal.required_level;
@@ -313,12 +455,26 @@ document.getElementById('portalForm').addEventListener('submit', async (e) => {
   
   try {
     const type = document.getElementById('portal-type').value;
-    const position = {
-      x: parseFloat(document.getElementById('portal-position-x').value),
-      y: parseFloat(document.getElementById('portal-position-y').value),
-      z: parseFloat(document.getElementById('portal-position-z').value)
+
+    // 空字符串 → NaN（直接 parseFloat('') 会得到 NaN，JSON.stringify 后变 null，
+    // 后端就会存进一个「看起来像坐标其实缺轴」的对象，所以在提交前先卡住）
+    const num = (id) => {
+      const v = document.getElementById(id).value;
+      return (v === '' || v === null || v === undefined) ? NaN : parseFloat(v);
     };
-    
+    const readTriple = (prefix) => ({ x: num(prefix + 'x'), y: num(prefix + 'y'), z: num(prefix + 'z') });
+    const isTriple = (p) => [p.x, p.y, p.z].every(Number.isFinite);
+
+    const position = {
+      x: num('portal-position-x'),
+      y: num('portal-position-y'),
+      z: num('portal-position-z')
+    };
+    if (!isTriple(position)) {
+      alert('传送门位置必须填完整的 X / Y / Z（数字）');
+      return;
+    }
+
     const data = {
       name: document.getElementById('portal-name').value,
       portal_type: type,
@@ -331,14 +487,59 @@ document.getElementById('portalForm').addEventListener('submit', async (e) => {
     };
 
     if (type === 'local') {
-      data.target_position = {
-        x: parseFloat(document.getElementById('portal-target-x').value),
-        y: parseFloat(document.getElementById('portal-target-y').value),
-        z: parseFloat(document.getElementById('portal-target-z').value)
+      const tp = {
+        x: num('portal-target-x'),
+        y: num('portal-target-y'),
+        z: num('portal-target-z')
       };
+      if (!isTriple(tp)) {
+        alert('本地传送门必须填完整的目标位置 X / Y / Z');
+        return;
+      }
+      data.target_position = tp;
+      data.target_world_url = null;
+      data.target_world_name = null;
     } else {
-      data.target_world_url = document.getElementById('portal-target-url').value;
-      data.target_world_name = document.getElementById('portal-target-name').value;
+      const sel = document.getElementById('portal-target-world');
+      const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
+      let worldUrl = (sel && sel.value) ? sel.value : '';
+      let worldName = (opt && opt.dataset && opt.dataset.name) || '';
+
+      // 手输兜底优先（编辑「已不在信任列表」的老门时，下拉是空值）
+      const manualBox = document.getElementById('portal-manual-url-box');
+      if (manualBox && manualBox.style.display !== 'none') {
+        const mu = (document.getElementById('portal-target-url-manual').value || '').trim();
+        const mn = (document.getElementById('portal-target-name-manual').value || '').trim();
+        if (mu) {
+          worldUrl = mu;
+          worldName = mn || worldName;
+          if (!confirm('这个目标世界还没握手，传送时会验签失败（点门进不去）。\n确定要这样保存吗？（建议先到联邦面板握手）')) return;
+        }
+      }
+
+      if (!worldUrl) {
+        alert('请选择目标世界（下拉里只列出已握手的世界）。列表为空的话，先到「联邦与传送 → 受信任世界」握手，或在下方手填 URL。');
+        return;
+      }
+      data.target_world_url = worldUrl;
+      data.target_world_name = worldName;
+
+      const mode = document.getElementById('portal-landing-mode').value;
+      if (mode === 'position') {
+        const tp = {
+          x: num('portal-target-x'),
+          y: num('portal-target-y'),
+          z: num('portal-target-z')
+        };
+        if (!isTriple(tp)) {
+          alert('落地方式选了「指定坐标」，就必须填完整的 X / Y / Z。想落到对方出生点，请把落地方式改成「对方世界出生点」。');
+          return;
+        }
+        data.target_position = tp;
+      } else {
+        // 出生点模式：DB 里存 NULL，目标世界用自己的 world_spawn_point
+        data.target_position = null;
+      }
     }
 
     const portalId = document.getElementById('portal-id').value;
@@ -432,9 +633,9 @@ function renderUsers(users) {
           return `
           <tr>
             <td>${u.id}</td>
-            <td>${u.username}</td>
-            <td>${u.email}</td>
-            <td>${u.character_name || '-'}</td>
+            <td>${escapeHtml(u.username)}</td>
+            <td>${escapeHtml(u.email)}</td>
+            <td>${escapeHtml(u.character_name || '-')}</td>
             <td>${u.level || '-'}</td>
             <td><span class="badge badge-${u.role}">${roleBadge}</span></td>
             <td>${new Date(u.created_at).toLocaleDateString()}</td>
@@ -659,9 +860,9 @@ function renderLogs(logs, currentPage, limit) {
           ${logs.map(log => `
             <tr>
               <td>${new Date(log.used_at).toLocaleString()}</td>
-              <td>${log.username}</td>
-              <td>${log.character_name}</td>
-              <td>${log.portal_name}</td>
+              <td>${escapeHtml(log.username)}</td>
+              <td>${escapeHtml(log.character_name)}</td>
+              <td>${escapeHtml(log.portal_name)}</td>
               <td><span class="badge badge-${log.portal_type}">${log.portal_type === 'local' ? window.i18n.t('adminWorld.logLocal') : window.i18n.t('adminWorld.logRemote')}</span></td>
             </tr>
           `).join('')}

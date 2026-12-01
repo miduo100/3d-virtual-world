@@ -135,16 +135,26 @@ const PortalManager = {
 
       let html = '';
       visiblePortals.forEach((portal) => {
-        const typeColor = portal.portal_type === 'remote' ? '#ff00ff' : '#00ffff';
-        const typeText = portal.portal_type === 'remote' ? '跨服' : '本地';
+        const isRemote = portal.portal_type === 'remote';
+        const typeColor = isRemote ? '#ff00ff' : '#00ffff';
+        const typeText = isRemote ? '跨服' : '本地';
         const sx = Math.round(portal.source_position.x);
         const sy = Math.round(portal.source_position.y);
         const sz = Math.round(portal.source_position.z);
-        const tx = Math.round(portal.target_position.x);
-        const ty = Math.round(portal.target_position.y);
-        const tz = Math.round(portal.target_position.z);
+        // 跨服门可以为 NULL（出生点模式），本地门必有坐标 —— 直接读 .x 会抛异常
+        const tp = portal.target_position;
+        const tx = tp ? Math.round(tp.x) : null;
+        const ty = tp ? Math.round(tp.y) : null;
+        const tz = tp ? Math.round(tp.z) : null;
+        const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
+          { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+        ));
+        // 跨服门不显示坐标，显示目标世界名 + 落点方式；跨服门恒为单向
+        const targetText = isRemote
+          ? `${esc(portal.target_world_name || portal.target_world_url || '远程世界')}${tp ? ` @ (${tx},${ty},${tz})` : '（出生点）'}`
+          : `(${tx},${ty},${tz})`;
         const tags = [
-          portal.is_bidirectional ? '🔄双向' : '➡️单向',
+          isRemote ? '➡️单向' : (portal.is_bidirectional ? '🔄双向' : '➡️单向'),
           portal.cooldown_seconds > 0 ? `⏱️${portal.cooldown_seconds}s` : '',
           portal.required_level > 1 ? `Lv.${portal.required_level}` : ''
         ].filter(Boolean).join(' ');
@@ -192,7 +202,7 @@ const PortalManager = {
               <div style="color: #ccc; font-size: 12px;">
                 <span style="color: #888;">源</span> <span style="color: #00ff00;">(${sx},${sy},${sz})</span>
                 <span style="color: #555; margin: 0 6px;">→</span>
-                <span style="color: #888;">目标</span> <span style="color: #00ffff;">(${tx},${ty},${tz})</span>
+                <span style="color: #888;">目标</span> <span style="color: #00ffff;">${targetText}</span>
               </div>
               <div style="color: #888; font-size: 11px; white-space: nowrap;">
                 ${tags}

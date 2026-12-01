@@ -1682,16 +1682,53 @@ class Player {
         return;
       }
       
-      // 如果是跨服传送门，需要跳转到另一个服务器
+      // 跨服传送门：必须走联邦 token
+      // ⚠️ 原来拼的是 `?token=<本地JWT>&portal=true`：
+      //    ① 对方世界只认 `?teleport=true&token=`（参数名都不同，等于白传）
+      //    ② 本地 JWT 是 JWT_SECRET 签的 HS256，对方世界要拿本世界 RSA 公钥验签 → 必失败
+      //    结果是玩家以「游客」身份进对方世界，落在出生点。
       if (portalData.portalType === 'remote' && portalData.targetWorldUrl) {
-        UI.addChatMessage('系统', '正在传送到远程世界...');
-        
-        // 保存token并跳转
-        setTimeout(() => {
-          const token = localStorage.getItem('token');
-          const targetUrl = `${portalData.targetWorldUrl}?token=${token}&portal=true`;
-          window.location.href = targetUrl;
-        }, 1000);
+        UI.addChatMessage('系统', `正在传送到 ${portalData.targetWorldName || '远程世界'}…`);
+
+        let fed = null;
+        try {
+          // 坐标 / 等级 / 冷却全部由服务端按 portalId 从库里取，前端不参与
+          // 角色外观随门一起跨世界：与联邦列表传送共用同一实现
+          // （FederationPayload.buildContext，定义在 federationUI.js）。
+          // 不传 context 的话对方世界只拿到一个坐标，角色会以 T-Pose 落地（无任何动画）。
+          // position 传 null：落地坐标由服务端按门的 target_position 决定。
+          fed = await API.post('/federation/teleport/generate', {
+            portalId,
+            context: (window.FederationPayload && typeof window.FederationPayload.buildContext === 'function')
+              ? window.FederationPayload.buildContext(null)
+              : undefined
+          });
+        } catch (err) {
+          const msg = err && err.message ? err.message : '无法生成传送凭证';
+          UI.addChatMessage('系统', `⚠️ ${msg}`);
+          console.warn('[Portal] 联邦传送凭证生成失败:', err);
+          return;
+        }
+
+        if (!fed || !fed.success || !fed.teleportToken || !fed.targetUrl) {
+          UI.addChatMessage('系统', '⚠️ 传送凭证生成失败，请稍后再试');
+          return;
+        }
+
+        // teleportToken 只有 5 分钟有效期，别在这里加动画延迟
+        try {
+          const u = new URL(fed.targetUrl);
+          u.searchParams.set('teleport', 'true');
+          u.searchParams.set('token', fed.teleportToken);
+          UI.addChatMessage('系统', `🌍 正在进入：${fed.targetWorldName || '远程世界'}`);
+          const _jumpUrl = u.toString();
+          // 诊断：token 走 URL 参数，Nginx 默认 8KB 上限，超了会 414（Express 直连约 16KB）
+          console.log('[Portal] 联邦 token 长度:', fed.teleportToken.length, '| 跳转 URL 总长:', _jumpUrl.length);
+          window.location.href = _jumpUrl;
+        } catch (e) {
+          console.error('[Portal] 目标地址非法:', fed.targetUrl, e);
+          UI.addChatMessage('系统', `⚠️ 目标世界地址无效：${fed.targetUrl}`);
+        }
         return;
       }
       

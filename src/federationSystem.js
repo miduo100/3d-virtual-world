@@ -398,6 +398,8 @@ class FederationSystem {
       userId: user.id,
       username: user.username,
       characterName: user.characterName || user.username, // 角色昵称（用户可能修改过），优先使用
+      realname: user.realname || null,                      // 真实姓名（基本资料）
+      bio: user.bio || null,                                // 个性签名（基本资料）
       email: user.email,
       role: user.role,
       avatar: user.avatar,
@@ -410,7 +412,10 @@ class FederationSystem {
       
       // 传送上下文
       context: {
-        position:        context.position        || { x: 0, y: 0, z: 0 },
+        // null = 「出生点模式」：落到目标世界自己的 world_spawn_point
+        // ⚠️ 不能用 || {x:0,y:0,z:0} —— {0,0,0} 是合法坐标，
+        //    用 || 兜底会把「玩家没选坐标」误判成「传送到目标世界原点」
+        position:        context.position        ?? null,
         inventory:       context.inventory       || [],
         achievements:    context.achievements    || [],
         customData:      context.customData      || {},
@@ -485,6 +490,10 @@ class FederationSystem {
         user: {
           id: verified.userId,
           username: verified.username,
+          // 修复：签发端已把 characterName 写进令牌，此前 verify 漏读导致昵称回退成账号名
+          characterName: verified.characterName || verified.username,
+          realname: verified.realname || null,
+          bio: verified.bio || null,
           email: verified.email,
           role: verified.role,
           avatar: verified.avatar,
