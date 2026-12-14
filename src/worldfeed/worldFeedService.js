@@ -27,13 +27,25 @@ const EVENT_LIMIT = 10;            // 事件条数固定，不对外暴露（避
 const SUMMARY_TTL_MS = 10 * 1000;
 
 /**
+ * 冷了才补事件（2026-12-14 用户反馈 + 生产实测）：
+ * 修复前 20 条里稳定占 10 条事件，且全是成对的「XX 进入世界 / XX 离开世界」——
+ * 真实流量下游客频繁进出，把发言全挤掉了，面板看起来像一份门禁日志。
+ *
+ * 现在的口径：**发言优先**。只有聊天不足 6 条（静止态刚好能显示的行数）时才拉事件补位，
+ * 这样活跃世界 100% 是发言，冷世界也不至于空着。
+ */
+const CHAT_MIN_BEFORE_EVENTS = 6;
+
+/**
  * 进流的事件类型白名单。
  * chat 必须排除：eventLog.chatEvent 每次都写一条只带 {len,kw} 的 chat 事件，
  * 和 world_chat_log 的全文重复，不排会看到「同一句话出现两遍」。
  * entity_enter_region / exit_region 也不进：v1 不做区域维度。
+ * agent_leave 不进（2026-12-14）：谁走了没人关心，成对出现只会刷屏；
+ *   「有多少 AI 来过」由 summary.lifetime 承担，不靠流水里的离场记录。
  */
 const FEED_EVENT_TYPES = [
-  'agent_enter', 'agent_leave',
+  'agent_enter',
   'object_created', 'object_removed',
   'entity_created', 'entity_removed',
   'task_completed', 'activity_started', 'activity_finished',
@@ -96,32 +108,40 @@ async function getFeed(opts) {
   const sinceChat = toCursor(o.sinceChat);
   const sinceEvent = toCursor(o.sinceEvent);
 
-  // 两路并行：聊天取最新 limit 条，事件取最新 EVENT_LIMIT 条（都不带时间条件）
-  const [chatRes, eventRes] = await Promise.all([
-    query(
-      `SELECT id, sender_type, sender_id, sender_name, message, position, created_at
-         FROM world_chat_log
-        WHERE ($1 = 0 OR id > $1)
-        ORDER BY id DESC
-        LIMIT $2`,
-      [sinceChat, limit]
-    ),
-    // ⚠️ 事件**不按 world_id 过滤**，这是有意的（2026-12-14 实测决定）：
-    //    worldai/config.getWorldId() 优先取 federationSystem 内存态，federation 未初始化时
-    //    回落到 system_config.world_id —— 那是个占位 UUID（550e8400-…）。于是同一份库里
-    //    实测存在 3 个 world_id：占位 UUID、换 ID 前的旧 ID、当前真 ID。
-    //    按当前 ID 过滤会把历史事件整片丢掉，而本部署是**单世界一库**（不是共库多世界），
-    //    表里所有事件本就属于这个世界。将来若真做共库多世界，这里必须改回按 world_id 过滤。
-    query(
-      `SELECT seq, type, actor_type, actor_id, payload, created_at, x, y, z
-         FROM world_events
-        WHERE type = ANY($1)
-          AND ($2 = 0 OR seq > $2)
-        ORDER BY seq DESC
-        LIMIT $3`,
-      [FEED_EVENT_TYPES, sinceEvent, EVENT_LIMIT]
-    )
-  ]);
+  // 先查聊天（永远查）：发言是这个面板的主体
+  const chatRes = await query(
+    `SELECT id, sender_type, sender_id, sender_name, message, position, created_at
+       FROM world_chat_log
+      WHERE ($1 = 0 OR id > $1)
+      ORDER BY id DESC
+      LIMIT $2`,
+    [sinceChat, limit]
+  );
+
+  // 只有发言不足 6 条时才补事件（见 CHAT_MIN_BEFORE_EVENTS 的注释）。
+  // 顺序查询而非 Promise.all：活跃世界根本不需要第二步，少一次 DB 往返。
+  let eventRes = { rows: [] };
+  if ((chatRes.rows || []).length < CHAT_MIN_BEFORE_EVENTS) {
+    try {
+      // ⚠️ 事件**不按 world_id 过滤**，这是有意的（2026-12-14 实测决定）：
+      //    worldai/config.getWorldId() 优先取 federationSystem 内存态，federation 未初始化时
+      //    回落到 system_config.world_id —— 那是个占位 UUID（550e8400-…）。于是同一份库里
+      //    实测存在 3 个 world_id：占位 UUID、换 ID 前的旧 ID、当前真 ID。
+      //    按当前 ID 过滤会把历史事件整片丢掉，而本部署是**单世界一库**（不是共库多世界），
+      //    表里所有事件本就属于这个世界。将来若真做共库多世界，这里必须改回按 world_id 过滤。
+      eventRes = await query(
+        `SELECT seq, type, actor_type, actor_id, payload, created_at, x, y, z
+           FROM world_events
+          WHERE type = ANY($1)
+            AND ($2 = 0 OR seq > $2)
+          ORDER BY seq DESC
+          LIMIT $3`,
+        [FEED_EVENT_TYPES, sinceEvent, EVENT_LIMIT]
+      );
+    } catch (e) {
+      console.warn('[WorldFeed] 事件查询失败（降级为纯聊天流）:', e.message);
+    }
+  }
 
   const chatRows = (chatRes.rows || []).slice().reverse();   // DESC 取回 → 反转成升序
   const eventRows = (eventRes.rows || []).slice().reverse();
