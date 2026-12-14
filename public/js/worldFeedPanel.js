@@ -89,12 +89,18 @@
      而且让 overflow 滚动无法回到顶部。静止态只渲染最后 6 行（JS 裁剪），天然贴底。 */
 }
 #world-feed-panel:hover .wfp-body,
-#world-feed-panel.wfp-open .wfp-body { overflow-y: auto; }
-#world-feed-panel .wfp-body::-webkit-scrollbar { width: 4px; }
-#world-feed-panel .wfp-body::-webkit-scrollbar-track { background: transparent; }
-#world-feed-panel .wfp-body::-webkit-scrollbar-thumb { background: rgba(0, 204, 255, .22); border-radius: 2px; }
-#world-feed-panel:hover .wfp-body::-webkit-scrollbar-thumb,
-#world-feed-panel.wfp-open .wfp-body::-webkit-scrollbar-thumb { background: rgba(0, 204, 255, .34); }
+#world-feed-panel.wfp-open .wfp-body {
+  overflow-y: auto;
+  /* 不显示任何滚动条（2026-12-14 用户要求「滚动条也去掉」）：
+     静止态曾因 ui_controls.style_config 里的 overflowY:auto 被写成面板内联样式，
+     面板溢出 1px 就冒出 Windows 原生滚动条，非常显眼。现在：
+       ① style_config 只留 maxHeight，overflow 一律由 CSS 管；
+       ② 显形态仍然可滚，但滚动条隐藏（滚轮/触控板照常有效）。 */
+  scrollbar-width: none;              /* Firefox */
+  -ms-overflow-style: none;           /* 旧 Edge */
+}
+#world-feed-panel .wfp-body::-webkit-scrollbar { width: 0; height: 0; }   /* Chromium: 彻底不占位 */
+
 
 #world-feed-panel .wfp-row {
   flex: none; height: 20px;
@@ -109,9 +115,9 @@
   /* 四向描边 + 柔和扩散。实测（2026-12-14）：半透明白字 + 单向阴影在浅灰蓝天空上
      会糊成一片灰；四向描边是视频字幕的做法，任何背景都立得住，且不需要背景片。 */
   text-shadow:
-    0 1px 0 rgba(0, 0, 0, .88), 0 -1px 0 rgba(0, 0, 0, .88),
-    1px 0 0 rgba(0, 0, 0, .88), -1px 0 0 rgba(0, 0, 0, .88),
-    0 0 8px rgba(0, 0, 0, .45);
+    0 1px 0 rgba(0, 0, 0, .74), 0 -1px 0 rgba(0, 0, 0, .74),
+    1px 0 0 rgba(0, 0, 0, .74), -1px 0 0 rgba(0, 0, 0, .74),
+    0 0 6px rgba(0, 0, 0, .40);
 }
 #world-feed-panel:hover .wfp-row > span,
 #world-feed-panel.wfp-open .wfp-row > span { text-shadow: none; }

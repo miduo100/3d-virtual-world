@@ -20,7 +20,7 @@ VALUES
    '12px', 'left', '80px', 'top', '220px', '140px', 'fixed', 900, true,
    '8px', '72px', '180px', '96px',
    '8px', '68px', '200px', '100px',
-   '{"maxHeight":"40vh","overflowY":"auto"}'::jsonb,
+   '{"maxHeight":"40vh"}'::jsonb,
    'worldFeedPanel.js',
    '左侧世界动态字幕：最近 20 条发言与世界事件，默认半隐藏（无背景无边框），鼠标移入才显形。位置/大小可在此页调整。')
 ON CONFLICT (control_id) DO NOTHING;
