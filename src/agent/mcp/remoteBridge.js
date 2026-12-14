@@ -315,6 +315,63 @@ function selfPosition(ctx) {
   return (entry && entry.position) || ctx.spawn || null;
 }
 
+/**
+ * 我在真人眼里是什么样子（2026-12-14 用户要求：「让他自己知道他在这个时间内是什么形象」）
+ *
+ * 数据来源是 presenceBridge 写进 wsServer.playerPositions 的 glbUrl —— 那正是真人端
+ * 真正拿来加载模型的字段，不是推测。glbUrl 为空时前端走 world.js:addPlayer 的方块人分支：
+ *   躯干 BoxGeometry(0.6,1.2,0.3) 0x4a90e2 蓝 / 头 Sphere(0.4,8,8) 0xffaa99（游客 0x888888 灰）
+ *   / 圆柱手臂腿，归一后总高 1.8 米，无五官无手指无动画。
+ *
+ * 为什么要给 AI 看：此前 AI 完全不知道自己的形象，管理员把它的模型换成奇怪的东西、
+ * 或者它一直是灰头方块人立在广场上，它自己一个字都不知道，更不会解释给别人听。
+ */
+function selfAppearance(ctx) {
+  let raw = null;
+  try {
+    const pp = require('../../websocket/wsServer').getPlayerPositions();
+    raw = pp && pp.get ? pp.get(ctx.connectionId) : null;
+  } catch (e) { /* WS 未启动时按默认形象描述 */ }
+
+  const name = (ctx.agent && ctx.agent.name) || '?';
+  const cfg = (ctx.agent && ctx.agent.avatar_config) || {};
+  // 模型来源两个：①WS 条目上的 glbUrl（真人端真正加载的那个，最权威）
+  // ②agent.avatar_config.glbUrl（客户端自己上报的配置，WS 未起时兜底）
+  const glbUrl = (raw && raw.glbUrl ? String(raw.glbUrl) : null)
+    || (cfg && cfg.glbUrl ? String(cfg.glbUrl) : null)
+    || null;
+  // 游客判定：agent 上的标记优先（sync 场景没有 WS 条目时 raw 为 null），再回落 WS 条目
+  const isGuest = Boolean(
+    (ctx.agent && (ctx.agent._guest === true || ctx.agent._tier === 'guest' || String(ctx.tier || '').indexOf('guest') === 0))
+    || (raw && raw.isGuest)
+  );
+
+  if (glbUrl) {
+    const animCount = raw && raw.animUrls ? Object.keys(raw.animUrls).length : 0;
+    const file = glbUrl.split('/').pop().split('?')[0];
+    return {
+      kind: 'glb',
+      name,
+      heightMeters: 1.8,
+      glbUrl,
+      animCount,
+      note: `真人看到的是一个 3D 模型（${file}），统一缩放到 1.8 米高；`
+        + (animCount ? `带 ${animCount} 个动作，走动/说话时有相应动画。` : '没有配置动作，移动时不会播动画。')
+    };
+  }
+
+  return {
+    kind: 'block-avatar',
+    name,
+    heightMeters: 1.8,
+    bodyColor: '#4a90e2',
+    headColor: isGuest ? '#888888' : '#ffaa99',
+    note: `默认方块人：蓝色方盒躯干 + ${isGuest ? '灰色' : '肤色'}球头`
+      + `${isGuest ? '（灰头=游客标识）' : ''} + 圆柱手臂和腿，总高 1.8 米，没有五官、没有手指、不会播动画。`
+      + '真人在世界里看到的就是这个东西，头顶名字带 🤖。'
+  };
+}
+
 /** 8. world_leave */
 function leave(ctx) {
   const wasConnected = Boolean(ctx.connected);
@@ -344,6 +401,7 @@ module.exports = {
   chatHistory,
   recent,
   selfPosition,
+  selfAppearance,
   leave,
   IDLE_TIMEOUT_MS,
   MAX_SESSIONS

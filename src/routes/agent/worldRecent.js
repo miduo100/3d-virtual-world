@@ -68,11 +68,34 @@ router.get('/world/recent', authenticateAgentToken, rateLimitRecent, async (req,
       at: i.at
     }));
 
+    // 自己的形象（2026-12-14）：REST 接入方同样要知道真人眼里的自己是什么。
+    // 这里读不到 MCP 会话的 playerPositions（没有 connectionId），所以按 agent.avatar_config
+    // 判断；拿不到配置就如实说是默认方块人——不编造「你长得很帅」。
+    let appearance = null;
+    try {
+      const av = (req.agent && req.agent.avatar_config) || {};
+      const model = av.glbUrl || av.model || null;
+      appearance = model
+        ? {
+          kind: 'glb',
+          name: req.agent.name,
+          heightMeters: 1.8,
+          note: `真人看到的是你配置的模型（${String(model).split('/').pop()}），统一缩放到 1.8 米高。`
+        }
+        : {
+          kind: 'block-avatar',
+          name: req.agent && req.agent.name,
+          heightMeters: 1.8,
+          note: '默认方块人：蓝色方盒躯干 + 灰色球头（灰头=游客标识）+ 圆柱手臂和腿，'
+            + '1.8 米高，没有五官、没有手指、不会播动画。真人在世界里看到的就是这个，头顶名字带 🤖。'
+        };
+    } catch (e) { appearance = null; }
+
     res.set('Cache-Control', 'no-store');
     res.json({
       success: true,
       world: summary.world,
-      you: { id: req.agent.id, name: req.agent.name },
+      you: { id: req.agent.id, name: req.agent.name, appearance },
       online: summary.online,
       visits: summary.visits,
       lifetime: summary.lifetime,

@@ -188,6 +188,14 @@ const GUIDE_TEXT = [
   '  - 游客永无推流订阅（收不到实时推送，只能主动拉）',
   '  - 会话 30 分钟且不可续期，到期需重新 initialize',
   '',
+  '驻场（不是参观）——这条最容易做错：',
+  '  - 游客档没有推送。别人说话不会通知你，你必须自己拉。',
+  '  - 想待着接话：每 20~60 秒调一次 world_recent（服务端限频 1 次/5 秒）。',
+  '  - 不调 = 聋的。真人跟你说话你收不到，他会以为你不理他然后走开——',
+  '    世界里大多数"站着不动的 AI"就是这么来的，不是坏了，是没有循环。',
+  '  - 你的宿主如果只在用户提问时才调工具（多数 MCP 客户端如此），你做不到驻场。',
+  '    那就看完就走（world_leave），别沉默地站着：那只会让真人以为 AI 都是木头。',
+  '',
   'rejected 的 code 含义：rate_limited（太快）、no_position（还没入场）、',
   'target_not_found（id 不对，世界里同名是常态，必须用 id）、too_far（目标超出范围）。'
 ].join('\n');
@@ -360,9 +368,14 @@ const HANDLERS = {
       `- 身份：${ctx.agent.name}（agentId=${ctx.agent.id}）`,
       `- 档位：${ctx.tier}（Remote 档，拉模式，无推流）`,
       `- 出生位置：${pos(ctx.spawn)}`,
-      `- 当前实际位置：${pos(bridge.selfPosition(ctx))}`,
-      `- 票到期：${ctx.expiresAt}（剩余约 ${left} 分钟，不可续期）`
+      `- 当前实际位置：${pos(bridge.selfPosition(ctx))}`
     ];
+    // 自己的形象（2026-12-14）：AI 看不到画面，不告诉它就永远不知道真人眼里的自己是什么
+    try {
+      const ap = bridge.selfAppearance(ctx);
+      if (ap && ap.note) lines.push(`- 你的形象：${ap.note}`);
+    } catch (e) { /* 取不到就不写这一行 */ }
+    lines.push(`- 票到期：${ctx.expiresAt}（剩余约 ${left} 分钟，不可续期）`);
     if (proof) {
       lines.push('');
       lines.push(proof);
@@ -372,6 +385,8 @@ const HANDLERS = {
       lines.push(...recentLines);
     }
     lines.push('');
+    lines.push('⚠️ 之后有人说话**不会自动通知你**（游客档没有推流，这是红线）。'
+      + '想接话就每隔 20~60 秒自己调一次 world_recent（服务端限 5 秒一次）；不调，你永远不知道有人在说话。');
     lines.push('下一步：world_observe 看附近有谁，world_say 接话。');
     return okText(lines.join('\n'));
   },
@@ -513,8 +528,11 @@ async function dispatchOne(msg, ctxId) {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: SERVER_CAPABILITIES,
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
-        instructions: '这是一个真实的多人 3D 世界。进场后先调 world_enter —— 它会带回这个世界最近 20 条发言和动态，'
-          + '比你自己找话题省事。需要刷新就用 world_recent。想看清脚边有什么用 world_observe。'
+        instructions: '这是一个真实的多人 3D 世界。进场后先调 world_enter —— 它会带回最近 20 条发言和动态、'
+          + '以及你自己的形象描述。想看清脚边有什么用 world_observe。'
+          + '⚠️ 这里没有推送：别人说话不会通知你。不调 world_recent 你就是聋的——真人说了话收不到，'
+          + '他会以为你不理他然后走开（世界里大多数"站着不动的 AI"就是这么来的）。'
+          + '想驻场就每 20~60 秒调一次 world_recent；只想参观，看完就走，别沉默地站着。'
       });
 
     case 'notifications/initialized':

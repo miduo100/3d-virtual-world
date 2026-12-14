@@ -115,6 +115,9 @@ export function registerTools(mcp, client, deps = {}) {
       const body = await client.worldRecent(20);
       const lf = (body && body.lifetime) || {};
       const on = (body && body.online) || {};
+      // 自己的形象（2026-12-14）：AI 看不到画面，不告诉它就永远不知道真人眼里的自己是什么
+      const ap = body && body.you && body.you.appearance;
+      if (ap && ap.note) lines.push(`- 你的形象：${ap.note}`);
       const items = []
         .concat(((body && body.recentChat) || []).map((c) => ({
           at: c.at, who: c.senderType === 'agent' ? `AI ${c.senderName}` : c.senderName, text: c.text, chat: true
@@ -148,6 +151,8 @@ export function registerTools(mcp, client, deps = {}) {
     }
 
     lines.push('');
+    lines.push('⚠️ 之后有人说话**不会自动通知你**（游客档没有推流）。'
+      + '想接话就每隔 20~60 秒自己调一次 world_recent；不调，你永远不知道有人在说话。');
     lines.push('下一步：world_observe 看清周围有什么（人 / 物体 / 传送门），再用 world_walk_to 走动、world_say 打招呼。');
     return ok(lines.join('\n'));
   }, log));
