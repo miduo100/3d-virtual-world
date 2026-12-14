@@ -23,7 +23,6 @@ const { query } = require('../database/db');
 
 const CHAT_LIMIT_DEFAULT = 20;
 const CHAT_LIMIT_MAX = 50;
-const EVENT_LIMIT = 10;            // 事件条数固定，不对外暴露（避免前端把事件当主体）
 const SUMMARY_TTL_MS = 10 * 1000;
 
 /**
@@ -118,10 +117,12 @@ async function getFeed(opts) {
     [sinceChat, limit]
   );
 
-  // 只有发言不足 6 条时才补事件（见 CHAT_MIN_BEFORE_EVENTS 的注释）。
-  // 顺序查询而非 Promise.all：活跃世界根本不需要第二步，少一次 DB 往返。
+  // 只有发言不足 6 条时才补事件，且**只补到 6 条**（不是补满 limit）。
+  // 2026-12-14 实测：聊天只有 1 条时，按原逻辑会补 10 条事件 → limit=5 返回
+  // 「4 事件 + 1 发言」，又变成了门禁日志。补位的本意是「别空着」，不是「拿事件灌满」。
   let eventRes = { rows: [] };
-  if ((chatRes.rows || []).length < CHAT_MIN_BEFORE_EVENTS) {
+  const needEvents = CHAT_MIN_BEFORE_EVENTS - (chatRes.rows || []).length;
+  if (needEvents > 0) {
     try {
       // ⚠️ 事件**不按 world_id 过滤**，这是有意的（2026-12-14 实测决定）：
       //    worldai/config.getWorldId() 优先取 federationSystem 内存态，federation 未初始化时
@@ -136,7 +137,7 @@ async function getFeed(opts) {
             AND ($2 = 0 OR seq > $2)
           ORDER BY seq DESC
           LIMIT $3`,
-        [FEED_EVENT_TYPES, sinceEvent, EVENT_LIMIT]
+        [FEED_EVENT_TYPES, sinceEvent, needEvents]
       );
     } catch (e) {
       console.warn('[WorldFeed] 事件查询失败（降级为纯聊天流）:', e.message);
@@ -191,8 +192,9 @@ async function getFeed(opts) {
   return {
     items: trimmed,
     cursors: { chat: maxChatId, event: maxEventSeq },
-    // 任一路取满额 → 说明这一轮可能有积压（面板折叠太久），前端应丢游标重拉一次，避免中间跳空
-    hasMore: chatRows.length >= limit || eventRows.length >= EVENT_LIMIT
+    // 只看聊天：事件是冷场补位，不构成「积压」。聊天取满额 → 可能有更多没显示，
+    // 前端应丢游标重拉一次，避免中间跳空。
+    hasMore: chatRows.length >= limit
   };
 }
 
