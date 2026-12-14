@@ -290,6 +290,25 @@ async function chatHistory(limit) {
   return chatLogService.getRecentHistory(n, null);
 }
 
+/**
+ * 7b. world_recent（2026-12-14）：世界动态 + 概况，一次拿全。
+ *
+ * 为什么不复用 chatHistory：那个只给发言文本，AI 看不到「还有几个 AI 在线」「累计有多少人来过」
+ * —— 而这些正是它判断「这地方值不值得待」的依据。这里直接复用人类面板的同一个服务，
+ * 保证 AI 与真人看到的是同一份数据（不存在两套口径）。
+ *
+ * 限频由路由层管（1 次/5 秒），本函数不做节流。
+ */
+async function recent(limit) {
+  const feedService = require('../../worldfeed/worldFeedService');
+  const n = Math.max(1, Math.min(Number(limit) || 20, 20));
+  const [feed, summary] = await Promise.all([
+    feedService.getFeed({ limit: n }),
+    feedService.getSummary()
+  ]);
+  return { feed, summary };
+}
+
 /** 当前自身位置（给工具做"我走到哪了"的反馈） */
 function selfPosition(ctx) {
   const entry = presenceBridge.getEntry(ctx.connectionId);
@@ -323,6 +342,7 @@ module.exports = {
   action,
   waitArrival,
   chatHistory,
+  recent,
   selfPosition,
   leave,
   IDLE_TIMEOUT_MS,

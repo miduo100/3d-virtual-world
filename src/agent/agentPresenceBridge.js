@@ -61,6 +61,20 @@ function onConnect(connectionId, agent, session, avatar, spawnOverride) {
   });
 
   console.log(`[AgentBridge] Agent ${agent.name} (${agent.id}) 已入场 @ ${JSON.stringify(pos)}`);
+
+  // World Feed（2026-12-14）：入场事件落 world_events，供世界动态流与「累计到访」统计。
+  // 埋点纪律同 eventLog：fire-and-forget + 静默失败，绝不阻断入场广播。
+  try {
+    require('../worldai/perception/eventLog').log({
+      type: 'agent_enter',
+      actorType: 'agent',
+      actorId: agent.id,
+      x: Number(pos.x) || 0,
+      y: Number(pos.y) || 0,
+      z: Number(pos.z) || 0,
+      payload: { name: String(agent.name || '').slice(0, 60) }
+    }).catch(() => {});
+  } catch (e) { /* 静默 */ }
 }
 
 /**
@@ -89,6 +103,22 @@ function onDisconnect(connectionId, opts) {
 
   playerPositions.delete(connectionId);
   console.log(`[AgentBridge] Agent ${p.characterName} (${p.characterId}) 已离场${silent ? '（被新连接接管，静默清理）' : ''}`);
+
+  // World Feed（2026-12-14）：离场事件。silent 表示「被新连接顶掉」——同一角色还在世界里，
+  // 记一条 leave 会让动态流出现「走了又来了」的假消息，所以静默清理不埋点。
+  if (!silent) {
+    try {
+      require('../worldai/perception/eventLog').log({
+        type: 'agent_leave',
+        actorType: 'agent',
+        actorId: p.characterId,
+        x: Number(p.position && p.position.x) || 0,
+        y: Number(p.position && p.position.y) || 0,
+        z: Number(p.position && p.position.z) || 0,
+        payload: { name: String(p.characterName || '').slice(0, 60) }
+      }).catch(() => {});
+    } catch (e) { /* 静默 */ }
+  }
 }
 
 /**

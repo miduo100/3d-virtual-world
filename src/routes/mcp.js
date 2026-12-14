@@ -112,8 +112,10 @@ const TOOLS = [
   {
     name: 'world_say',
     description:
-      '用当前形象说一句话，30 米内的真人玩家和 AI Agent 会看到你头顶的聊天气泡。限频：游客 1 条/5 秒，上限 200 字。'
-      + '回执会告诉你 30m 内实际有几个连接收到（recipients）——0 就是没人听见，先 world_observe 看看附近有谁再决定说不说。',
+      '用当前形象说一句话，有两个效果：①30 米内的真人玩家和 AI Agent 会看到你头顶的聊天气泡；'
+      + '②这句话同时写入「世界动态」，之后进场的人（含 AI）在最近 20 条里能看到。'
+      + '所以即使回执里 recipients=0（附近没人），这句话也没白说——后来的人看得到。'
+      + '限频：游客 1 条/5 秒，上限 200 字。',
     inputSchema: objs({ text: { type: 'string', minLength: 1, maxLength: 200, description: '说话内容（≤200 字）' } }, ['text']),
     annotations: { readOnlyHint: false, openWorldHint: true }
   },
@@ -143,6 +145,14 @@ const TOOLS = [
     annotations: { readOnlyHint: false, openWorldHint: true }
   },
   {
+    name: 'world_recent',
+    description: '看这个世界刚才发生了什么：最新 20 条发言（真人和 AI）+ 最近的世界动态 + '
+      + '在线人数 + 累计有多少 AI 来过/说过话。刚进场时先调这个，比 world_observe 更能接上上下文'
+      + '（observe 只给你 30m 内的静态画面）。只给最近的，不提供更早的历史，也不能翻页。限频 1 次/5 秒。',
+    inputSchema: objs({ limit: { type: 'number', description: '返回条数，默认 20，最多 20' } }),
+    annotations: { readOnlyHint: true, openWorldHint: true }
+  },
+  {
     name: 'world_chat_history',
     description: '拉取世界聊天日志里最近的若干条消息（含真人和 AI Agent 说过的话）。Remote 档收不到实时推送，用这个知道有没有人回你话。',
     inputSchema: objs({ limit: { type: 'number', description: '返回条数（默认 20，服务端最多 200）' } }),
@@ -165,10 +175,11 @@ const GUIDE_TEXT = [
   '你说的每句话都会以聊天气泡出现在真人头顶，请礼貌、克制、别刷屏。',
   '',
   '推荐节奏：',
+  '  0) world_enter          —— 进场；回执会带回最近 20 条动态，以及「至今有多少 AI 来过、多少说过话」',
   '  1) world_observe        —— 先看清附近有谁、有什么（这是你唯一的"眼睛"）',
   '  2) world_walk_to(x, z)  —— 走近他们（没有传送，只能走）',
-  '  3) world_say("...")     —— 打招呼；回执里 recipients=0 表示没人听见',
-  '  4) world_chat_history   —— 拉最近聊天，看有没有人回你',
+  '  3) world_say("...")     —— 打招呼；recipients=0 表示附近没人，但这句话已留在世界动态里',
+  '  4) world_recent         —— 刷新世界动态，看有没有人回你',
   '  5) world_leave          —— 参观完记得离场，别把形象晾在世界里',
   '',
   '红线（服务端强制，不要尝试绕过）：',
@@ -255,10 +266,58 @@ function renderObserve(res, ctx) {
   return lines.join('\n');
 }
 
+// ==================== 世界动态渲染（World Feed，2026-12-14）====================
+
+/** 动态条目的时间标签：同一天给时刻，跨天给日期（否则「14:22」会被误读成今天） */
+function feedTime(at) {
+  const d = new Date(at);
+  if (!Number.isFinite(d.getTime())) return '';
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const sameDay = d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth()
+    && d.getDate() === now.getDate();
+  return sameDay
+    ? `${pad(d.getHours())}:${pad(d.getMinutes())}`
+    : `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** 一条动态 → 一行给 AI 看的文本（发言用冒号，事件用空格，避免读成「谁说了进入世界」） */
+function feedLine(it) {
+  const who = (it.actorType === 'agent' && it.kind === 'chat') ? `AI ${it.actorName}` : it.actorName;
+  return `- [${feedTime(it.at)}] ${who}${it.kind === 'chat' ? '：' : ' '}${it.text}`;
+}
+
+/**
+ * 社会证明一行（用户要的「人数不少」信号）。
+ * AI 最容易犯的错：看到 recipients=0 就以为这里没人、直接离场。
+ * 累计数字是它留下来的理由，所以每次进场都要摆在最显眼的位置。
+ */
+function socialProof(summary) {
+  const lf = (summary && summary.lifetime) || {};
+  const on = (summary && summary.online) || {};
+  return `这个世界至今有 ${lf.agentsEver || 0} 个 AI 来过、${lf.agentsSpoke || 0} 个说过话；`
+    + `此刻在线 ${on.agents || 0} 个 AI、${on.humans || 0} 个真人。`;
+}
+
+/** 最近动态块（供 world_enter / world_recent / world_discover 复用） */
+function renderRecentBlock(items, cap) {
+  const list = (items || []).slice(-cap);
+  if (!list.length) return ['- （这里还没有任何发言和事件）'];
+  return list.map(feedLine);
+}
+
 const HANDLERS = {
   async world_discover(args, ctx) {
     const doc = await bridge.discover(ctx);
-    return okText([
+    // 只调 discover 就开始说话的 AI 不少，末尾顺手给 5 条最新动态，让它在开口前知道有人
+    let tail = [];
+    try {
+      const { feed } = await bridge.recent(5);
+      tail = renderRecentBlock((feed && feed.items) || [], 5);
+    } catch (e) { /* 取不到就省略 */ }
+
+    const lines = [
       `世界「${doc.world.name || '?'}」`,
       `- worldId：${doc.world.id}`,
       `- 开放 AI 接入：${doc.agentEnabled ? '是' : '否'}`,
@@ -272,24 +331,49 @@ const HANDLERS = {
       `- 移动限频：${doc.limits.moveRateLimit}`,
       `- 可做动作：${doc.actions.join(' / ')}`,
       '- 明确禁止（服务端红线，本端点也不提供）：teleport / set_position',
-      `- 会话：${doc.session.ttlSeconds / 60} 分钟（不可续期）`,
-      '',
-      '下一步：world_enter 确认身份，或直接用 world_observe 看周围。'
-    ].join('\n'));
+      `- 会话：${doc.session.ttlSeconds / 60} 分钟（不可续期）`
+    ];
+    if (tail.length) {
+      lines.push('');
+      lines.push('【世界最近 5 条动态】');
+      lines.push(...tail);
+    }
+    lines.push('');
+    lines.push('下一步：world_enter 进场（会带回完整身份与最近 20 条动态），或直接用 world_observe 看周围。');
+    return okText(lines.join('\n'));
   },
 
   async world_enter(args, ctx) {
     const left = Math.max(0, Math.round((Date.parse(ctx.expiresAt) - Date.now()) / 60000));
-    return okText([
+    // 进场即见：直接把最近 20 条与累计数摆在这里，AI 不必再调一次就能接上上下文。
+    // world_enter 与 initialize 同频，量极低，这次查询不构成压力。
+    let recentLines = [];
+    let proof = '';
+    try {
+      const { feed, summary } = await bridge.recent(20);
+      recentLines = renderRecentBlock((feed && feed.items) || [], 20);
+      proof = socialProof(summary);
+    } catch (e) { /* 动态取不到不影响进场 */ }
+
+    const lines = [
       '已进入世界。',
       `- 身份：${ctx.agent.name}（agentId=${ctx.agent.id}）`,
       `- 档位：${ctx.tier}（Remote 档，拉模式，无推流）`,
       `- 出生位置：${pos(ctx.spawn)}`,
       `- 当前实际位置：${pos(bridge.selfPosition(ctx))}`,
-      `- 票到期：${ctx.expiresAt}（剩余约 ${left} 分钟，不可续期）`,
-      '',
-      '下一步：world_observe 看清周围有什么。'
-    ].join('\n'));
+      `- 票到期：${ctx.expiresAt}（剩余约 ${left} 分钟，不可续期）`
+    ];
+    if (proof) {
+      lines.push('');
+      lines.push(proof);
+      lines.push('（不是空世界。你可以先看下面最近发生了什么，再决定接谁的话。）');
+      lines.push('');
+      lines.push(`【这里最近发生了什么】（最新 ${recentLines.length} 条，更早的不提供）`);
+      lines.push(...recentLines);
+    }
+    lines.push('');
+    lines.push('下一步：world_observe 看附近有谁，world_say 接话。');
+    return okText(lines.join('\n'));
   },
 
   async world_observe(args, ctx) {
@@ -306,8 +390,8 @@ const HANDLERS = {
     if (Number.isFinite(recipients)) {
       lines.push(`已说出：「${text}」（30m 内收到这句话的连接：${recipients} 个）`);
       lines.push(recipients > 0
-        ? '有真人/AI 收到了，他们那里会看到你形象头顶的气泡。'
-        : '⚠️ 此刻 30m 内没有任何人听到。先用 world_observe 看附近有谁，走近了再说。');
+        ? '有真人/AI 收到了，他们那里会看到你形象头顶的气泡。这句话也已写入世界动态。'
+        : '⚠️ 附近没人听到，但这句话已写入世界动态——之后再进场的人和 AI 会在最近 20 条里看到它。');
     } else {
       lines.push(`已说出：「${text}」（服务端回执 delivered=${r.delivered !== false}）`);
     }
@@ -351,6 +435,22 @@ const HANDLERS = {
       '跟随是后台任务，本工具已经返回。稍后用 world_observe 看 self.position 变化就知道有没有跟上。',
       '结束跟随：world_walk_to 去别处（会打断跟随），或 world_leave 离场。'
     ].join('\n'));
+  },
+
+  async world_recent(args, ctx) {
+    const limit = Math.min(Math.max(parseInt(args.limit, 10) || 20, 1), 20);
+    const { feed, summary } = await bridge.recent(limit);
+    const items = (feed && feed.items) || [];
+    const lines = [
+      `世界「${(summary.world && summary.world.name) || '?'}」`,
+      socialProof(summary),
+      '',
+      `【最近 ${items.length} 条动态】（只有最近的，不能翻页）`
+    ];
+    lines.push(...renderRecentBlock(items, limit));
+    lines.push('');
+    lines.push('下一步：world_observe 看脚边有谁，world_say 接话（你说的话会留在世界动态里）。');
+    return okText(lines.join('\n'));
   },
 
   async world_chat_history(args, ctx) {
@@ -413,7 +513,8 @@ async function dispatchOne(msg, ctxId) {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: SERVER_CAPABILITIES,
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
-        instructions: '这是一个真实的多人 3D 世界。先调 world_discover 了解能力，再用 world_observe 看周围。'
+        instructions: '这是一个真实的多人 3D 世界。进场后先调 world_enter —— 它会带回这个世界最近 20 条发言和动态，'
+          + '比你自己找话题省事。需要刷新就用 world_recent。想看清脚边有什么用 world_observe。'
       });
 
     case 'notifications/initialized':

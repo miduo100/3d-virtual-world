@@ -266,6 +266,14 @@ export class WorldHttp {
     return this.httpGet('/chat/history?limit=' + encodeURIComponent(limit));
   }
 
+  /**
+   * 世界近况（2026-12-14）：最近动态 + 在线数 + 累计到访。
+   * 服务端限频 1 次/5 秒，超了会返回 429（错误信息里带 retryAfter）。
+   */
+  async worldRecent(limit = 20) {
+    return this.httpGet('/world/recent?limit=' + encodeURIComponent(limit));
+  }
+
   async httpGet(path) {
     await this.ensureSession();
     const url = this.endpoints.apiBase + path;

@@ -74,6 +74,7 @@ export class WorldClient {
   signSession() { return this.http.signSession(); }
   observe(params) { return this.http.observe(params); }
   chatHistory(limit) { return this.http.chatHistory(limit); }
+  worldRecent(limit) { return this.http.worldRecent(limit); }
 
   /** 当前状态快照（工具返回里用，让 AI 知道"我是谁、什么档、还能用多久"） */
   status() {

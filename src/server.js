@@ -193,6 +193,9 @@ app.use('/api/auth', authRoutes);
 app.use('/api/admin', securityQuestionsRoutes);  // 安全问题管理（需管理员认证）
 app.use('/api/users', apiWriteGuard.forMount('/api/users'), userRoutes);
 app.use('/api/world/spatial', worldSpatialRoutes);
+// 世界动态（世界 Feed，2026-12-14）：只读、无鉴权、不需要 worldWriteGuard。
+// 必须挂在 worldRoutes 之前 —— 同前缀下先匹配先赢，否则 /api/world/feed 会先撞上写守卫。
+app.use('/api/world', require('./routes/worldFeed'));
 // 世界内容写操作仅管理员可用（GET 在守卫内部放行，联邦跨域读取不受影响）
 app.use('/api/world', worldWriteGuard, worldRoutes);
 app.use('/api/world', worldWriteGuard, worldLockRoutes);

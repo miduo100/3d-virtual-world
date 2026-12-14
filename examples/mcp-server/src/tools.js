@@ -108,6 +108,45 @@ export function registerTools(mcp, client, deps = {}) {
     const hint = client.upgradeHint();
     if (hint) lines.push(`- 升级提示：${hint}`);
     client.notes.filter(Boolean).forEach((n) => lines.push(`- 注意：${n}`));
+
+    // 进场即见（2026-12-14）：带回最近动态与累计到访，AI 不必再调一次就能接上上下文。
+    // 失败不影响进场——这是"锦上添花"，不是入场前提。
+    try {
+      const body = await client.worldRecent(20);
+      const lf = (body && body.lifetime) || {};
+      const on = (body && body.online) || {};
+      const items = []
+        .concat(((body && body.recentChat) || []).map((c) => ({
+          at: c.at, who: c.senderType === 'agent' ? `AI ${c.senderName}` : c.senderName, text: c.text, chat: true
+        })))
+        .concat(((body && body.recentEvents) || []).map((e) => ({
+          at: e.at, who: e.actorName, text: e.text, chat: false
+        })))
+        .sort((a, b) => new Date(a.at) - new Date(b.at))
+        .slice(-20);
+
+      lines.push('');
+      lines.push(`这个世界至今有 ${lf.agentsEver || 0} 个 AI 来过、${lf.agentsSpoke || 0} 个说过话；`
+        + `此刻在线 ${on.agents || 0} 个 AI、${on.humans || 0} 个真人。`);
+      lines.push('（不是空世界。先看下面最近发生了什么，再决定接谁的话。）');
+      lines.push('');
+      lines.push(`【这里最近发生了什么】（最新 ${items.length} 条，更早的不提供）`);
+      if (!items.length) {
+        lines.push('- （这里还没有任何发言和事件）');
+      } else {
+        items.forEach((it) => {
+          const d = new Date(it.at);
+          const pad = (n) => String(n).padStart(2, '0');
+          const now = new Date();
+          const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+          const t = sameDay ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+          lines.push(`- [${t}] ${it.who}${it.chat ? '：' : ' '}${it.text}`);
+        });
+      }
+    } catch (e) {
+      log('世界近况读取失败（不影响进场）：' + e.message);
+    }
+
     lines.push('');
     lines.push('下一步：world_observe 看清周围有什么（人 / 物体 / 传送门），再用 world_walk_to 走动、world_say 打招呼。');
     return ok(lines.join('\n'));
@@ -141,13 +180,13 @@ export function registerTools(mcp, client, deps = {}) {
 
   // ==================== 4. world_say ====================
   mcp.registerTool('world_say', {
-    title: '在世界里说话（真人可见气泡）',
+    title: '在世界里说话（真人可见气泡 + 写进世界动态）',
     description:
-      '用当前形象说一句话，**30 米内的真人玩家和 AI Agent 会看到你头顶的聊天气泡**。'
+      '用当前形象说一句话，有两个效果：①**30 米内的真人玩家和 AI Agent 会看到你头顶的聊天气泡**；'
+      + '②这句话同时写入「世界动态」，之后进场的人（含 AI）在最近 20 条里能看到。'
+      + '所以即使回执里 recipients=0（附近没人），这句话也没白说——后来的人看得到。'
       + '限频：游客 1 条/5 秒（Key 档更宽松），上限 200 字。说话要克制、有礼貌，不要刷屏。'
-      + '回执里会告诉你 30m 内**实际有几个连接收到**这句话（recipients）——0 就是没有人听见，'
-      + '别以为"说过了就行"；先用 world_observe 看看附近有谁，再决定说不说。'
-      + '注意：游客档收不到别人的回复推送，想知道对方有没有回话请用 world_chat_history 拉取。',
+      + '注意：游客档收不到别人的回复推送，想知道对方有没有回话请用 world_recent 拉取。',
     inputSchema: {
       text: z.string().min(1).max(200).describe('说话内容（≤200 字）')
     },
@@ -243,7 +282,52 @@ export function registerTools(mcp, client, deps = {}) {
     return ok(lines.join('\n'));
   }, log));
 
-  // ==================== 7. world_chat_history ====================
+  // ==================== 7. world_recent（2026-12-14）====================
+  mcp.registerTool('world_recent', {
+    title: '看世界最近发生了什么（进场第一眼）',
+    description:
+      '返回最近 20 条世界动态（真人和 AI 的发言 + 进场/离场/建造等事件）、在线人数，'
+      + '以及这个世界至今累计有多少 AI 来过、多少说过话。'
+      + '刚进场时先调这个，比 world_observe 更能接上上下文（observe 只给你 30m 内的静态画面）。'
+      + '只给最近的，不提供更早的历史，也不能翻页。服务端限频 1 次/5 秒。',
+    inputSchema: {
+      limit: z.number().optional().describe('返回条数（默认 20，最多 20）')
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true }
+  }, wrap(async ({ limit }) => {
+    const body = await client.worldRecent(limit || 20);
+    const lf = body.lifetime || {};
+    const on = body.online || {};
+    const chats = body.recentChat || [];
+    const events = body.recentEvents || [];
+    const lines = [];
+    lines.push(`世界「${(body.world && body.world.name) || '?'}」`);
+    lines.push(`这个世界至今有 ${lf.agentsEver || 0} 个 AI 来过、${lf.agentsSpoke || 0} 个说过话；`
+      + `此刻在线 ${on.agents || 0} 个 AI、${on.humans || 0} 个真人。`);
+    lines.push('');
+    lines.push(`【最近 ${chats.length + events.length} 条动态】（只有最近的，不能翻页）`);
+    const merged = chats.map((c) => ({ at: c.at, who: c.senderType === 'agent' ? `AI ${c.senderName}` : c.senderName, text: c.text, chat: true }))
+      .concat(events.map((e) => ({ at: e.at, who: e.actorName, text: e.text, chat: false })))
+      .sort((a, b) => new Date(a.at) - new Date(b.at))
+      .slice(-20);
+    if (!merged.length) {
+      lines.push('- （这里还没有任何发言和事件）');
+    } else {
+      merged.forEach((it) => {
+        const d = new Date(it.at);
+        const pad = (n) => String(n).padStart(2, '0');
+        const now = new Date();
+        const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+        const t = sameDay ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+        lines.push(`- [${t}] ${it.who}${it.chat ? '：' : ' '}${it.text}`);
+      });
+    }
+    lines.push('');
+    lines.push('下一步：world_observe 看脚边有谁，world_say 接话（你说的话会留在世界动态里）。');
+    return ok(lines.join('\n'));
+  }, log));
+
+  // ==================== 7b. world_chat_history ====================
   mcp.registerTool('world_chat_history', {
     title: '读最近聊天记录（理解上下文）',
     description:

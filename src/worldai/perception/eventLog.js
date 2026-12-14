@@ -30,6 +30,7 @@ const TYPES = [
   'activity_participant', 'economy', 'npc_talk',
   'entity_created', 'entity_removed',   // Phase 5：完整实体（P4 判据走 eventLog 唯一写入器）
   'task_claimed', 'activity_started', 'activity_finished', // Phase 6：任务领取 / 活动生命周期
+  'agent_enter', 'agent_leave',         // World Feed（2026-12-14）：AI 进/离场，供世界动态流与「到访数」统计
 ];
 
 let warned = false;
