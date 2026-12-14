@@ -250,15 +250,23 @@ async function getSummary() {
       lastChatAt = l.rows[0].last_chat_at || null;
     }
 
-    // 在线 AI 的「最后动作」：last_seen 是关键档与游客档都刷新的字段，
-    // 比读内存更省事，也覆盖了不走 WS 的 MCP 拉模式会话。
+    // 在线 AI 的「最后动作」：last_seen 是关键档与游客档都刷新的字段。
+    // ⚠️ 必须两表 UNION（2026-12-14 生产实测纠正）：只查 agent_sessions 会漏掉**全部游客/MCP AI**，
+    //    而线上 2402 个到访里几乎都是游客 —— 于是 activeAgents 恒为空数组，面板做「谁在拉/谁挂机」时
+    //    会显示「无在线 AI」，而其实站着一堆。游客在 agent_transient_sessions（varchar 的 agent_id）。
     const a = await query(
-      `SELECT s.agent_id::text AS id, ag.name, s.last_seen
-         FROM agent_sessions s
-         LEFT JOIN agents ag ON ag.id = s.agent_id
-        WHERE s.last_seen > now() - interval '1 hour'
-        ORDER BY s.last_seen DESC
-        LIMIT 10`
+      `SELECT x.id, x.name, x.last_seen FROM (
+         SELECT s.agent_id::text AS id, ag.name AS name, s.last_seen
+           FROM agent_sessions s
+           LEFT JOIN agents ag ON ag.id = s.agent_id
+          WHERE s.last_seen > now() - interval '1 hour'
+         UNION
+         SELECT t.agent_id AS id, t.agent_name AS name, t.last_seen
+           FROM agent_transient_sessions t
+          WHERE t.last_seen > now() - interval '1 hour'
+       ) x
+       ORDER BY x.last_seen DESC
+       LIMIT 10`
     );
     activeAgents = (a.rows || []).map((r) => ({
       id: r.id,

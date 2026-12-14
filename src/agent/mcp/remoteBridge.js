@@ -159,8 +159,8 @@ function getSession(id) {
     destroySession(id, 'expired');
     return null;
   }
-  ctx.lastActivityAt = Date.now();
-  return ctx;
+  // 走 touch：内存活跃时间 + 节流落库（MCP 不经过 HTTP 鉴权，last_seen 得自己写）
+  return touch(id);
 }
 
 /** 归还名额 + 广播离场 + 清理未完成动作 */
@@ -379,10 +379,32 @@ function leave(ctx) {
   return { wasConnected };
 }
 
-/** 让 AI 侧能按 MCP 会话 id 找回上下文 */
+/**
+ * 让 AI 侧能按 MCP 会话 id 找回上下文 + 顺手刷新「它还活着」的时间戳。
+ *
+ * ⚠️ 为什么必须在这里补落库（2026-12-14 生产实测发现）：
+ *   MCP 端点**直调服务层，不经过 HTTP 路由的 authenticateAgentToken**，所以
+ *   agentSessionManager.touchSession（那是 REST 接入唯一的 last_seen 写入点）从来没被调用过。
+ *   结果 agent_transient_sessions.last_seen 对 MCP 渠道**永远是 null**：
+ *     - 「近 1 小时有多少 AI 到访」漏掉 MCP 全部；
+ *     - 面板/接口的「在线 AI 活跃度」对 MCP 恒为空数组，而线上到访量的大头正是 MCP。
+ *
+ * 节流：30 秒最多落一次。observe 可能 1Hz，每帧写库没意义也会浪费。
+ */
 function touch(id) {
   const ctx = sessions.get(id);
-  if (ctx) ctx.lastActivityAt = Date.now();
+  if (!ctx) return ctx;
+  ctx.lastActivityAt = Date.now();
+
+  const now = Date.now();
+  if (!ctx.lastDbTouchAt || now - ctx.lastDbTouchAt > 30000) {
+    ctx.lastDbTouchAt = now;
+    try {
+      require('../agentSessionManager')
+        .touchSession(ctx.session && ctx.session.id, true)
+        .catch(() => {});
+    } catch (e) { /* 埋点失败不影响业务 */ }
+  }
   return ctx;
 }
 

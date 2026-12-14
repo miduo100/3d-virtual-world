@@ -58,8 +58,8 @@ async function createTransientSession(params) {
 async function createGuestSession({ jti, agentId, agentName, expiresAt }) {
   const result = await query(
     `INSERT INTO agent_transient_sessions
-       (jti, source_world_id, agent_id, agent_name, avatar_config, initial_position, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
+       (jti, source_world_id, agent_id, agent_name, avatar_config, initial_position, expires_at, last_seen)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
      RETURNING *`,
     [
       jti,
