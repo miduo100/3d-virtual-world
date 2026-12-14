@@ -26,30 +26,18 @@ const CHAT_LIMIT_MAX = 50;
 const SUMMARY_TTL_MS = 10 * 1000;
 
 /**
- * 冷了才补事件（2026-12-14 用户反馈 + 生产实测）：
- * 修复前 20 条里稳定占 10 条事件，且全是成对的「XX 进入世界 / XX 离开世界」——
- * 真实流量下游客频繁进出，把发言全挤掉了，面板看起来像一份门禁日志。
+ * 进流的事件类型白名单 —— **2026-12-14 16:38 用户决定：全部关闭（空数组）**。
  *
- * 现在的口径：**发言优先**。只有聊天不足 6 条（静止态刚好能显示的行数）时才拉事件补位，
- * 这样活跃世界 100% 是发言，冷世界也不至于空着。
+ * 原话：「谁进谁走对我们、对 AI 意义也不大。只有 AI 发了言才有作用，不发言没有用处。」
+ *
+ * 判断依据：事件是「门禁记录」，发言才是「内容」。AI 读 20 条「XX 进入世界」
+ * 得不到任何可以接话的信息，还挤掉了真人说的话。宁可列表见底，也不拿事件凑数。
+ *
+ * 保留这个数组（而不是删掉整条链路）是为了将来能一键加回——比如建造 / 任务完成
+ * 这类**有内容**的事件确实值得进流；`renderEvent` 与 `world_events` 的写入也都还在
+ * （埋点照旧，只是不消费），需要时填类型即可。
  */
-const CHAT_MIN_BEFORE_EVENTS = 6;
-
-/**
- * 进流的事件类型白名单。
- * chat 必须排除：eventLog.chatEvent 每次都写一条只带 {len,kw} 的 chat 事件，
- * 和 world_chat_log 的全文重复，不排会看到「同一句话出现两遍」。
- * entity_enter_region / exit_region 也不进：v1 不做区域维度。
- * agent_leave 不进（2026-12-14）：谁走了没人关心，成对出现只会刷屏；
- *   「有多少 AI 来过」由 summary.lifetime 承担，不靠流水里的离场记录。
- */
-const FEED_EVENT_TYPES = [
-  'agent_enter',
-  'object_created', 'object_removed',
-  'entity_created', 'entity_removed',
-  'task_completed', 'activity_started', 'activity_finished',
-  'economy', 'npc_talk'
-];
+const FEED_EVENT_TYPES = [];
 
 // ==================== 事件 → 中文短句 ====================
 
@@ -117,12 +105,9 @@ async function getFeed(opts) {
     [sinceChat, limit]
   );
 
-  // 只有发言不足 6 条时才补事件，且**只补到 6 条**（不是补满 limit）。
-  // 2026-12-14 实测：聊天只有 1 条时，按原逻辑会补 10 条事件 → limit=5 返回
-  // 「4 事件 + 1 发言」，又变成了门禁日志。补位的本意是「别空着」，不是「拿事件灌满」。
+  // 事件补位已关闭（见 FEED_EVENT_TYPES 的注释）：列表只由发言构成，没话就空着。
   let eventRes = { rows: [] };
-  const needEvents = CHAT_MIN_BEFORE_EVENTS - (chatRes.rows || []).length;
-  if (needEvents > 0) {
+  if (FEED_EVENT_TYPES.length > 0) {
     try {
       // ⚠️ 事件**不按 world_id 过滤**，这是有意的（2026-12-14 实测决定）：
       //    worldai/config.getWorldId() 优先取 federationSystem 内存态，federation 未初始化时
@@ -137,7 +122,7 @@ async function getFeed(opts) {
             AND ($2 = 0 OR seq > $2)
           ORDER BY seq DESC
           LIMIT $3`,
-        [FEED_EVENT_TYPES, sinceEvent, needEvents]
+        [FEED_EVENT_TYPES, sinceEvent, 10]
       );
     } catch (e) {
       console.warn('[WorldFeed] 事件查询失败（降级为纯聊天流）:', e.message);
