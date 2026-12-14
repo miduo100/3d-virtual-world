@@ -177,11 +177,37 @@ async function queryObjects(pos, radius, limit, include) {
     params
   );
 
+  // AI 描述兜底（2026-12-14 生产实测）：后台「🤖 AI 描述」保存的是
+  // uploaded_models.description，而世界里的实例是 world_objects.agent_description ——
+  // 两张表从来没有同步过，于是管理员填了描述，AI 这边一直显示「（无 AI 描述）」。
+  // 这里按文件名去模型库补一次：只补缺失的，且只查一次（ANY 数组），不逐行子查询。
+  const needFromModel = result.rows
+    .filter((r) => !r.agent_description && r.name)
+    .map((r) => String(r.name));
+  const modelDescMap = new Map();
+  if (needFromModel.length) {
+    try {
+      const m = await query(
+        `SELECT file_name, saved_file_name, description
+           FROM uploaded_models
+          WHERE description IS NOT NULL AND description <> ''
+            AND (file_name = ANY($1) OR saved_file_name = ANY($1))`,
+        [needFromModel]
+      );
+      for (const row of (m.rows || [])) {
+        if (!row.description) continue;
+        if (row.file_name) modelDescMap.set(row.file_name, row.description);
+        if (row.saved_file_name) modelDescMap.set(row.saved_file_name, row.description);
+      }
+    } catch (e) { /* 兜底失败不影响主流程 */ }
+  }
+
   return result.rows.map(r => {
     // 🤖 AI 描述（管理员在编辑器填写，AI 靠它认识物体；截断 300 字防雷达包过大）
     // 库里有值优先（人工填写 / 模型描述继承）；为空且是几何体时，按名称里的类型词推导默认值
     // ——这样任何创建路径（含 aiSceneGenerator 直插、编辑器批量导入）都自动有描述。
     let desc = r.agent_description ? String(r.agent_description) : '';
+    if (!desc) desc = String(modelDescMap.get(r.name) || '');
     if (!desc && geometryAgentDesc.isGeometryType(r.type)) {
       desc = geometryAgentDesc.deriveAgentDescription({ name: r.name, type: r.type }) || '';
     }
