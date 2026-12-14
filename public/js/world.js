@@ -3063,16 +3063,23 @@ class World {
     }
 
     // 停止旧动画
-    // 1. 从攻击类切换到 idle/walk/run：停止所有攻击 action 并重置 weight
+    // 【2026-12-01 修复】无条件先清掉所有「一次性动画」的 clamp 残留。
+    //   根因：jump/attack/hit/death 用 clampWhenFinished，播完 paused 停在最后一帧、
+    //   仍留在 mixer 活动列表且 weight=1（getEffectiveWeight 仍返回 1）。若跳跃落地时
+    //   玩家已在移动，updateWalkingAnimation 抢先调 _switchPlayerAnim('walk') 把
+    //   currentAnimMode 改成 walk → jump 的 finished 回调里 `currentAnimMode === mode`
+    //   判断失败 → 不执行 idle 切换 → jump 永不被 stop，每帧以 weight=1 和 walk 混合，
+    //   姿态变成「跳跃末帧 50% + 走路 50%」→ 走路扭曲。跳一下能救（站定等 jump 播完，
+    //   finished 正常执行 stop），run 救不回（run 也是循环，没有 finished 去重置）。
+    //   所以不再只在 prevMode 非循环时才清理 —— 每次切换都先把非循环 action stop 一遍。
+    // 1. 从攻击类 / 跳跃 / 受击 / 死亡切回：停止所有非循环 action 并重置 weight
     // 2. 攻击→攻击切换：直接 stop 旧 action，不用 fadeOut
     //    （fadeOut 不会清除 interpolant，残留调度器会在后续帧干扰新动作幅度）
-    // 3. idle/walk/run 之间：fadeOut 平滑过渡
-    if (!LOOP_MODES.includes(prevMode)) {
-      // 旧动作是攻击类 → 停止所有非循环 action，彻底清除残留
-      Object.entries(actions).forEach(([k, a]) => {
-        if (!LOOP_MODES.includes(k) && a) { a.stop(); a.weight = 1; }
-      });
-    } else {
+    // 3. idle/walk/run 之间：额外 fadeOut 平滑过渡（上面 stop 不动循环 action）
+    Object.entries(actions).forEach(([k, a]) => {
+      if (!LOOP_MODES.includes(k) && a) { a.stop(); a.weight = 1; }
+    });
+    if (LOOP_MODES.includes(prevMode)) {
       // 旧动作是循环类（idle/walk/run）→ fadeOut 平滑
       const prevAction = actions[prevMode];
       if (prevAction && prevAction.isRunning()) prevAction.fadeOut(0.12);

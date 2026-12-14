@@ -797,18 +797,24 @@ class FederationUI {
         return;
       }
 
-      // 获取当前玩家位置
-      const playerPosition = typeof gameWorld !== 'undefined' && gameWorld?.player?.position ? gameWorld.player.position : { x: 0, y: 0, z: 0 };
+      // 获取当前玩家位置（仅用于传送动画的能量球位置）
+      // 玩家实例挂在 window.player，不是 gameWorld.player（后者不存在，之前 fallback 到 {0,0,0}）
+      const playerPosition = (typeof window !== 'undefined' && window.player && window.player.position)
+        ? window.player.position
+        : { x: 0, y: 0, z: 0 };
 
       // 显示传送开始动画
       if (typeof gameWorld !== 'undefined' && gameWorld && gameWorld.world) {
         gameWorld.world.startTeleportAnimation(playerPosition, async () => {
           // 动画完成后执行传送逻辑
-          await this.performTeleport(targetWorldId, targetWorldName, playerPosition, token);
+          // 联邦面板传送（无 portalId）= 出生点模式：position 传 null，落点交给目标世界自己的出生点。
+          // 之前把 playerPosition（源世界坐标）塞进 context.position，会被后端当成「指定坐标」，
+          // 导致玩家落在目标世界原点 (0,0,0) 而非出生点（BUG-01）。
+          await this.performTeleport(targetWorldId, targetWorldName, null, token);
         });
       } else {
         // 如果没有gameWorld实例，直接执行传送
-        await this.performTeleport(targetWorldId, targetWorldName, playerPosition, token);
+        await this.performTeleport(targetWorldId, targetWorldName, null, token);
       }
     } catch (error) {
       this.handleError(error, 'teleporting');

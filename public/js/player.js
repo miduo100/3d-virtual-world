@@ -37,7 +37,33 @@ const CAM_SPRING = {
   moveEps: 2.0,      // 玩家位移超过此值也强制刷新候选盒
   maxBoxes: 96,      // 候选盒上限（防极端场景遍历爆量；精筛后通常只有几个到十几个）
   minHeight: 1.2,    // 低于此高度的物体不挡镜头（草丛/矮台沿/薄片）
-  maxSpan: 120       // 水平跨度超过此值的盒不参与拉近（地形块/世界边界，交给地面 clamp）
+  maxSpan: 120,      // 水平跨度超过此值的盒不参与拉近（地形块/世界边界，交给地面 clamp）
+  innerHitMin: 2.0,  // 【2026-12-01】眼位在盒内时，出射距离小于此值的命中判为伪遮挡、直接忽略。
+                     //   原因：Ray.intersectBox 在起点位于盒内时返回**出射点**，玩家刚跨过
+                     //   盒壁的那几帧出射点就在 0.1~0.3m 外，被当成"遮挡"→ 镜头瞬间贴脸
+                     //   （"按 W 靠近碰撞体，镜头直接拉到最小"）。玩家能站进盒内本身说明这个
+                     //   AABB 不代表实体（盒比模型大 / 内部空心），这种近距离出射不能当遮挡用。
+                     //   取 2.0 = 比 hideDist(1.2) 留足余量：凡是会把镜头压进"隐藏本体"档位的
+                     //   命中都判伪；真正站在大盒深处（出射 >2m）仍走原出射点兜底，不退回
+                     //   2026-11-24 修过的"站屋内判无遮挡 → 相机穿墙"。
+  smallSpan: 2.5,    // 【2026-12-01】横向跨度小于此值的盒算"小物件"（柱子/门框/箱子）。
+                     //   小物件挡镜头不给压到贴脸：最多推到 keepMin。
+  keepMin: 1.3,      // 【2026-12-01】小物件遮挡时的最近距离。必须 > hideDist(1.2)：
+                     //   一旦低于它，本体被隐藏、观感变成第一人称，玩家会以为"镜头被拉没了"。
+                     //   代价是小物件可能被相机擦穿一点，比"贴脸"可接受。
+  // ---- 【2026-12-02】小道具 / 薄片"完全不遮挡" ----
+  // 实测（本地 world 1，横穿一扇 2×3×0.2 的门框，BVH 精确射线）：
+  //   camD 从 4.5 掉到 0.95，并触发 hideDist 把角色隐藏 —— 玩家观感就是"镜头被拉没了"。
+  //   而生产环境 capsuleCollision 是旧版（无 raycastDistance）→ 走 AABB 停在 1.3m，
+  //   4.5→1.3 缩了 71%，同样是肉眼可见的猛拉。
+  // 结论：小道具 / 薄片挡在镜头与角色之间时，**干脆不收缩**，让相机擦过去。
+  //   理由：擦穿一个 0.4m 的箱子/一扇 0.2m 厚的门框，是一两帧的背面闪烁；
+  //   而突然把镜头怼到脸上，是全屏级别的强干扰。前者明显更便宜。
+  //   墙体不受影响：砖墙 2×3.12×0.41 两条规则都不满足（见下），照旧遮挡。
+  propSpan: 1.2,     // 小道具：横向最大跨度 < 1.2m …
+  propH: 2.2,        //   … 且高度 < 2.2m（箱子/花盆/石头/小摆件）
+  thinSpanMax: 3.0,  // 薄片：横向跨度 < 3m …
+  thinRatio: 0.15    //   … 且厚度 < 跨度的 15%（门框 0.2/2=10% ✓；砖墙 0.41/2=20% ✗ 仍遮挡）
 };
 
 // 查询热路径零分配用的临时对象
@@ -660,8 +686,16 @@ class Player {
         this.position.y -= CONFIG.PLAYER_SPEED * 2 * fs;
       }
     } else {
-      // Get ground height at current position (includes stairs and platforms)
-      const groundHeight = this.world.getGroundHeight(this.position);
+      // 【2026-12-02 修「按 W 被弹到门框/墙顶上」】
+      // 必须用**脚底**高度查地面，不能用 this.position：方块人的 position 在脚底上方 1.5m，
+      // 而 getGroundHeight 的登步门限是 `surfY <= y + STEP_UP(1.0)`（见 capsuleCollision.js:537）。
+      // 传中心点 → 允许站上 y+1.0 = 脚底+2.5m 的顶面：实测在展厅门框上，一条 0.2m 宽的
+      // 顶面窄条被当成"地面"返回 2.4988，targetY 立刻变 4.0，再一帧 4.6 —— 一帧内瞬移到门框顶上。
+      // 传脚底 → 门限回到设计的 1.0m，2.5m 的门框不再算可踏面。
+      // checkSideCollision（:626）早就用 feetY 判断可踏面，改完两处口径一致。
+      // GLB 角色 offset=0，行为与改前完全相同。
+      const feetY = this.position.y - this._footOffsetY();
+      const groundHeight = this.world.getGroundHeight({ x: this.position.x, y: feetY, z: this.position.z });
       // GLB 模型已通过 fitModel 将原点对齐脚底，characterGroup 直接落在地面（playerHeight=0）
       // 方块人（程序生成）脚底在 characterGroup 下方 1.5 个单位，playerHeight=1.5 使脚底贴地
       const playerHeight = (this.worldObject && this.worldObject.userData && this.worldObject.userData.isGlbLoaded) ? 0 : 1.5;
@@ -710,7 +744,8 @@ class Player {
     // 旧版只能刷新页面。这里送回出生点，避免"卡在虚空里没法自救"。
     // 注意必须同时要求"脚下确实没有地面"：地形内允许有很深的坑（山地 heightScale 可到 60+，
     // 低洼处 y 为负），只看 y 阈值会把站在深坑里的玩家误传回出生点。
-    if (this.position.y < -50 && this.world.getGroundHeight(this.position) === null) {
+    if (this.position.y < -50 &&
+        this.world.getGroundHeight({ x: this.position.x, y: this.position.y - this._footOffsetY(), z: this.position.z }) === null) {
       const sp = this.world.getSpawnPosition();
       this.position.set(sp.x, sp.y, sp.z);
       this.velocity.set(0, 0, 0);
@@ -1047,6 +1082,13 @@ class Player {
     const boxes = this._occBoxes || (this._occBoxes = []);
     // 复用旧数组元素位置，减少 GC：只重置长度
     boxes.length = 0;
+    // 与 boxes 一一对应的标记（【2026-12-02】）：
+    //   _occEx[i] = true → 该盒是"小道具/薄片"，**完全不参与遮挡**（AABB 跳过、BVH 命中点落在里面也判无效）
+    //   _occSm[i] = true → 该盒横向跨度小，命中时不允许把镜头压到 keepMin 以下
+    const exFlags = this._occEx || (this._occEx = []);
+    const smFlags = this._occSm || (this._occSm = []);
+    exFlags.length = 0;
+    smFlags.length = 0;
     const eyeRef = eye || _csEye;
     // 精筛阈值：盒到眼位超过「臂长 + 1m」的一律不要（锚点粗筛放宽后靠这条收口）
     const nearLimit = base + 1;
@@ -1086,6 +1128,7 @@ class Player {
       // 精筛：盒到眼位太远的不要（锚点可信度有限，用盒本身收口）
       if (b.distanceToPoint(eyeRef) > nearLimit) continue;
       boxes.push(b);
+      this._markOcc(b);
     }
 
     // ---- ② 已加载模型本体 ----
@@ -1126,8 +1169,29 @@ class Player {
         // 这正是「站在屋里的墙」这种关键情况。
         if (box.distanceToPoint(eyeRef) > nearLimit) return;
         boxes.push(box);
+        this._markOcc(box);
       });
     }
+  }
+
+  /**
+   * 给刚入列的遮挡盒打标记（与 _occBoxes 同下标）。
+   * 【2026-12-02】为什么需要标记而不是直接不收集：
+   *   BVH 精确射线只返回"距离"，不返回"打到了谁"。要知道这次命中是不是一扇门框，
+   *   只能拿命中点去比对各盒——所以豁免盒仍要留在候选里，只是**不参与收缩**，
+   *   留给 _occludedDistance 做"命中点落在豁免盒内 → 该次 BVH 命中无效"的判定。
+   */
+  _markOcc(b) {
+    const sx = b.max.x - b.min.x;
+    const sy = b.max.y - b.min.y;
+    const sz = b.max.z - b.min.z;
+    const span = Math.max(sx, sz);
+    const thin = Math.min(sx, sz);
+    const exempt =
+      (span < CAM_SPRING.propSpan && sy < CAM_SPRING.propH) ||
+      (span < CAM_SPRING.thinSpanMax && thin < CAM_SPRING.thinRatio * span);
+    this._occEx.push(exempt);
+    this._occSm.push(span < CAM_SPRING.smallSpan);
   }
 
   /**
@@ -1136,8 +1200,12 @@ class Player {
    */
   _occludedDistance(eye, dir, maxD) {
     const boxes = this._occBoxes || [];
+    const ex = this._occEx || null;    // 豁免标记（小道具/薄片）
+    const sm = this._occSm || null;    // 小物件标记（限制最近距离）
     let best = maxD;
     let hitAny = false;
+    let bestSmall = false;   // 最近命中来自"小物件"（柱子/门框/箱子）→ 不允许压到贴脸
+    const feetY = this.position.y - this._footOffsetY();
 
     // ---- ① 精确路径：BVH 真实三角面（开碰撞的模型都建了 BVH）----
     // 【2026-11-24 修「站在建筑内部 / 四周是墙却不拉近」】
@@ -1152,12 +1220,26 @@ class Player {
       try {
         const d = CC.raycastDistance(eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, maxD + 1);
         if (d !== null && d < best) {
-          best = d;
-          hitAny = true;
-          // 只有「BVH 真的命中」才跳过 AABB。命中不到时仍跑 AABB 兜底——
-          // 宁可过度拉近（难受），不能穿模（更糟）；这种情形只出现在 BVH 未就绪
-          // 或模型超面数被跳过的时候。
-          usedBvh = true;
+          // 【2026-12-02】BVH 只给距离、不给"打到了谁"，所以拿命中点去核对候选盒：
+          //   · 落在豁免盒（小道具/薄片）内 → 这次命中不算数，标记 usedBvh=false 让 AABB 兜底
+          //   · 落在小物件盒内 → 记 bestSmall，后面钳到 keepMin
+          //   · 落不进任何候选盒 → 保守接受（宁可拉近，不可穿模）
+          _csHit.copy(eye).addScaledVector(dir, d);
+          let exemptHit = false, smallHit = false, structHit = false;
+          for (let i = 0; i < boxes.length; i++) {
+            if (!boxes[i].containsPoint(_csHit)) continue;
+            if (ex && ex[i]) { exemptHit = true; break; }
+            if (sm && sm[i]) smallHit = true; else structHit = true;
+          }
+          if (!exemptHit) {
+            best = d;
+            hitAny = true;
+            // 只有「BVH 真的命中」才跳过 AABB。命中不到时仍跑 AABB 兜底——
+            // 宁可过度拉近（难受），不能穿模（更糟）；这种情形只出现在 BVH 未就绪
+            // 或模型超面数被跳过的时候。
+            usedBvh = true;
+            if (smallHit && !structHit) bestSmall = true;
+          }
         }
       } catch (e) {
         usedBvh = false;   // 精确查询异常 → 退回 AABB
@@ -1169,6 +1251,8 @@ class Player {
     _csRay.direction.copy(dir);
     for (let i = 0; i < boxes.length && !usedBvh; i++) {
       const b = boxes[i];
+      // 【2026-12-02】小道具 / 薄片直接跳过：它们挡在镜头与角色之间时不做任何收缩。
+      if (ex && ex[i]) continue;
       // 【2026-11-24 修「四周是墙却不拉近、直接穿模」】
       // 眼位落在盒内时**绝对不能跳过**：玩家站在房间/墙体的包围盒内部是常态
       // （走进屋里、贴着大模型侧面），跳过等于把最近的那堵墙从遮挡列表里删掉。
@@ -1178,11 +1262,33 @@ class Player {
       const hit = _csRay.intersectBox(b, _csHit);
       if (!hit) continue;
       const dist = eye.distanceTo(_csHit);
-      if (dist < best) { best = dist; hitAny = true; }
+      // 【2026-12-01 修「按 W 靠近碰撞体，镜头直接拉到最小」】
+      // 起点在盒内时 intersectBox 给的是**出射点**：玩家刚跨过盒壁的那几帧，
+      // 出射点就在身后 0.1~0.3m，被当成遮挡 → want≈0 → 镜头瞬间贴脸。
+      // 判据：盒内 + 出射距离 < innerHitMin，属于"刚跨过盒壁"的伪命中，跳过。
+      // 盒内深处（出射距离正常）仍然按出射点算——那是 2026-11-24 修过的
+      // 「站在建筑 AABB 内部却判无遮挡 → 相机穿墙」，不能退回去。
+      if (dist < CAM_SPRING.innerHitMin && b.containsPoint(eye)) continue;
+      // 【2026-12-01 修「站到模型上 / 脚下平台，镜头也拉近」】
+      // 命中点明显在眼位下方，且这个盒的顶面不高于脚底 + 0.6m → 它是脚下的地面/地台，
+      // 不是挡在身前的墙。第三人称俯视时射线一定会扫到脚下平台，不能当遮挡物。
+      if (_csHit.y < eye.y - 0.1 && b.max.y <= feetY + 0.6) continue;
+      if (dist < best) {
+        best = dist;
+        hitAny = true;
+        // 小物件（柱子/门框/箱子）：横向跨度小于 smallSpan 的，后面不允许把镜头压到贴脸
+        bestSmall = (sm && sm.length > i) ? sm[i]
+          : (Math.max(b.max.x - b.min.x, b.max.z - b.min.z) < CAM_SPRING.smallSpan);
+      }
     }
     // 没命中任何盒时必须原样返回 maxD——不能减 padding，
     // 否则「附近有盒但都没挡路」的场合相机被永久缩短 0.25m（实测过的真 bug）。
-    return hitAny ? Math.max(best - CAM_SPRING.padding, CAM_SPRING.min) : maxD;
+    if (!hitAny) return maxD;
+    // 【2026-12-01】小物件命中给一个下限：宁可让它被相机"擦过去"（有点穿模），
+    // 也不能把镜头压进 hideDist 以下变成第一人称——实测门框走过去会掉到 1.21，
+    // 玩家感受是"走到小模型旁边镜头猛拉一下"。
+    if (bestSmall) return Math.max(best - CAM_SPRING.padding, CAM_SPRING.keepMin);
+    return Math.max(best - CAM_SPRING.padding, CAM_SPRING.min);
   }
 
   /**

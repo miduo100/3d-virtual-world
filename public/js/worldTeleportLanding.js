@@ -74,7 +74,14 @@
   function groundY(player) {
     if (!player || !player.world || typeof player.world.getGroundHeight !== 'function') return null;
     try {
-      var g = player.world.getGroundHeight(player.position);
+      // 【2026-12-02】必须用**脚底**高度查：getGroundHeight 的登步门限是 `surfY <= y + 1.0`，
+      // 传 player.position（方块人在脚底上方 1.5m）等于把门限放宽到脚底 +2.5m，
+      // 落地时会被吸到 2.5m 高的门框/墙顶上。与 player.js handleVerticalMovement 同源同修。
+      var g = player.world.getGroundHeight({
+        x: player.position.x,
+        y: player.position.y - footOffset(player),
+        z: player.position.z
+      });
       return (g !== null && isFinite(g)) ? g : null;
     } catch (e) {
       return null;   // 查询异常按"还没探到"处理，继续等，不把异常抛进主循环

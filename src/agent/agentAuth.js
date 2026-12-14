@@ -135,7 +135,11 @@ function issueTransientAgentJwt({ agentId, agentName, worldId }) {
     principalType: JWT_PAYLOAD_PRINCIPAL,
     worldId: worldId || null,
     isTransient: true,               // P5 标记：agentWsServer 识别走 transient session 路径
-    scopes: []                        // transient session 不显式发 scope，行为层用游客准则
+    // 2026-12-10：原为 scopes: []，注释写"行为层用游客准则"，但 observe.js 只读 token 里的
+    // scopes（空数组即拒），导致穿梭到目标世界后 observe 恒 403 —— AI 穿过去变盲人。
+    // 这里显式下发游客准则的 scope 集合，与 WS 动作层（getScopesForAgent 硬编码游客准则）口径一致。
+    // teleport/set_position/inventory/profile/shop 在 FORBIDDEN_SCOPES 中，不受影响。
+    scopes: GUEST_SCOPES.slice()
   };
   const token = jwt.sign(payload, getSecret(), {
     expiresIn: AGENT_TRANSIENT_SESSION_TTL_SECONDS,

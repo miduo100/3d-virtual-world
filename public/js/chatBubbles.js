@@ -14,7 +14,11 @@ const NearbyBubbles = {
   container: null,
   items: new Map(),     // characterId -> { el, fadeTimer, removeTimer }
   speaking: new Map(),  // characterId -> boolean
-  HEAD_OFFSET_Y: 2.2,   // 头顶偏移（米）
+  // 气泡相对「头顶」的额外间距（米）。
+  // 旧值 HEAD_OFFSET_Y=2.2 + 0.35 隐含「GLB 身高 1.8 + 0.75 间距」，只对 group.position 在脚底的
+  // GLB 角色成立；方块人 group.position.y 已含脚底 +1.5 偏移，会被多顶高 1.5 米。
+  // 2026-12-01 改为按 group.userData.modelHeight（方块人 0.3 / GLB ≈1.8）动态定位，两种角色统一。
+  BUBBLE_HEAD_GAP: 0.75,
   MAX_SHOW_DIST: 40,    // 超过此距离不显示
   // C（2026-09-23 用户决定）：5s/8s → 10s/15s。动机：AI 的消息是"异步到达"的，人可能正好
   // 没看屏幕，5 秒的气泡错过就永久错过（真人消息同理，故全局统一时长，不做 AI 特例）。
@@ -168,17 +172,27 @@ const NearbyBubbles = {
     const self = window.player && window.player.position;
     if (!camera) return;
 
-    const project = (characterId, offsetY) => {
+    const project = (characterId, headGap) => {
       // 自己的角色不在 gameWorld.players 时，用本地 player 的角色组兜底
       const isSelf = characterId === (window.GAME_STATE && GAME_STATE.characterId);
       let pos = null;
+      let modelHeight = 1.8; // 兜底：未知角色按标准 GLB 身高定位，避免气泡掉地上
       if (isSelf) {
-        const selfGroup = (window.player && player.characterGroup) ||
+        const selfGroup = (window.player && player.worldObject) ||
+          (window.player && player.characterGroup) ||
           (window.gameWorld && gameWorld.players.get(characterId) && gameWorld.players.get(characterId).group);
-        if (selfGroup) pos = selfGroup.position;
+        if (selfGroup) {
+          pos = selfGroup.position;
+          const mh = selfGroup.userData && selfGroup.userData.modelHeight;
+          if (typeof mh === 'number') modelHeight = mh;
+        }
       } else {
         const pd = window.gameWorld && gameWorld.players.get(characterId);
-        if (pd && pd.group) pos = pd.group.position;
+        if (pd && pd.group) {
+          pos = pd.group.position;
+          const mh = pd.group.userData && pd.group.userData.modelHeight;
+          if (typeof mh === 'number') modelHeight = mh;
+        }
       }
       if (!pos) return null;
       if (self) {
@@ -186,8 +200,8 @@ const NearbyBubbles = {
         if (dx * dx + dy * dy + dz * dz > this.MAX_SHOW_DIST * this.MAX_SHOW_DIST) return null;
       }
       const world = window.THREE
-        ? new THREE.Vector3(pos.x, pos.y + offsetY, pos.z)
-        : { x: pos.x, y: pos.y + offsetY, z: pos.z };
+        ? new THREE.Vector3(pos.x, pos.y + modelHeight + headGap, pos.z)
+        : { x: pos.x, y: pos.y + modelHeight + headGap, z: pos.z };
       if (window.THREE) world.project(camera);
       if (!window.THREE || world.z > 1) return null;
       return {
@@ -198,7 +212,7 @@ const NearbyBubbles = {
 
     // 气泡
     this.items.forEach((entry, characterId) => {
-      let p = project(characterId, this.HEAD_OFFSET_Y + 0.35);
+      let p = project(characterId, this.BUBBLE_HEAD_GAP);
       if (!p && characterId === (window.GAME_STATE && GAME_STATE.characterId)) {
         // 自己的气泡在第一视角/相机过近时投影会失败 → 兜底显示在屏幕顶部中央
         p = { x: window.innerWidth / 2, y: 80 };
@@ -215,7 +229,7 @@ const NearbyBubbles = {
     // 🎤 指示
     this.speaking.forEach((_, characterId) => {
       let badge = this.container.querySelector(`.nb-speaking[data-cid="${characterId}"]`);
-      const p = project(characterId, this.HEAD_OFFSET_Y + 0.35);
+      const p = project(characterId, this.BUBBLE_HEAD_GAP);
       if (!p) {
         if (badge) badge.style.display = 'none';
         return;

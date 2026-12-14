@@ -60,7 +60,13 @@
   /** 脚下地面高度（世界 y）；无地面返回 null */
   function groundYAt(p) {
     if (!p || !p.world || typeof p.world.getGroundHeight !== 'function') return null;
-    var g = p.world.getGroundHeight(p.position);
+    // 【2026-12-02】用脚底查（见 player.js handleVerticalMovement 同款注释）：
+    // 传 p.position 会把登步门限从脚底 +1.0 放大到 +2.5，落地/缓降时被吸到门框顶上。
+    var g = p.world.getGroundHeight({
+      x: p.position.x,
+      y: p.position.y - feetOffset(p),
+      z: p.position.z
+    });
     if (g === null || g === undefined || !isFinite(g)) return null;
     return g + feetOffset(p);
   }

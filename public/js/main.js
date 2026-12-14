@@ -192,6 +192,9 @@ async function handleTeleportArrival(teleportToken) {
       }
 
       // ── 写入源世界背包API信息（目标世界背包将直接读取源世界数据）──
+      // 语义澄清：federatedInventoryApiUrl 存的是「上一跳签发 token 的世界」
+      // （inv.apiBaseUrl = 签 token 时的 window.location.origin），每次传送都会覆盖更新；
+      // 真正的「家园世界」是下面的 homeWorldApiUrl（首次锁定后不覆盖）。两者别混。
       const inv = data.inventoryInfo;
       if (inv && inv.apiBaseUrl && inv.userId) {
         localStorage.setItem('federatedInventoryApiUrl', inv.apiBaseUrl);
