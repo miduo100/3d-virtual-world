@@ -38,6 +38,7 @@
   let started = false;
   let onlyAI = false;
   let expanded = false;
+  const openKeys = new Set();     // 已展开全文的行 key（轮询重建 DOM 后要恢复）
   let summary = null;
 
   // ==================== 样式（全部锁在 #world-feed-panel 下）====================
@@ -107,6 +108,25 @@
   display: flex; align-items: center; gap: 5px;
   padding: 0 8px;
 }
+#world-feed-panel .wfp-row.wfp-row-open {
+  /* 展开全文：该行改成多行，其余行保持单行不动（05 行头部保持对齐感） */
+  height: auto; min-height: 20px;
+  align-items: flex-start;
+  padding-top: 2px; padding-bottom: 3px;
+}
+#world-feed-panel .wfp-row.wfp-row-open .wfp-t { line-height: 20px; }
+#world-feed-panel .wfp-row.wfp-row-open .wfp-n { line-height: 20px; }
+#world-feed-panel .wfp-row.wfp-row-open .wfp-m {
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.55;
+  padding-top: 1px;
+}
+/* 有展开行时面板临时撑高到 70vh（仍可滚），否则多行文本会被 238px 裁掉 */
+#world-feed-panel.wfp-any-open:hover,
+#world-feed-panel.wfp-any-open.wfp-open { height: auto !important; max-height: 70vh; }
+#world-feed-panel .wfp-row { cursor: pointer; }
+
 #world-feed-panel .wfp-row.wfp-new { animation: wfp-in 140ms ease-out; }
 @keyframes wfp-in { from { opacity: 0; } to { opacity: 1; } }
 
@@ -223,9 +243,19 @@
     panel.appendChild(bodyEl);
     panel.appendChild(meta);
 
-    // 触屏没有 hover：点一下切显形，点面板外收回
+    // 点击行为（2026-12-14 加：长消息只能看省略号，用户反馈「没法看」）：
+    //   点某一行 → 就地展开/收起全文（不弹浮层，内容就在原处，最直观）
+    //   点空白 → 触屏切显形
     panel.addEventListener('click', function (e) {
-      if (e.target && e.target.classList && e.target.classList.contains('wfp-onlyai')) return;
+      const t = e.target;
+      if (t && t.classList && t.classList.contains('wfp-onlyai')) return;
+      const row = t && t.closest ? t.closest('.wfp-row') : null;
+      if (row) {
+        // 触屏处于半隐藏时，点一条先显形（否则展开了也被 140px 裁掉）
+        if (!expanded) { panel.classList.add('wfp-open'); syncExpanded(); }
+        toggleRow(row);
+        return;
+      }
       panel.classList.toggle('wfp-open');
       syncExpanded();
     });
@@ -267,6 +297,31 @@
     render(true);
   }
 
+  /**
+   * 就地展开/收起一行（长消息看全文）。
+   * 展开状态存 key 集合：15s 轮询会重建 DOM，不存就一刷新又缩回去了。
+   */
+  function toggleRow(row) {
+    const key = row.dataset.key;
+    if (!key) return;
+    if (openKeys.has(key)) {
+      openKeys.delete(key);
+      row.classList.remove('wfp-row-open');
+    } else {
+      openKeys.add(key);
+      row.classList.add('wfp-row-open');
+    }
+    updateAnyOpen();
+    try { row.scrollIntoView({ block: 'nearest' }); } catch (e) { /* 老浏览器忽略 */ }
+  }
+
+  /** 有任意一行展开 → 面板临时撑高（否则多行文本被 238px 裁掉） */
+  function updateAnyOpen() {
+    if (!panel) return;
+    panel.classList.toggle('wfp-any-open', openKeys.size > 0 && !!bodyEl &&
+      !!bodyEl.querySelector('.wfp-row-open'));
+  }
+
   // ==================== 时间格式 ====================
 
   /**
@@ -294,7 +349,8 @@
     row.className = 'wfp-row'
       + (it.kind !== 'chat' ? ' wfp-event' : '')
       + (it.kind === 'build' ? ' wfp-build' : '')
-      + (isNew ? ' wfp-new' : '');
+      + (isNew ? ' wfp-new' : '')
+      + (openKeys.has(it.key) ? ' wfp-row-open' : '');
 
     const t = document.createElement('span');
     t.className = 'wfp-t';
@@ -357,6 +413,7 @@
       const max = bodyEl.scrollHeight - bodyEl.clientHeight;
       bodyEl.scrollTop = max > 0 ? Math.floor(max / 20) * 20 : 0;
     }
+    updateAnyOpen();
   }
 
   function renderSummary() {
