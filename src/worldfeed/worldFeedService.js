@@ -331,7 +331,9 @@ function countOnline() {
         const id = String(p.characterId);
         if (seen.has(id)) return;
         seen.add(id);
-        if (p.entityType === 'agent') agents++; else humans++;
+        // 与 agentObservationService 同口径：entityType 优先，丢失时用 `agent:` 前缀兜底
+        // （2026-12-14 生产实测出现过 AI 条目 entityType 丢失被算成真人的情况）
+        if (p.entityType === 'agent' || id.startsWith('agent:')) agents++; else humans++;
       });
     }
   } catch (e) { /* WS 未启动时按 0 处理 */ }

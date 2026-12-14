@@ -278,6 +278,15 @@ async function queryPortals(pos, radius, limit) {
  * 第 5.4 节实体标识契约要求 entities[].id 唯一，故这里按 characterId 去重，
  * 同 id 只保留 scoreEntry 最优的一条（带 animMode / 最新位置）。
  */
+/**
+ * Agent 的合成 ID 约定：`agent:<uuid>` / `agent:guest:<uuid>`
+ * （见 agentPresenceBridge 头部红线：防与真人 UUID 撞键）。
+ * 真人 characterId 恒为 UUID，所以前缀是可靠的判据。
+ */
+function isAgentCharacterId(id) {
+  return String(id || '').startsWith('agent:');
+}
+
 function collectEntities(pos, radius, selfAgent) {
   const entities = [];
 
@@ -298,7 +307,11 @@ function collectEntities(pos, radius, selfAgent) {
       const id = String(p.characterId);
       const entity = {
         id: p.characterId,
-        type: p.entityType === 'agent' ? 'agent' : 'human',
+        // 2026-12-14 兜底：生产实测出现过「id 是 agent:guest:… 却标成真人」的条目
+        //（entityType 在某个环节丢了）。`agent:` 前缀是 Agent 的合成 ID 约定
+        //（agentPresenceBridge 头部红线），真人 characterId 恒为 UUID —— 用前缀兜底，
+        // 不管 entityType 为什么丢，分类都不会错。entityType 仍是第一优先。
+        type: (p.entityType === 'agent' || isAgentCharacterId(p.characterId)) ? 'agent' : 'human',
         name: p.characterName,
         position: {
           x: Number(p.position.x) || 0,
