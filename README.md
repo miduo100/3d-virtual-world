@@ -6,12 +6,14 @@
 [![Node.js](https://img.shields.io/badge/Node.js-≥18-green.svg)](https://nodejs.org)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-≥17-blue.svg)](https://www.postgresql.org)
 [![Three.js](https://img.shields.io/badge/Three.js-0.185-black.svg)](https://threejs.org)
+[![MCP](https://img.shields.io/badge/MCP-%2Fmcp%20%2B%20%2Fmcp%2Fbuild-7F77DD.svg)](./docs/MCP%E8%83%BD%E5%81%9A%E4%BB%80%E4%B9%88.md)
 [![Live Demo](https://img.shields.io/badge/Live_Demo-miduo100.com-orange.svg)](https://miduo100.com/)
 
 ![Demo](./Screenshot/shipin.gif)
 
-> An immersive 3D multiplayer virtual world system built on Three.js + Express.js + PostgreSQL.
-> Supports multi-world federation interconnection, character customization, 3D building construction and real-time multiplayer interaction.
+> An immersive 3D multiplayer virtual world system built on Three.js + Express.js + PostgreSQL.  
+> Supports multi-world federation interconnection, character customization, 3D building construction and real-time multiplayer interaction.  
+> Also hosts AI-written mini-games (drop in a zip, get accounts, saves, leaderboards and teleport for free) and ships MCP endpoints so AI agents can visit and build the world.  
 > **VWFP v2.1 Protocol** | Copyright © 2026 Jining Miduo Information Technology Co., Ltd.
 
 ---
@@ -40,7 +42,16 @@
 **A 3D virtual world running in your browser — deployed on your own machine, with data fully owned by you.**
 
 Install it on your own computer or server, open the browser, and enter a complete 3D world: drag-and-drop to build scenes, customize characters, and invite friends in. Worlds deployed by different people can teleport to each other, with identities and assets following across worlds.
-It is not a cloud service hosted on a platform, but **your own independent node**. No account registration, no content moderation, no platform commission, code is unencrypted, modify it however you like.
+It is not a cloud service hosted on a platform, but **your own independent node**. No platform account to sign up for, no platform commission, no content moderation — code is unencrypted, modify it however you like.
+
+### What Genesis is, in one picture
+
+![Genesis overview: main-world lobby + hosted AI mini-games + shared foundation + federation](./Screenshot/overview_en.svg)
+
+- **Main world · 3D lobby** — the 3D world players walk into, chat and meet in (`/world`).
+- **Hosted mini-games** — static web games written with AI; drop a zip in the admin panel and it goes live at `/play/<slug>`. One instance can host many, linked by portals with the main world.
+- **Shared foundation** — games write no backend: account login, character identity, cloud saves, leaderboards, online count and teleport are handled by the shell page + `genesis-sdk.js` (`window.Genesis.*`).
+- **Federation** — once two Genesis instances complete the handshake, a game can send a player to the other world with their character and inventory.
 
 > **Sorry for meeting you in an imperfect state.**
 > This product has reached the limit of what I can sustain. Sorry for meeting you in an imperfect state. Because I need to go make a living, then continue this project. If many people like it and subscribe, I will update quickly. Even if few people like it, I will keep updating — more means faster progress, less means slower. Making a living while building a dream!
@@ -52,6 +63,8 @@ It is not a cloud service hosted on a platform, but **your own independent node*
 - **Cross-World Acquisition** — Items obtained in other worlds are attributed to the server where the current user is registered.
 - **Cross-World Teleport** — During cross-world teleport, the user's currently configured character style, skeleton, animations, sounds, model style, etc., still take effect in the target world, and appear to others as your configured style.
 - **Extreme Performance** — Two-stage auto compression on upload (gltfpack geometry + sharp textures) cuts model size by 70%+ and VRAM by up to 75%, paired with a smart priority loading queue and graded progress feedback for a smooth experience even on low-end machines.
+- **AI game hosting** — write a web mini-game with AI (a zip with a static `index.html`), upload it in the admin panel, and it is live inside the world: account, character, cloud saves, leaderboard, presence and teleport come for free. No backend needed on the game side. See the [Genesis game integration spec](./docs/%E5%88%9B%E4%B8%96%E6%B8%B8%E6%88%8F%E6%8E%A5%E5%85%A5%E8%A7%84%E8%8C%83.md).
+- **MCP building** — an MCP endpoint for AI agents: read world objects, place models, write descriptions, assemble bundles; edits go into a draft first, then publish or roll back. See [What MCP can do](./docs/MCP%E8%83%BD%E5%81%9A%E4%BB%80%E4%B9%88.md) (Chinese).
 
 To let this idea be used more broadly, I now publish the defensive technical disclosure document: [PATENT_DISCLOSURE_EN.md](./PATENT_DISCLOSURE_EN.md)
 
@@ -73,6 +86,8 @@ Have you noticed that the current internet is bound by layers of constraints? Af
 | **Government/Public Organizations** | 3D interactive interface for smart cities — digital governance citizens can see and touch |
 | **Exhibition Industry** | 365-day never-ending global virtual expo with zero venue cost |
 | **Federation Multi-World Interconnection** | Multiple independently deployed world instances interconnect, players can travel across worlds |
+| **AI game makers / vibe coders** | Write a web mini-game with AI, drop a zip into the world: accounts, saves, leaderboards and teleport come for free — no backend to build |
+| **AI agent users** | Let Claude / Cursor / WorkBuddy walk into the world over MCP, or place models, write descriptions and build scenes for you |
 
 ### Screenshots
 
@@ -126,6 +141,20 @@ Have you noticed that the current internet is bound by layers of constraints? Af
 - **Animation Editor**: Skeleton keyframe recording/timeline playback `to be optimized`
 - **Three.js Code Block**: Directly write Three.js code to generate 3D objects
 
+### AI Game Hosting (mini-games)
+- **Drop a zip, go live**: upload a built static web game (a single `index.html` is enough) in the admin panel; it is unpacked to `public/scenes/<slug>/` and the SDK script is injected automatically. Set it as the home page (`/` opens the game) or switch back to the main world at any time
+- **No backend in the game**: the shell page `play.html` hosts the game in a sandboxed iframe; `genesis-sdk.js` exposes `window.Genesis.*`, while the login session stays in the shell and is never handed to the game iframe
+- **What you get for free**: `Genesis.context` (user / character), `Genesis.save` / `saves` (cloud saves), `Genesis.leaderboard`, `Genesis.shared`, `Genesis.presence` (online count) and `Genesis.teleport` (jump to another game or back to the main world, or travel to a federated world)
+- **Boundary**: the real-time co-op tier (`Genesis.sync`) is still on the roadmap and not in the SDK yet
+- **Spec**: [Genesis game integration spec](./docs/%E5%88%9B%E4%B8%96%E6%B8%B8%E6%88%8F%E6%8E%A5%E5%85%A5%E8%A7%84%E8%8C%83.md) (Chinese)
+
+### AI Agents & MCP
+- **Two MCP endpoints**: `/mcp` for visitors' AI (9 tools: observe, say, walk, follow, read activity, leave); `/mcp/build` for the world owner's AI (48 tools: read objects, place / move / rotate / scale models, write descriptions, scene bundles, sky / terrain, portals, NPCs, gameplay, text-to-3D models, verify & screenshot)
+- **Drafts & rollback**: every write goes into a draft first, preview then atomic publish, one-click rollback if it goes wrong; online players see changes within 1–2 seconds; high-risk gameplay actions are held for manual approval; every call is audited
+- **Security boundary**: `mcp_build_enabled` is off by default in server mode; never exposes the admin console, user data, federation config, secrets or the filesystem
+- **Client**: `agent-virtual-world` (npm package, separate repo) — one line of config for Claude Desktop / Cursor / Cline
+- **Capabilities & red lines**: [What MCP can do](./docs/MCP%E8%83%BD%E5%81%9A%E4%BB%80%E4%B9%88.md) (Chinese)
+
 ---
 
 ## Tech Stack
@@ -133,15 +162,15 @@ Have you noticed that the current internet is bound by layers of constraints? Af
 | Layer | Technology |
 |------|------|
 | **Frontend 3D** | Three.js 0.185, WebGL2 |
-| **Frontend UI** | React 18 (admin console), Vanilla JS (world page)|
+| **Frontend UI** | Vanilla HTML + CSS + JavaScript (world page, admin console, editors)|
+| **Frontend Loading** | Native ES Modules + importmap in the browser (no bundler)|
 | **Backend** | Express.js 4.18 (Node.js) |
 | **Database** | PostgreSQL ≥ 17 |
 | **Real-time Communication** | WebSocket (ws 8.14) |
 | **Authentication** | JWT (user + admin dual keys) + bcryptjs password hashing |
 | **Cross-World Security** | RSA-2048 asymmetric encryption + JWT RS256 signature |
-| **Styling** | Tailwind CSS |
 | **File Handling** | multer (upload) + adm-zip (ZIP decompression) + gltfpack (geometry compression) + sharp (texture re-compression)|
-| **Build Tool** | Vite 5 + TypeScript |
+| **AI Protocol** | MCP (Model Context Protocol, hand-rolled Streamable HTTP, no SDK dependency) — `/mcp` visitor endpoint + `/mcp/build` builder endpoint |
 
 ---
 
@@ -166,12 +195,16 @@ Have you noticed that the current internet is bound by layers of constraints? Af
 
 ### Access Endpoints
 
-| Endpoint | Address |
-|------|------|
-| User Home (3D World) | `http://localhost:3002/` |
-| Admin Console | `http://localhost:3002/admin.html` |
-| Admin Login Page | `http://localhost:3002/admin_login.html` |
-| Default Admin Account | `admin / admin123456` (**Please change immediately!**) |
+| Endpoint | Address | Notes |
+|------|------|------|
+| User Home | `http://localhost:3002/` | The 3D main world by default; once a game is set as home (`active_scene`) in Admin → AI Games, `/` opens that game shell directly |
+| 3D Main World | `http://localhost:3002/world` | Always the main world, regardless of the home setting |
+| Hosted Game (direct) | `http://localhost:3002/play/<slug>` | Any enabled AI game (slug shown in Admin → AI Games) |
+| Admin Console | `http://localhost:3002/admin.html` | Includes "AI Games" and "MCP Build" |
+| Admin Login Page | `http://localhost:3002/admin_login.html` | |
+| MCP Endpoints | `http://localhost:3002/mcp` / `http://localhost:3002/mcp/build` | Visitor AI explores the world / owner AI builds the world; see [What MCP can do](./docs/MCP%E8%83%BD%E5%81%9A%E4%BB%80%E4%B9%88.md) |
+| Agent Discovery Page | `http://localhost:3002/agents/` | Landing page written for AI agents |
+| Default Admin Account | `admin / admin123456` | **Please change immediately!** |
 
 ---
 
@@ -183,7 +216,7 @@ Have you noticed that the current internet is bound by layers of constraints? Af
 │   ├── server_simple.js              # Simplified entry
 │   ├── federationSystem.js           # Federation system core
 │   ├── centralWorldConnector.js      # Federation connector
-│   ├── routes/                       # API routes (35+ modules)
+│   ├── routes/                       # API routes (auth / world / federation / scenes / MCP, etc.)
 │   │   ├── auth.js                   # User authentication
 │   │   ├── world.js                  # World scene management
 │   │   ├── federation.js             # Federation communication
@@ -195,22 +228,29 @@ Have you noticed that the current internet is bound by layers of constraints? Af
 │   │   ├── aiProviders.js            # Provider management
 │   │   ├── geometryBuilding.js       # Geometry buildings
 │   │   ├── characterTemplates/       # Character templates (12 files)
+│   │   ├── scene.js / sceneAdmin.js   # AI game hosting: player-side /api/scene/* gateway + admin upload/switch
+│   │   ├── mcp.js                     # MCP visitor endpoint /mcp (AI explores the world)
+│   │   ├── mcpBuild/                  # MCP builder endpoint /mcp/build (16 tool files, 48 tools)
 │   │   └── ...                       # More modules
-│   ├── services/                     # Business logic layer (14 files)
+│   ├── services/                     # Business logic layer
 │   ├── middleware/                   # Middleware (rate limiting, permissions, etc.)
+│   ├── builder/                      # MCP build write layer: drafts/publish/rollback, audit, bundles (bundles/)
 │   ├── websocket/                    # WebSocket handling
 │   ├── database/                     # Database connection and migration
 │   └── utils/                        # Utility functions
 ├── public/                           # Frontend assets
 │   ├── index.html                    # 3D world home
-│   ├── admin.html                    # Admin console (React)
+│   ├── admin.html                    # Admin console (vanilla HTML + JS)
 │   ├── character_editor.html         # Character editor
 │   ├── world_editor.html             # World editor
 │   ├── unified_editor.html           # Unified editor
 │   ├── animation_puppeteer.html      # Animation editor
+│   ├── play.html                     # AI game shell page (sandboxed iframe + sceneToken)
+│   ├── sdk/genesis-sdk.js            # Game-side SDK: window.Genesis.* (context / save / leaderboard / shared / teleport)
+│   ├── agents/                       # AI agent discovery page (/agents/)
 │   ├── ai_scene_generator.html       # Scene generator
 │   ├── ai_motion_factory.html        # Motion factory
-│   ├── js/                           # Frontend JS (67 files)
+│   ├── js/                           # Frontend JS
 │   │   ├── world.js                  # 3D scene main logic
 │   │   ├── player.js                 # Player control
 │   │   ├── ui.js                     # UI interaction
@@ -221,6 +261,8 @@ Have you noticed that the current internet is bound by layers of constraints? Af
 │   ├── uploads/                      # User uploaded files
 │   └── i18n/                         # Internationalization resources
 ├── database/                         # SQL migration scripts
+├── docs/                             # Design docs: game integration spec, MCP capabilities, development plans
+├── examples/mcp-server/              # Source of the agent-virtual-world npm package (standalone MCP stdio client)
 ├── db_export.sql                     # Complete database export
 ├── Dockerfile                        # Docker build config
 ├── docker-compose.yml                # Docker Compose orchestration
@@ -569,7 +611,7 @@ Server logs are split by purpose, rotated daily, and auto-pruned (`logs/`):
 
 ## Admin Console
 
-The admin console is built on React, providing complete operational management features.
+The admin console is built with vanilla HTML + JS and provides complete operational management features.
 
 ### Functional Modules
 
@@ -582,6 +624,8 @@ The admin console is built on React, providing complete operational management f
 | Federation Trust | Approve/reject federation connection requests |
 | Model Guard | Remote model complexity threshold / file size limit |
 | Operation Logs | Admin operation audit trail |
+| AI Game Hosting | Upload a game zip (≤300MB / 5000 files, auto-unpacked and SDK injected), enable/disable games, set a game as home page or switch back to the main world |
+| MCP Build | Create / view / revoke builder tokens for AI building, toggle `mcp_build_enabled` (off by default in server mode), choose asset source (local model library / Polyfork) |
 
 ### Editor Tools
 
@@ -688,11 +732,12 @@ Check if Nginx has WebSocket proxy configured (see Nginx config above).
 | [Deployment Guide](./Deployment_Guide.md) | English deployment guide |
 | [数据库导入](./数据库导入.md) | Database import steps (Chinese) |
 | [Database Import](./Database_Import.md) | English database import guide |
+| [创世游戏接入规范](./docs/%E5%88%9B%E4%B8%96%E6%B8%B8%E6%88%8F%E6%8E%A5%E5%85%A5%E8%A7%84%E8%8C%83.md) | Game integration contract: `window.Genesis` API, `/api/scene` gateway, upload and teleport flows (Chinese) |
+| [What MCP can do](./docs/MCP%E8%83%BD%E5%81%9A%E4%BB%80%E4%B9%88.md) | The two MCP endpoints, what AI can / cannot do, red lines, how to connect (Chinese) |
 | [EULA](./EULA.md) | End User License Agreement |
 | [LICENSE](./LICENSE) | License |
 | [专利公开文档](./PATENT_DISCLOSURE.md) | Defensive technical disclosure (Chinese) |
 | [Patent Disclosure](./PATENT_DISCLOSURE_EN.md) | English patent disclosure |
-| [Three.js r185 Upgrade Spec](./Three.js-r185-升级规划与规范.md) | Three.js r128 → r185 upgrade plan, stage progress and compatibility rules (Chinese) |
 | [AI Agent 接入规范](./AI-Agent接入系统-开发规范与进度.md) | AI Agent integration design spec + P0-P7 progress + 13 red lines (Chinese) |
 | [Agent Client Example](./examples/agent-client/) | Zero-dependency Node.js reference client (3-step quick start) |
 

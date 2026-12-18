@@ -6,12 +6,14 @@
 [![Node.js](https://img.shields.io/badge/Node.js-≥18-green.svg)](https://nodejs.org)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-≥17-blue.svg)](https://www.postgresql.org)
 [![Three.js](https://img.shields.io/badge/Three.js-0.185-black.svg)](https://threejs.org)
+[![MCP](https://img.shields.io/badge/MCP-%2Fmcp%20%2B%20%2Fmcp%2Fbuild-7F77DD.svg)](./docs/MCP能做什么.md)
 [![在线演示](https://img.shields.io/badge/在线演示-miduo100.com-orange.svg)](https://miduo100.com/)
 
 ![演示视频](./Screenshot/shipin.gif)
 
 > 基于 Three.js + Express.js + PostgreSQL 构建的沉浸式 3D 多人虚拟世界系统。  
 > 支持多世界联邦互联、角色定制、3D 建筑搭建和实时多人交互。  
+> 也可以把 AI 写的小游戏托管进来（一个 zip 即可，自带账号 / 存档 / 排行榜 / 传送），并内置 MCP 端点让 AI Agent 来逛、来搭世界。  
 > **VWFP v2.1 协议** | Copyright © 2026 济宁米多信息科技有限公司
 
 ---
@@ -39,7 +41,16 @@
 **一个跑在浏览器里的 3D 虚拟世界——部署在你自己的机器上，数据完全归你。**
 
 你把它装在自己的电脑或服务器上，打开浏览器就能进入一个完整的 3D 世界：可以拖拽搭建场景、自定义角色、邀请朋友进来一起逛。不同人部署的世界之间还能互相传送，身份和资产跨世界跟随。
-它不是托管在某个平台上的云服务，而是**你自己的独立节点**。没有账号注册、没有内容审核、没有平台抽成，代码未加密，想怎么改就怎么改。
+它不是托管在某个平台上的云服务，而是**你自己的独立节点**。不用注册任何平台账号，没有平台抽成、没有内容审核，代码未加密，想怎么改就怎么改。
+
+### 一张图看懂创世是什么
+
+![创世架构一览：主世界大厅 + 托管的 AI 小游戏 + 统一底座 + 联邦互通](./Screenshot/overview_zh.svg)
+
+- **主世界 · 3D 大厅** —— 玩家进来逛、聊天、碰面的 3D 世界（`/world`）。
+- **托管的小游戏** —— 用 AI 写好的静态网页小游戏，一个 zip 传进后台就挂进世界（`/play/<slug>`），一个实例可以挂很多个；主世界和各个游戏之间用传送门互跳。
+- **统一底座** —— 游戏不用自己写后端：账号登录、角色身份、云存档、排行榜、在线人数、传送，由外壳页面 + `genesis-sdk.js`（`window.Genesis.*`）代办。
+- **联邦互通** —— 和另一个创世实例握手后，游戏里能带着角色与背包传到对方的世界。
 
 > **很抱歉让它在不完善的状态下与大家见面。**
 > 这个产品做到这个程度已经消耗了我所能承受的范围。很抱歉让他在不完善的状态下与大家见面。因为我需要赚钱去了，然后继续再做这个项目。如果喜欢的人多订阅多，我将会快速的更新。即使喜欢的人少我也会持续更新，多了我会加快进度，少了我就慢点。一边生活一边筑梦吧！
@@ -51,6 +62,8 @@
 - **跨世界获得** —— 在其他世界获得的物品会归属到当前用户注册使用的服务器上。
 - **跨世界传送** —— 跨世界传送时用户当前配置的角色样式、骨骼、动画、声音、模型样式等，在目标世界依然生效，在其他人眼里也是你配置的样式。
 - **极致性能** —— 模型上传自动两级压缩（gltfpack 几何压缩 + sharp 纹理重压缩），体积平均降低 70%+、显存节省最高 75%，配合智能优先级加载队列与分级进度反馈，低配机器也能流畅逛世界。
+- **AI 游戏托管** —— 用 AI 写一个网页小游戏（一个静态 `index.html` 的 zip），后台上传即挂进世界：自动获得账号、角色、云存档、排行榜、在线人数和传送能力，游戏侧不用写后端。详见 [创世游戏接入规范](./docs/创世游戏接入规范.md)。
+- **MCP 搭建** —— 给 AI Agent 一个 MCP 端点：读世界对象、摆模型、写描述、建组合套装，改动先进草稿再发布，可整体回滚。详见 [MCP 能做什么](./docs/MCP能做什么.md)。
 
 为了这个想法能更广阔的被使用，现在我公布防御性技术公开文档：[PATENT_DISCLOSURE.md](./PATENT_DISCLOSURE.md)
 
@@ -72,6 +85,8 @@
 | **政府/公共组织** | 智慧城市的 3D 交互界面，市民看得见摸得着的数字政务 |
 | **会展行业** | 零场地费的 365 天永不落幕的全球 virtual expo |
 | **联邦多世界互联** | 多个独立部署的世界实例之间互联，玩家可跨世界旅行 |
+| **AI 游戏作者 / vibe coder** | 用 AI 写出网页小游戏，一个 zip 挂进世界：自动有账号、存档、排行榜和传送，不用自己搭后端 |
+| **AI Agent 用户** | 让 Claude / Cursor / WorkBuddy 通过 MCP 走进世界逛一逛，或者帮你摆模型、写描述、搭场景 |
 
 ### 截图预览
 
@@ -125,6 +140,20 @@
 - **动画编辑器**：骨骼关键帧录制/时间轴播放 `待优化`
 - **Three.js 代码块**：直接编写 Three.js 代码生成 3D 对象
 
+### AI 游戏接入（托管小游戏）
+- **一个 zip 挂进世界**：后台上传构建好的静态网页成品（一个 `index.html` 即可），自动解压到 `public/scenes/<slug>/` 并插入 SDK 脚本；可一键设为首页（`/` 直接进游戏），也可随时切回创世主世界
+- **游戏不用写后端**：外壳页 `play.html` 用 sandbox iframe 承载游戏，`genesis-sdk.js` 通过 `window.Genesis.*` 提供身份与能力；登录态只留在外壳，不交给游戏 iframe
+- **白得的能力**：`Genesis.context`（用户 / 角色）、`Genesis.save` / `saves`（云存档）、`Genesis.leaderboard`（排行）、`Genesis.shared`（共享数据）、`Genesis.presence`（在线人数）、`Genesis.teleport`（站内跳其他游戏或回主世界，走联邦传到已握手世界）
+- **边界**：规范里的 C 档实时同场（`Genesis.sync`）仍属规划，尚未进入 SDK
+- **接入规范**：[创世游戏接入规范](./docs/创世游戏接入规范.md)
+
+### AI Agent 与 MCP
+- **两个 MCP 端点**：`/mcp` 给访客的 AI（9 个工具：观察、说话、走动、跟随、看动态、离场）；`/mcp/build` 给世界创建者的 AI（48 个工具：读对象、摆模型、挪/转/缩、写描述、场景套件、天空 / 地形、传送门、NPC、玩法、文生 3D 模型、验证截图）
+- **草稿与回滚**：写操作先入草稿，预览后原子发布，建错可一键回滚；改完在线玩家 1~2 秒内看到变化；玩法类高风险动作自动挂起等人工审批；每次调用都有审计记录
+- **安全边界**：服务器模式默认关闭 `mcp_build_enabled`；不开放后台、用户数据、联邦配置、密钥与文件系统
+- **配套客户端**：`agent-virtual-world`（npm 包，独立仓库），一行配置接入 Claude Desktop / Cursor / Cline
+- **能力清单与红线**：[MCP 能做什么](./docs/MCP能做什么.md)
+
 ---
 
 ## 技术栈
@@ -132,15 +161,15 @@
 | 层级 | 技术 |
 |------|------|
 | **前端 3D** | Three.js 0.185, WebGL2 |
-| **前端 UI** | React 18（管理后台）, Vanilla JS（世界页）|
+| **前端 UI** | 原生 HTML + CSS + JavaScript（世界页、管理后台、各编辑器）|
+| **前端加载** | 浏览器原生 ES Module + importmap（无需打包）|
 | **后端** | Express.js 4.18 (Node.js) |
 | **数据库** | PostgreSQL ≥ 17 |
 | **实时通信** | WebSocket (ws 8.14) |
 | **认证** | JWT (用户 + 管理员双密钥) + bcryptjs 密码哈希 |
 | **跨世界安全** | RSA-2048 非对称加密 + JWT RS256 签名 |
-| **样式** | Tailwind CSS |
 | **文件处理** | multer（上传）+ adm-zip（ZIP解压）+ gltfpack（几何压缩）+ sharp（纹理重压缩）|
-| **构建工具** | Vite 5 + TypeScript |
+| **AI 协议** | MCP（Model Context Protocol，手写 Streamable HTTP 实现、不加 SDK 依赖）—— `/mcp` 访客端点 + `/mcp/build` 搭建端点 |
 
 ---
 
@@ -165,12 +194,16 @@
 
 ### 访问入口
 
-| 入口 | 地址 |
-|------|------|
-| 用户首页（3D 世界） | `http://localhost:3002/` |
-| 管理后台 | `http://localhost:3002/admin.html` |
-| 管理员登录页 | `http://localhost:3002/admin_login.html` |
-| 默认管理员账号 | `admin / admin123456`（**请立即修改！**） |
+| 入口 | 地址 | 说明 |
+|------|------|------|
+| 用户首页 | `http://localhost:3002/` | 默认是 3D 主世界；后台「AI 游戏接入」把某个游戏设为首页（`active_scene`）后，`/` 直接打开该游戏外壳 |
+| 3D 主世界 | `http://localhost:3002/world` | 主世界直达，不受首页设置影响 |
+| 托管游戏直达 | `http://localhost:3002/play/<slug>` | 任一个已启用的 AI 游戏（slug 见后台「AI 游戏接入」） |
+| 管理后台 | `http://localhost:3002/admin.html` | 含「AI 游戏接入」「MCP 搭建」 |
+| 管理员登录页 | `http://localhost:3002/admin_login.html` | |
+| MCP 端点 | `http://localhost:3002/mcp` / `http://localhost:3002/mcp/build` | 前者给访客 AI 逛世界，后者给创建者 AI 搭世界；见 [MCP 能做什么](./docs/MCP能做什么.md) |
+| Agent 发现页 | `http://localhost:3002/agents/` | 给 AI Agent 看的入口说明页 |
+| 默认管理员账号 | `admin / admin123456` | **请立即修改！** |
 
 ---
 
@@ -182,7 +215,7 @@
 │   ├── server_simple.js              # 简化入口
 │   ├── federationSystem.js           # 联邦系统核心
 │   ├── centralWorldConnector.js      # 联邦连接器
-│   ├── routes/                       # API 路由（35+ 模块）
+│   ├── routes/                       # API 路由（认证 / 世界 / 联邦 / 场景 / MCP 等）
 │   │   ├── auth.js                   # 用户认证
 │   │   ├── world.js                  # 世界场景管理
 │   │   ├── federation.js             # 联邦通信
@@ -194,22 +227,29 @@
 │   │   ├── aiProviders.js            # 服务商管理
 │   │   ├── geometryBuilding.js       # 几何体建筑
 │   │   ├── characterTemplates/       # 角色模板（12 文件）
+│   │   ├── scene.js / sceneAdmin.js   # AI 游戏接入：玩家侧 /api/scene/* 网关 + 后台上传/切换
+│   │   ├── mcp.js                     # MCP 访客端点 /mcp（AI 逛世界）
+│   │   ├── mcpBuild/                  # MCP 搭建端点 /mcp/build（16 个工具文件，48 个工具）
 │   │   └── ...                       # 更多模块
-│   ├── services/                     # 业务逻辑层（14 文件）
+│   ├── services/                     # 业务逻辑层
 │   ├── middleware/                   # 中间件（限流、权限等）
+│   ├── builder/                      # MCP 搭建写层：草稿/发布/回滚、审计、组合套装（bundles/）
 │   ├── websocket/                    # WebSocket 处理
 │   ├── database/                     # 数据库连接与迁移
 │   └── utils/                        # 工具函数
 ├── public/                           # 前端资源
 │   ├── index.html                    # 3D 世界主页
-│   ├── admin.html                    # 管理后台（React）
+│   ├── admin.html                    # 管理后台（原生 HTML + JS）
 │   ├── character_editor.html         # 角色编辑器
 │   ├── world_editor.html             # 世界编辑器
 │   ├── unified_editor.html           # 统一编辑器
 │   ├── animation_puppeteer.html      # 动画编辑器
+│   ├── play.html                     # AI 游戏外壳页（sandbox iframe + sceneToken 代办身份）
+│   ├── sdk/genesis-sdk.js            # 游戏侧 SDK：window.Genesis.*（context / save / leaderboard / shared / teleport）
+│   ├── agents/                       # AI Agent 发现页（/agents/）
 │   ├── ai_scene_generator.html       # 场景生成器
 │   ├── ai_motion_factory.html        # 动作工厂
-│   ├── js/                           # 前端 JS（67 个文件）
+│   ├── js/                           # 前端 JS
 │   │   ├── world.js                  # 3D 场景主逻辑
 │   │   ├── player.js                 # 玩家控制
 │   │   ├── ui.js                     # UI 交互
@@ -220,6 +260,8 @@
 │   ├── uploads/                      # 用户上传文件
 │   └── i18n/                         # 国际化资源
 ├── database/                         # SQL 迁移脚本
+├── docs/                             # 设计文档：AI 游戏接入规范、MCP 能力说明、开发规划
+├── examples/mcp-server/              # agent-virtual-world npm 包源码（独立发布的 MCP stdio 客户端）
 ├── db_export.sql                     # 完整数据库导出
 ├── Dockerfile                        # Docker 构建配置
 ├── docker-compose.yml                # Docker Compose 编排
@@ -359,7 +401,7 @@ curl https://your-domain.com/api/federation/info
 
 ## 管理后台
 
-管理后台基于 React 构建，提供完整的运营管理功能。
+管理后台是原生 HTML + JS 构建的，提供完整的运营管理功能。
 
 ### 功能模块
 
@@ -372,6 +414,8 @@ curl https://your-domain.com/api/federation/info
 | 联邦信任 | 审批/拒绝联邦连接请求 |
 | 模型守卫 | 远程模型复杂度阈值 / 文件大小限制 |
 | 操作日志 | 管理员操作审计追踪 |
+| AI 游戏接入 | 上传游戏 zip（≤300MB / 5000 文件，自动解压并插入 SDK）、启用/停用游戏、把某个游戏设为首页或切回创世主世界 |
+| MCP 搭建 | 生成 / 查看 / 吊销 AI 搭建用 builder token、开关 `mcp_build_enabled`（服务器模式默认关闭）、选择资产源（本地模型库 / Polyfork） |
 
 ### 编辑器工具
 
@@ -478,11 +522,14 @@ API 地址错误或服务未启动，检查：
 | [Deployment Guide](./Deployment_Guide.md) | 英文部署指南 |
 | [数据库导入](./数据库导入.md) | 数据库导入步骤 |
 | [Database Import](./Database_Import.md) | 英文数据库导入指南 |
+| [创世游戏接入规范](./docs/创世游戏接入规范.md) | AI 游戏接入契约：window.Genesis 接口、/api/scene 网关、上传与传送流程 |
+| [MCP 能做什么](./docs/MCP能做什么.md) | 两个 MCP 端点、AI 能做什么 / 不能做什么 / 红线、怎么接 |
+| [AI Agent 接入规范](./AI-Agent接入系统-开发规范与进度.md) | AI Agent 接入设计规范 + P0-P7 进度 + 13 条红线 |
+| [Agent Client Example](./examples/agent-client/) | 零依赖 Node.js 参考客户端（三步上手） |
 | [EULA](./EULA.md) | 最终用户许可协议 |
 | [LICENSE](./LICENSE) | 许可证 |
 | [专利公开文档](./PATENT_DISCLOSURE.md) | 防御性技术公开 |
 | [Patent Disclosure](./PATENT_DISCLOSURE_EN.md) | 英文专利公开文档 |
-| [Three.js r185 升级规划与规范](./Three.js-r185-升级规划与规范.md) | r128 → r185 升级总纲：阶段进度表、11 条红线、兼容三层防线与验收记录 |
 
 ---
 

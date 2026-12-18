@@ -197,6 +197,8 @@ Screenshot/*
 !Screenshot/world_info.jpg
 !Screenshot/mobile_home.jpg
 !Screenshot/mobile_world.jpg
+!Screenshot/overview_zh.svg
+!Screenshot/overview_en.svg
 !Screenshot/baseline_r185/
 Screenshot/baseline_r185/*
 !Screenshot/baseline_r185/_stage4_diff_report.md
@@ -256,5 +258,7 @@ docs/MCP*.md
 docs/创世游戏接入实施计划.md
 # 例外：面向用户的使用提示词（如决定入库时不被上面规则挡住）
 !docs/MCP使用提示词.md
+# 例外：对外说明文档（给用户看「MCP 能做什么」）
+!docs/MCP能做什么.md
 # 后台「AI 游戏接入」上传的游戏目录（用户内容，不随代码分发）
 public/scenes/
