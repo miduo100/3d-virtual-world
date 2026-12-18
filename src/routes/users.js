@@ -25,7 +25,8 @@ function optionalAuth(req, res, next) {
   const token = header && header.split(' ')[1];
   if (!token) return next();
   jwt.verify(token, process.env.JWT_SECRET, (err, user) => {
-    if (!err && user) req.user = user;
+    // 场景令牌（scope='scene'）不当作主世界身份使用（AI 游戏接入 · 安全红线）
+    if (!err && user && user.scope !== 'scene') req.user = user;
     next();
   });
 }

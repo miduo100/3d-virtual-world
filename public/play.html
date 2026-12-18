@@ -1,0 +1,1057 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>创世 · 游戏</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0e14; color: #e8e6e0; font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; overflow: hidden; }
+  #gameFrame { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: none; background: #000; }
+  #hud { position: fixed; top: 8px; left: 8px; z-index: 30; display: none; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 999px; background: rgba(12, 16, 24, .55); font-size: 12px; color: #cfd3dc; user-select: none; }
+  #hud .dot { width: 6px; height: 6px; border-radius: 50%; background: #5DCAA5; }
+  #hud #hudUser { cursor: pointer; }
+  #hud button { background: none; border: 0; color: #9aa3b2; font-size: 12px; cursor: pointer; padding: 0 2px; }
+  #hud button:hover { color: #fff; }
+  .overlay { position: fixed; inset: 0; z-index: 20; display: none; align-items: center; justify-content: center; padding: 16px; box-sizing: border-box; background: radial-gradient(1200px 600px at 50% 0%, #16223a 0%, #0b0e14 60%); }
+  .card { width: 100%; max-width: 360px; background: #121a29; border: 1px solid #22304a; border-radius: 14px; padding: 22px 20px 18px; box-sizing: border-box; box-shadow: 0 20px 60px rgba(0,0,0,.45); }
+  .brand { font-size: 13px; color: #9aa3b2; margin-bottom: 4px; }
+  .brand b { color: #e8e6e0; font-weight: 600; }
+  .sub { font-size: 12px; color: #7f8899; margin-bottom: 16px; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 14px; }
+  .tabs button { flex: 1; height: 32px; border-radius: 8px; border: 1px solid #22304a; background: transparent; color: #9aa3b2; font-size: 13px; cursor: pointer; }
+  .tabs button.active { background: #1b2a44; color: #e8f1ff; border-color: #3e5d8a; }
+  .field { margin-bottom: 10px; }
+  .field label { display: block; font-size: 12px; color: #8b95a7; margin-bottom: 4px; }
+  .field input, .field select { width: 100%; height: 36px; box-sizing: border-box; border-radius: 8px; border: 1px solid #263652; background: #0c1220; color: #e8e6e0; padding: 0 10px; font-size: 13px; outline: none; }
+  .field input:focus, .field select:focus { border-color: #4f7fc4; }
+  .btn { width: 100%; height: 38px; border-radius: 9px; border: 0; font-size: 14px; cursor: pointer; margin-top: 6px; }
+  .btn-primary { background: #2f6fd0; color: #fff; }
+  .btn-primary:hover { background: #3b7de0; }
+  .btn-primary:disabled { opacity: .5; cursor: default; }
+  .btn-ghost { background: transparent; color: #9ecbff; border: 1px solid #26456e; }
+  .btn-ghost:hover { background: #14203a; }
+  .msg { min-height: 18px; font-size: 12px; margin-top: 10px; color: #f09595; }
+  .hint { font-size: 12px; color: #7f8899; margin-top: 12px; line-height: 1.6; }
+  .hint a { color: #6ea8fe; text-decoration: none; }
+  .guest-box { margin-top: 12px; border-top: 1px solid #1e2b42; padding-top: 12px; }
+  .center { text-align: center; font-size: 13px; color: #9aa3b2; padding: 8px 0; line-height: 1.8; }
+  .center a { color: #6ea8fe; text-decoration: none; }
+  .panel-mask { position: fixed; inset: 0; z-index: 26; display: none; align-items: center; justify-content: center; padding: 16px; background: rgba(0,0,0,.55); }
+  .panel { width: 100%; max-width: 420px; max-height: 72vh; overflow: auto; background: #121a29; border: 1px solid #22304a; border-radius: 12px; padding: 14px 16px; box-sizing: border-box; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; font-size: 14px; margin-bottom: 8px; }
+  .panel-head button { background: none; border: 0; color: #9aa3b2; font-size: 16px; cursor: pointer; }
+  .panel-sub { font-size: 12px; color: #7f8899; margin: 10px 0 6px; }
+  .panel-item { display: flex; justify-content: space-between; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid #1e2b42; font-size: 13px; }
+  .panel-item:last-child { border-bottom: 0; }
+  .panel-item small { color: #7f8899; font-size: 11px; display: block; margin-top: 2px; word-break: break-all; }
+  .panel-btn { background: #1b2a44; color: #e8f1ff; border: 1px solid #3e5d8a; border-radius: 7px; font-size: 12px; padding: 5px 10px; cursor: pointer; white-space: nowrap; text-decoration: none; }
+  .panel-btn:hover { background: #254068; }
+  .panel-empty { color: #7f8899; font-size: 12px; padding: 10px 0; }
+  .panel-msg { font-size: 12px; color: #EF9F27; min-height: 16px; margin-top: 6px; }
+
+  /* ===== 复用的主世界「我的物品」背包样式（来自 index.html） ===== */
+/* 弹窗遮罩层 */
+    #inventory-page {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      background: linear-gradient(135deg, #1a1a1a 0%, #2d1f00 100%);
+      display: none;
+      justify-content: center;
+      align-items: center;
+      z-index: 2500;
+      overflow-y: auto;
+      padding: clamp(8px, 2vw, 20px);
+      box-sizing: border-box;
+      pointer-events: auto;
+    }
+
+    /* 弹窗内容卡片 */
+    .inv-card {
+      position: relative;
+      background: rgba(0, 0, 0, 0.9);
+      border: clamp(1px, 0.3vw, 2px) solid #ffc107;
+      border-radius: clamp(6px, 1vw, 10px);
+      padding: clamp(10px, 2.5vw, 25px);
+      width: clamp(260px, 70vw, 650px);
+      max-height: clamp(350px, 85vh, 85vh);
+      overflow-y: auto;
+      color: #ffc107;
+      font-family: 'Courier New', monospace;
+      box-shadow: 0 0 clamp(15px, 3vw, 35px) rgba(255, 193, 7, 0.3);
+      box-sizing: border-box;
+    }
+
+    /* 右上角关闭按钮 */
+    .inv-close {
+      position: absolute;
+      top: clamp(4px, 1vw, 8px);
+      right: clamp(4px, 1vw, 8px);
+      width: clamp(24px, 4vw, 32px);
+      height: clamp(24px, 4vw, 32px);
+      border-radius: 50%;
+      background: rgba(255, 0, 0, 0.3);
+      color: #ff4444;
+      border: 1px solid #ff4444;
+      font-size: clamp(14px, 2vw, 18px);
+      line-height: 1;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: 'Courier New', monospace;
+      transition: all 0.2s;
+      padding: 0;
+      z-index: 10;
+    }
+
+    .inv-close:hover {
+      background: rgba(255, 0, 0, 0.6);
+      color: #fff;
+    }
+
+    /* 标题区域：响应式 flex 换行 */
+    .inv-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: clamp(6px, 1.5vw, 14px);
+      margin-bottom: clamp(8px, 2vw, 18px);
+      flex-wrap: wrap;
+    }
+
+    .inv-title-group {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .inv-title {
+      font-size: clamp(15px, 3vw, 24px);
+      font-weight: bold;
+      text-align: left;
+      word-break: break-all;
+    }
+
+    .inv-subtitle {
+      text-align: left;
+      color: #ffeb3b;
+      font-size: clamp(9px, 1.3vw, 12px);
+      margin-top: clamp(1px, 0.3vw, 3px);
+    }
+
+    /* 统计信息区域 */
+    .inv-stats {
+      background: rgba(255, 193, 7, 0.1);
+      border: clamp(1px, 0.2vw, 1px) solid #ffc107;
+      border-radius: clamp(4px, 0.8vw, 8px);
+      padding: clamp(5px, 1.2vw, 10px);
+      display: flex;
+      justify-content: space-around;
+      flex-wrap: wrap;
+      gap: clamp(5px, 1vw, 10px);
+      width: 100%;
+    }
+
+    /* ≥600px 时标题区水平排列 */
+    @media (min-width: 600px) {
+      .inv-header {
+        flex-wrap: nowrap;
+        align-items: center;
+      }
+      .inv-stats {
+        width: auto;
+        flex-shrink: 0;
+      }
+    }
+
+    .inv-stat-item {
+      text-align: center;
+      min-width: clamp(35px, 6vw, 55px);
+    }
+
+    .inv-stat-value {
+      font-size: clamp(14px, 2.2vw, 18px);
+      font-weight: bold;
+    }
+
+    .inv-stat-label {
+      font-size: clamp(8px, 1.2vw, 10px);
+      margin-top: 1px;
+    }
+
+    /* 物品网格 - 真正响应式 */
+    .inventory-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(clamp(55px, 12vw, 80px), 1fr));
+      gap: clamp(5px, 1vw, 10px);
+      max-height: clamp(180px, 40vh, 320px);
+      overflow-y: auto;
+      padding: clamp(3px, 0.8vw, 8px);
+    }
+
+    .inventory-item {
+      background: rgba(0, 100, 0, 0.2);
+      border: clamp(1px, 0.2vw, 1px) solid #00ff00;
+      border-radius: clamp(4px, 0.8vw, 8px);
+      padding: clamp(5px, 1vw, 10px);
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.3s ease;
+    }
+
+    .inventory-item:hover {
+      background: rgba(0, 255, 0, 0.2);
+      transform: translateY(-2px);
+      box-shadow: 0 3px 12px rgba(0, 255, 0, 0.3);
+    }
+
+    .inventory-item.used {
+      opacity: 0.5;
+      border-color: #666;
+    }
+
+    .inventory-item-icon {
+      font-size: clamp(16px, 3vw, 24px);
+      margin-bottom: clamp(2px, 0.6vw, 5px);
+    }
+
+    .inventory-item-name {
+      font-size: clamp(9px, 1.3vw, 11px);
+      color: #00ff00;
+      font-weight: bold;
+      word-break: break-all;
+    }
+
+    .inventory-item-desc {
+      font-size: clamp(7px, 1vw, 9px);
+      color: #88ff88;
+      margin-top: clamp(2px, 0.5vw, 3px);
+    }
+
+    /* 操作按钮区域 */
+    .inv-buttons {
+      display: flex;
+      gap: clamp(5px, 1.5vw, 10px);
+      justify-content: center;
+      margin-top: clamp(10px, 2vw, 20px);
+      flex-wrap: wrap;
+    }
+
+    .inv-btn {
+      padding: clamp(4px, 1vw, 8px) clamp(10px, 2vw, 20px);
+      border-radius: clamp(3px, 0.6vw, 4px);
+      font-weight: bold;
+      cursor: pointer;
+      font-size: clamp(10px, 1.3vw, 12px);
+      font-family: 'Courier New', monospace;
+      border-width: clamp(1px, 0.2vw, 1px);
+      border-style: solid;
+      transition: all 0.3s ease;
+    }
+
+    .inv-btn:active {
+      transform: scale(0.95);
+    }
+
+    .inv-btn-primary {
+      background: #ffc107;
+      color: #000;
+      border-color: #ffc107;
+    }
+
+    .inv-btn-primary:hover {
+      background: #ffd54f;
+    }
+
+    .inv-btn-secondary {
+      background: transparent;
+      color: #ffc107;
+      border-color: #ffc107;
+    }
+
+    .inv-btn-secondary:hover {
+      background: rgba(255, 193, 7, 0.1);
+    }
+
+    /* 说明文字区域 */
+    .inv-footer {
+      margin-top: clamp(8px, 1.5vw, 14px);
+      padding: clamp(5px, 1.2vw, 10px);
+      background: rgba(255, 193, 7, 0.05);
+      border-radius: clamp(3px, 0.6vw, 6px);
+      font-size: clamp(8px, 1.2vw, 10px);
+      color: #888;
+      line-height: 1.5;
+    }
+
+    .inv-footer-title {
+      color: #ffc107;
+      margin-bottom: clamp(2px, 0.6vw, 5px);
+      font-weight: bold;
+    }
+
+  /* ===== 复用的主世界个人中心面板样式（来自 index.html） ===== */
+/* ============================================================
+       个人资料设置 · 双栏设置页（2026-11-15 样式重做）
+       说明：只替换外观层。所有元素 id 与原实现保持一致，
+             业务逻辑（模板加载/保存/返回/传送门/退出）不受影响。
+       ============================================================ */
+    #profile-page {
+      position: fixed;
+      top: 0; left: 0; right: 0; bottom: 0;
+      z-index: 2500;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      box-sizing: border-box;
+      pointer-events: auto;
+      background:
+        radial-gradient(1100px 560px at 50% -12%, rgba(30, 96, 70, .34), transparent 70%),
+        radial-gradient(820px 460px at 88% 112%, rgba(18, 58, 88, .26), transparent 70%),
+        linear-gradient(180deg, #050a0c 0%, #03060a 100%);
+      font-family: "Inter", -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .pf-panel {
+      position: relative;
+      display: flex;
+      width: 820px;
+      max-width: 100%;
+      height: 520px;
+      max-height: calc(100vh - 32px);
+      box-sizing: border-box;
+      background: linear-gradient(168deg, rgba(17, 29, 24, .97) 0%, rgba(8, 13, 11, .99) 100%);
+      border: 1px solid rgba(255, 255, 255, .1);
+      border-radius: 18px;
+      box-shadow: 0 40px 90px -30px rgba(0, 0, 0, .95), 0 0 60px -20px rgba(52, 227, 155, .12);
+      overflow: hidden;
+      color: #e8f4ee;
+    }
+
+    /* 关闭按钮 */
+    .pf-close {
+      position: absolute;
+      top: 14px; right: 14px;
+      width: 30px; height: 30px;
+      z-index: 6;
+      display: grid;
+      place-items: center;
+      border-radius: 9px;
+      border: 1px solid rgba(255, 255, 255, .07);
+      background: rgba(255, 255, 255, .03);
+      color: #7f978d;
+      font-size: 15px;
+      line-height: 1;
+      cursor: pointer;
+      font-family: inherit;
+      transition: background .18s, border-color .18s, color .18s;
+    }
+    .pf-close:hover {
+      background: rgba(255, 107, 107, .14);
+      border-color: rgba(255, 107, 107, .35);
+      color: #ff8b8b;
+    }
+
+    /* ── 左栏 ── */
+    .pf-side {
+      flex: 0 0 218px;
+      display: flex;
+      flex-direction: column;
+      padding: 22px 14px 16px;
+      box-sizing: border-box;
+      background: rgba(0, 0, 0, .28);
+      border-right: 1px solid rgba(255, 255, 255, .06);
+    }
+    .pf-id {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      padding: 0 4px 18px;
+    }
+    .pf-ava {
+      flex: 0 0 auto;
+      width: 40px; height: 40px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: rgba(52, 227, 155, .12);
+      border: 1px solid rgba(52, 227, 155, .28);
+      color: #7cf5c4;
+    }
+    .pf-name {
+      min-width: 0;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: #eaf7f0;
+      line-height: 1.3;
+    }
+    .pf-name small {
+      display: block;
+      margin-top: 2px;
+      font-size: 10.5px;
+      font-weight: 400;
+      color: #5f7a70;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .pf-level {
+      margin: 0 4px 16px;
+      padding: 10px 12px;
+      border-radius: 11px;
+      background: rgba(255, 255, 255, .03);
+      border: 1px solid rgba(255, 255, 255, .055);
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .pf-level span {
+      font-size: 10.5px;
+      color: #63796f;
+      letter-spacing: .05em;
+    }
+    .pf-level b {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #7cf5c4;
+      letter-spacing: .04em;
+    }
+
+    .pf-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .pf-nav button {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      height: 38px;
+      padding: 0 11px;
+      border: 0;
+      border-radius: 9px;
+      background: transparent;
+      color: #8aa79c;
+      font-family: inherit;
+      font-size: 12.5px;
+      text-align: left;
+      cursor: pointer;
+      transition: background .16s, color .16s;
+    }
+    .pf-nav button svg { flex: 0 0 auto; color: #5d7a70; transition: color .16s; }
+    .pf-nav button:hover { background: rgba(255, 255, 255, .04); color: #cfe6dc; }
+    .pf-nav button.on {
+      background: rgba(52, 227, 155, .1);
+      color: #7cf5c4;
+      box-shadow: inset 2px 0 0 #34e39b;
+    }
+    .pf-nav button.on svg { color: #5fdcaa; }
+
+    .pf-side-foot {
+      margin-top: auto;
+      padding-top: 14px;
+      border-top: 1px solid rgba(255, 255, 255, .06);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    /* 通用按钮 */
+    .pf-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 7px;
+      height: 34px;
+      padding: 0 12px;
+      border-radius: 9px;
+      border: 1px solid rgba(255, 255, 255, .075);
+      background: rgba(255, 255, 255, .04);
+      color: #b9d2c7;
+      font-family: inherit;
+      font-size: 12px;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background .18s, color .18s;
+    }
+    .pf-btn:hover { background: rgba(255, 255, 255, .085); color: #e5f5ed; }
+    .pf-btn.danger {
+      color: #ff8b8b;
+      background: rgba(255, 107, 107, .075);
+      border-color: rgba(255, 107, 107, .22);
+    }
+    .pf-btn.danger:hover { background: rgba(255, 107, 107, .16); }
+
+    /* ── 右栏 ── */
+    .pf-main {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+    .pf-head {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 20px 62px 14px 24px;
+      border-bottom: 1px solid rgba(255, 255, 255, .06);
+    }
+    .pf-head-text { min-width: 0; }
+    .pf-head h2 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      color: #eaf7f0;
+      letter-spacing: .01em;
+    }
+    .pf-head p {
+      margin: 3px 0 0;
+      font-size: 11.5px;
+      color: #66837a;
+    }
+    /* 三个页面的标题互斥显示 */
+    .pf-head .pf-t1, .pf-head .pf-t2 { display: none; }
+    .pf-main[data-page="1"] .pf-t1 { display: block; }
+    .pf-main[data-page="1"] .pf-t0 { display: none; }
+    .pf-main[data-page="2"] .pf-t2 { display: block; }
+    .pf-main[data-page="2"] .pf-t0 { display: none; }
+
+    .pf-save {
+      flex: 0 0 auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 38px;
+      padding: 0 18px;
+      border: 0;
+      border-radius: 10px;
+      background: linear-gradient(180deg, #45f0a8, #1fbe7c);
+      color: #04150e;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 650;
+      cursor: pointer;
+      box-shadow: 0 8px 22px -8px rgba(52, 227, 155, .75), inset 0 1px 0 rgba(255, 255, 255, .35);
+      transition: transform .18s, box-shadow .18s, opacity .18s;
+    }
+    .pf-save:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 12px 26px -8px rgba(52, 227, 155, .85), inset 0 1px 0 rgba(255, 255, 255, .4);
+    }
+    .pf-save.is-hidden { opacity: 0; pointer-events: none; transform: translateY(-4px); }
+    .pf-save.is-loading { cursor: default; opacity: .85; transform: none; }
+    .pf-save .pf-spin {
+      display: none;
+      width: 13px; height: 13px;
+      border-radius: 50%;
+      border: 2px solid rgba(4, 21, 14, .28);
+      border-top-color: #04150e;
+      animation: pf-spin .6s linear infinite;
+    }
+    .pf-save.is-loading .pf-spin { display: block; }
+    .pf-save.is-loading svg { display: none; }
+    @keyframes pf-spin { to { transform: rotate(360deg); } }
+
+    .pf-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 18px 24px 26px;
+      box-sizing: border-box;
+    }
+    .pf-scroll::-webkit-scrollbar { width: 6px; }
+    .pf-scroll::-webkit-scrollbar-thumb { background: rgba(52, 227, 155, .2); border-radius: 3px; }
+    .pf-scroll::-webkit-scrollbar-track { background: transparent; }
+
+    .pf-page { display: none; }
+    .pf-page.on { display: block; }
+
+    /* 底部渐隐：还有内容可滚时提示 */
+    .pf-fade {
+      position: absolute;
+      left: 0; right: 0; bottom: 0;
+      height: 62px;
+      z-index: 3;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity .22s;
+      background: linear-gradient(180deg, rgba(8, 13, 11, 0) 0%, rgba(8, 13, 11, .9) 58%, rgba(8, 13, 11, 1) 100%);
+    }
+    .pf-main.has-more .pf-fade { opacity: 1; }
+
+    /* 表单 */
+    .pf-fld { margin-bottom: 15px; }
+    .pf-fld:last-child { margin-bottom: 2px; }
+    .pf-fld label {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 7px;
+      font-size: 11.5px;
+      color: #87a49a;
+      letter-spacing: .02em;
+    }
+    .pf-fld label em {
+      font-style: normal;
+      font-size: 10.5px;
+      color: #7c948a;
+    }
+    .pf-fld label.pf-inline { justify-content: flex-start; gap: 8px; }
+    .pf-fld label.pf-inline em { color: #6b857a; }
+    .pf-fld input,
+    .pf-fld textarea {
+      width: 100%;
+      box-sizing: border-box;
+      font-family: inherit;
+      font-size: 13.5px;
+      color: #e6f3ec;
+      background: rgba(255, 255, 255, .042);
+      border: 1px solid rgba(255, 255, 255, .075);
+      border-radius: 10px;
+      padding: 0 13px;
+      height: 42px;
+      outline: 0;
+      transition: background .18s, border-color .18s, box-shadow .18s;
+    }
+    .pf-fld textarea {
+      height: auto;
+      min-height: 72px;
+      padding: 11px 13px;
+      line-height: 1.55;
+      resize: vertical;
+    }
+    .pf-fld input::placeholder,
+    .pf-fld textarea::placeholder { color: #4b605a; }
+    .pf-fld input:focus,
+    .pf-fld textarea:focus {
+      background: rgba(52, 227, 155, .055);
+      border-color: rgba(52, 227, 155, .5);
+      box-shadow: 0 0 0 3px rgba(52, 227, 155, .11);
+    }
+    .pf-hint {
+      margin-top: 6px;
+      font-size: 10.5px;
+      color: #6b877c;
+      line-height: 1.5;
+    }
+
+    /* 只读信息卡 */
+    .pf-kv {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin: 16px 0 0;
+      padding: 0;
+    }
+    .pf-kv > div {
+      min-width: 0;
+      padding: 10px 12px;
+      border-radius: 11px;
+      background: rgba(255, 255, 255, .028);
+      border: 1px solid rgba(255, 255, 255, .05);
+    }
+    .pf-kv dt {
+      margin-bottom: 5px;
+      font-size: 10.5px;
+      color: #63796f;
+      letter-spacing: .03em;
+    }
+    .pf-kv dd {
+      margin: 0;
+      font-size: 12px;
+      color: #cfe6dc;
+      font-family: ui-monospace, "SF Mono", Consolas, monospace;
+      line-height: 1.45;
+      word-break: break-word;
+    }
+
+    /* 提示条 */
+    .pf-note {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      margin-bottom: 12px;
+      padding: 10px 13px;
+      border-radius: 11px;
+      background: rgba(52, 227, 155, .06);
+      border: 1px solid rgba(52, 227, 155, .16);
+      color: #7fd6b3;
+      font-size: 11.5px;
+      line-height: 1.6;
+    }
+    .pf-note svg { flex: 0 0 auto; margin-top: 2px; color: #4fd3a0; }
+    .pf-note strong { color: #9df7cd; font-weight: 600; }
+
+    /* 模板计数行 */
+    .pf-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin: 2px 0 10px;
+      font-size: 10.5px;
+      color: #5f7a70;
+      letter-spacing: .02em;
+    }
+    .pf-meta .pf-more { color: #4fd3a0; opacity: 0; transition: opacity .22s; white-space: nowrap; }
+    .pf-meta .pf-count { display: inline-flex; align-items: baseline; gap: 3px; }
+    .pf-meta .pf-count b { color: #8fbfae; font-weight: 600; }
+    .pf-main.has-more .pf-meta .pf-more { opacity: 1; }
+
+    /* 模板网格（卡片内联样式由 JS 写入，此处提供兜底与交互态） */
+    .pf-tpl-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+    .pf-tpl-grid .template-option {
+      position: relative;
+      padding: 0 !important;
+      overflow: hidden;
+      border-radius: 12px !important;
+      background: rgba(255, 255, 255, .03);
+      border: 1px solid rgba(255, 255, 255, .07) !important;
+      cursor: pointer;
+      transition: border-color .16s, background .16s, transform .16s;
+    }
+    .pf-tpl-grid .template-option:hover {
+      border-color: rgba(52, 227, 155, .32) !important;
+      transform: translateY(-1px);
+    }
+    .pf-tpl-grid .template-option.on,
+    .pf-tpl-grid .template-option.is-selected {
+      border-color: rgba(52, 227, 155, .68) !important;
+      background: rgba(52, 227, 155, .08) !important;
+      box-shadow: 0 0 0 3px rgba(52, 227, 155, .1);
+    }
+    .pf-tpl-thumb {
+      display: grid;
+      place-items: center;
+      aspect-ratio: 1 / .92;
+      font-size: 30px;
+      line-height: 1;
+    }
+    .pf-tpl-name {
+      padding: 6px 4px 7px;
+      font-size: 10.5px;
+      color: #8fb0a4;
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pf-tpl-grid .template-option.on .pf-tpl-name,
+    .pf-tpl-grid .template-option.is-selected .pf-tpl-name { color: #7cf5c4; }
+
+    #template-loading {
+      padding: 6px 0;
+      font-size: 11.5px;
+      color: #7f978d;
+    }
+    #template-selected-info {
+      min-height: 16px;
+      margin-top: 8px;
+      font-size: 10.5px;
+      color: #c8b45e;
+    }
+
+    /* 窄屏：左栏变顶部条 */
+    @media (max-width: 760px) {
+      #profile-page { padding: 10px; }
+      .pf-panel {
+        flex-direction: column;
+        width: 100%;
+        height: 100%;
+        max-height: 100%;
+        border-radius: 16px;
+      }
+      .pf-side {
+        flex: 0 0 auto;
+        padding: 14px 12px 10px;
+        border-right: 0;
+        border-bottom: 1px solid rgba(255, 255, 255, .06);
+      }
+      .pf-id { padding: 0 2px 12px; }
+      .pf-ava { width: 34px; height: 34px; }
+      .pf-level { display: none; }
+      .pf-nav { flex-direction: row; gap: 6px; }
+      .pf-nav button {
+        flex: 1;
+        min-width: 0;
+        height: 34px;
+        justify-content: center;
+        padding: 0 6px;
+        font-size: 12px;
+      }
+      .pf-nav button.on {
+        box-shadow: inset 0 -2px 0 #34e39b;
+        border-radius: 8px 8px 0 0;
+      }
+      .pf-side-foot {
+        flex-direction: row;
+        gap: 6px;
+        margin-top: 10px;
+        padding-top: 10px;
+      }
+      .pf-side-foot .pf-btn {
+        flex: 1;
+        justify-content: center;
+        height: 32px;
+        font-size: 11.5px;
+      }
+      .pf-head { padding: 14px 52px 12px 16px; }
+      .pf-head h2 { font-size: 14px; }
+      .pf-head p { display: none; }
+      .pf-save { height: 34px; padding: 0 13px; font-size: 12px; }
+      .pf-scroll { padding: 14px 14px 22px; }
+      .pf-tpl-grid { grid-template-columns: repeat(3, 1fr); gap: 8px; }
+      .pf-tpl-thumb { font-size: 26px; }
+      .pf-kv { grid-template-columns: 1fr; }
+    }
+</style>
+</head>
+<body>
+  <iframe id="gameFrame" title="game" allow="fullscreen; pointer-lock" referrerpolicy="no-referrer"></iframe>
+  <div id="hud"><span class="dot"></span><span id="hudUser" title="个人中心（点击查看角色模板 / 资料）"></span><button id="hudBag" type="button">🎒 背包</button><button id="hudTeleport" type="button">🌐 传送</button><button id="hudLogout" type="button">退出</button></div>
+
+  <div id="profile-page">
+      <div class="pf-panel">
+        <button type="button" class="pf-close" id="profile-close-btn" title="关闭" aria-label="关闭">✕</button>
+
+        <aside class="pf-side">
+          <div class="pf-id">
+            <div class="pf-ava">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            </div>
+            <div class="pf-name">
+              <span id="pf-name-text" data-i18n="world.characterName">我的角色</span>
+              <small data-i18n="world.midoVirtualSpace">米多虚拟空间</small>
+            </div>
+          </div>
+
+          <div class="pf-level">
+            <span data-i18n="world.characterLevel">角色等级</span>
+            <b>LV.<span id="profile-level">1</span></b>
+          </div>
+
+          <nav class="pf-nav" id="profile-nav">
+            <button type="button" class="on" data-page="0">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+              <span data-i18n="world.characterTemplate">角色模板</span>
+            </button>
+            <button type="button" data-page="1">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <span data-i18n="world.basicInfo">基本资料</span>
+            </button>
+            <button type="button" data-page="2">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10h4M7 14h7"/></svg>
+              <span data-i18n="world.pfNavAccount">账号信息</span>
+            </button>
+          </nav>
+
+          <div class="pf-side-foot">
+            <button type="button" id="back-to-world-btn" class="pf-btn" data-i18n="world.pfBackToWorld">返回世界</button>
+            <button type="button" id="portal-manager-btn" class="pf-btn" data-i18n="world.pfPortal">传送门</button>
+            <button type="button" id="logout-btn" class="pf-btn danger" data-i18n="world.pfExit">退出登录</button>
+          </div>
+        </aside>
+
+        <main class="pf-main" id="pf-main" data-page="0">
+          <header class="pf-head">
+            <div class="pf-head-text">
+              <h2 class="pf-t0" data-i18n="world.characterTemplate">角色模板</h2>
+              <p class="pf-t0" data-i18n="world.pfTplSub">点击后会提示刷新页面以应用</p>
+              <h2 class="pf-t1" data-i18n="world.basicInfo">基本资料</h2>
+              <p class="pf-t1" data-i18n="world.pfBasicSub">这些信息会展示给同一个世界的其他玩家</p>
+              <h2 class="pf-t2" data-i18n="world.pfNavAccount">账号信息</h2>
+              <p class="pf-t2" data-i18n="world.pfAccountSub">邮箱与账号标识，仅自己可见</p>
+            </div>
+            <button type="button" id="save-profile-btn" class="pf-save is-hidden">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+              <i class="pf-spin"></i>
+              <span id="pf-save-label" data-i18n="world.pfSave">保存</span>
+            </button>
+          </header>
+
+          <div class="pf-scroll" id="profile-scroll">
+            <form id="profile-form" onsubmit="return false">
+              <!-- 页 0 · 角色模板 -->
+              <section class="pf-page on" data-page="0">
+                <div class="pf-note">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg>
+                  <span data-i18n="world.pfTplNote">选中的形象会立即记录，但需要刷新页面才能完全生效。</span>
+                </div>
+                <div class="pf-meta">
+                  <span class="pf-count"><b id="pf-tpl-total">-</b><span data-i18n="world.pfTplCount">个形象 · 点击选择</span></span>
+                  <span class="pf-more" data-i18n="world.pfScrollMore">下滑查看更多</span>
+                </div>
+                <div id="template-loading" data-i18n="world.loadTemplates">加载模板中...</div>
+                <div id="template-grid" class="pf-tpl-grid"></div>
+                <div id="template-selected-info"></div>
+              </section>
+
+              <!-- 页 1 · 基本资料 -->
+              <section class="pf-page" data-page="1">
+                <div class="pf-fld">
+                  <label for="profile-nickname" data-i18n="world.nickname">昵称</label>
+                  <input type="text" id="profile-nickname" maxlength="20" data-i18n-placeholder="world.nicknamePlaceholder" placeholder="请输入您的昵称">
+                  <div class="pf-hint" data-i18n="world.pfNicknameHint">显示在角色头顶的名牌上，同一世界的玩家都能看到</div>
+                </div>
+                <div class="pf-fld">
+                  <label for="profile-realname" class="pf-inline" data-i18n="world.realName">真实姓名</label>
+                  <input type="text" id="profile-realname" maxlength="50" data-i18n-placeholder="world.realNamePlaceholder" placeholder="可选">
+                </div>
+                <div class="pf-fld">
+                  <label for="profile-bio" data-i18n="world.bio">个性签名</label>
+                  <textarea id="profile-bio" maxlength="200" rows="3" data-i18n-placeholder="world.bioPlaceholder" placeholder="介绍一下自己..."></textarea>
+                </div>
+              </section>
+
+              <!-- 页 2 · 账号信息 -->
+              <section class="pf-page" data-page="2">
+                <div class="pf-fld">
+                  <label for="profile-email" class="pf-inline" data-i18n="world.email">邮箱</label>
+                  <input type="email" id="profile-email" data-i18n-placeholder="world.emailPlaceholder" placeholder="your@email.com">
+                  <div class="pf-hint" data-i18n="world.pfEmailHint">用于找回账号，仅自己可见</div>
+                </div>
+                <dl class="pf-kv">
+                  <div>
+                    <dt data-i18n="world.userId">用户ID</dt>
+                    <dd id="profile-userid">-</dd>
+                  </div>
+                  <div>
+                    <dt data-i18n="world.joinDate">加入时间</dt>
+                    <dd id="profile-joindate">-</dd>
+                  </div>
+                  <div>
+                    <dt data-i18n="world.pfWorldLabel">所在世界</dt>
+                    <dd data-i18n="world.midoVirtualSpace">米多虚拟空间</dd>
+                  </div>
+                </dl>
+              </section>
+            </form>
+          </div>
+
+          <div class="pf-fade"></div>
+        </main>
+      </div>
+    </div>
+
+  <div id="inventory-page">
+      <div class="inv-card">
+        <!-- 右上角关闭按钮 -->
+        <button type="button" id="close-inventory-btn" class="inv-close" title="关闭" data-i18n-title="world.closeInventory">✕</button>
+
+        <!-- 标题区域（标题+刷新按钮+统计） -->
+        <div class="inv-header">
+          <!-- 左侧：标题 -->
+          <div class="inv-title-group">
+            <div class="inv-title" data-i18n="world.itemsTitle">🎒 我的物品</div>
+            <div class="inv-subtitle" data-i18n="world.itemsSubtitle">跨虚拟世界奖励背包 - Cross-World Inventory</div>
+          </div>
+
+          <!-- 中间：刷新按钮 -->
+          <button type="button" id="refresh-inventory-btn" class="inv-btn inv-btn-primary" data-i18n="world.refreshBtn">🔄 刷新</button>
+
+          <!-- 右侧：统计信息 -->
+          <div class="inv-stats">
+            <div class="inv-stat-item">
+              <div class="inv-stat-value" id="inv-total-count" style="color: #ffc107;">0</div>
+              <div class="inv-stat-label" style="color: #ffeb3b;" data-i18n="world.totalItems">总物品</div>
+            </div>
+            <div class="inv-stat-item">
+              <div class="inv-stat-value" id="inv-unused-count" style="color: #00ff00;">0</div>
+              <div class="inv-stat-label" style="color: #88ff88;" data-i18n="world.unused">未使用</div>
+            </div>
+            <div class="inv-stat-item">
+              <div class="inv-stat-value" id="inv-used-count" style="color: #888;">0</div>
+              <div class="inv-stat-label" style="color: #aaa;" data-i18n="world.used">已使用</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 物品列表 -->
+        <div id="inventory-list" class="inventory-grid">
+          <!-- 动态加载物品 -->
+          <div style="grid-column: 1 / -1; text-align: center; padding: 40px; color: #888;">
+            <div style="font-size: 48px; margin-bottom: 15px;">📭</div>
+            <div data-i18n="world.emptyInventory">背包空空如也</div>
+            <div style="font-size: 12px; margin-top: 10px;" data-i18n="world.emptyInventoryHint">在虚拟世界中探索，获得丰厚奖励！</div>
+          </div>
+        </div>
+
+        <!-- 说明文字 -->
+        <div class="inv-footer">
+          <div class="inv-footer-title" data-i18n="world.usageGuide">💡 使用说明：</div>
+          <div data-i18n="world.usageDetail1">• 点击物品可查看详情和使用兑换码</div>
+          <div data-i18n="world.usageDetail2">• 奖励可能来自本世界或其他虚拟世界</div>
+          <div data-i18n="world.usageDetail3">• 部分奖励可能有使用期限，请及时兑换</div>
+        </div>
+      </div>
+    </div>
+
+  <div id="panelMask" class="panel-mask">
+    <div class="panel">
+      <div class="panel-head"><span id="panelTitle"></span><button id="panelClose" type="button">✕</button></div>
+      <div id="panelBody"></div>
+      <div class="panel-msg" id="panelMsg"></div>
+    </div>
+  </div>
+
+  <div id="overlay" class="overlay">
+    <div class="card">
+      <div class="brand">创世 · <b id="sceneName">游戏</b></div>
+      <div class="sub" id="sceneSub">登录后进入游戏</div>
+
+      <div id="viewLoading" class="center">加载中…</div>
+
+      <div id="viewError" style="display:none" class="center">
+        <div id="errorText"></div>
+        <div style="margin-top:10px"><a href="/world">返回创世主世界</a></div>
+      </div>
+
+      <div id="viewAuth" style="display:none">
+        <div class="tabs">
+          <button id="tabLogin" type="button" class="active">登录</button>
+          <button id="tabRegister" type="button">注册</button>
+        </div>
+
+        <form id="loginForm" autocomplete="on">
+          <div class="field"><label>用户名</label><input id="loginUsername" name="username" type="text" autocomplete="username" required></div>
+          <div class="field"><label>密码</label><input id="loginPassword" name="password" type="password" autocomplete="current-password" required></div>
+          <button id="loginSubmit" class="btn btn-primary" type="submit">登录</button>
+        </form>
+
+        <form id="registerForm" style="display:none" autocomplete="off">
+          <div class="field"><label>用户名（2-32 位，中文/字母/数字/下划线/连字符）</label><input id="regUsername" type="text" required></div>
+          <div class="field"><label>邮箱</label><input id="regEmail" type="email" required></div>
+          <div class="field"><label>密码（至少 6 位）</label><input id="regPassword" type="password" required></div>
+          <div class="field"><label>安全问题</label><select id="regQuestion" required></select></div>
+          <div class="field"><label>安全问题答案（用于找回密码）</label><input id="regAnswer" type="text" required></div>
+          <button id="regSubmit" class="btn btn-primary" type="submit">注册并进入</button>
+        </form>
+
+        <div id="guestBox" class="guest-box" style="display:none">
+          <button id="btnGuest" class="btn btn-ghost" type="button">游客身份进入</button>
+        </div>
+
+        <div class="msg" id="authMsg"></div>
+        <div class="hint">登录使用你在创世注册的账号；没有账号可在上方「注册」，或前往 <a href="/world" target="_blank" rel="noopener">创世主世界入口</a>。</div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/playShell.js"></script>
+</body>
+</html>

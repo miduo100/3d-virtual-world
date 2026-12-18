@@ -12,6 +12,7 @@ const PortalManager = {
     if (manager) {
       manager.style.display = 'block';
       this.loadPortalsList();
+      this.loadScenesList();
     }
   },
 
@@ -213,13 +214,93 @@ const PortalManager = {
       });
 
       listContainer.style.display = 'grid';
-      listContainer.style.gridTemplateColumns = '1fr 1fr';
+      listContainer.style.gridTemplateColumns = window.innerWidth <= 640 ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))';
       listContainer.style.gap = '6px';
       listContainer.innerHTML = html;
     } catch (error) {
       console.error('❌ 加载传送门列表失败:', error);
       listContainer.innerHTML = '<div style="text-align: center; padding: 10px; color: #ff0000;">加载失败</div>';
     }
+  },
+
+  /**
+   * 加载已上传游戏（AI 游戏接入）列表：点「传送」直接跳到 /play/<slug>
+   */
+  async loadScenesList() {
+    const box = document.getElementById('scenes-portal-list');
+    if (!box) return;
+    const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
+      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+    ));
+    try {
+      box.innerHTML = '<div style="text-align: center; padding: 10px; color: #888;">加载中...</div>';
+      const res = await fetch('/api/scene/list').then((r) => r.json());
+      const scenes = (res && res.scenes) || [];
+      if (!scenes.length) {
+        box.innerHTML = '<div style="text-align: center; padding: 10px; color: #888;">暂无已上传的游戏</div>';
+        return;
+      }
+      let html = '';
+      scenes.forEach((sc) => {
+        html += `
+          <div style="
+            background: rgba(0, 0, 0, 0.5);
+            border: 2px solid #00ffff;
+            border-radius: 6px;
+            padding: 8px 12px;
+            font-size: 12px;
+            font-family: 'Courier New', monospace;
+          ">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <div style="display: flex; align-items: center; gap: 10px; min-width: 0; overflow: hidden; flex: 1;">
+                <span style="font-weight: bold; color: #00ffff; white-space: nowrap;">🎮 ${esc(sc.name)}</span>
+                <span style="color: #888; font-size: 11px; white-space: nowrap;">游戏 | AI 接入</span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+                <span style="
+                  background: #00ff00;
+                  color: #000;
+                  padding: 2px 8px;
+                  border-radius: 10px;
+                  font-size: 10px;
+                  font-weight: bold;
+                ">✅可进入</span>
+                <button onclick="PortalManager.teleportToScene('${esc(sc.slug)}')" style="
+                  padding: 5px 14px;
+                  background: #006666;
+                  color: #00ffff;
+                  border: 1px solid #00ffff;
+                  border-radius: 5px;
+                  cursor: pointer;
+                  font-size: 12px;
+                  font-weight: bold;
+                  white-space: nowrap;
+                ">📍 传送</button>
+              </div>
+            </div>
+            <div style="color: #ccc; font-size: 12px;">
+              <span style="color: #888;">地址</span> <span style="color: #00ffff;">/play/${esc(sc.slug)}</span>
+            </div>
+          </div>
+        `;
+      });
+      box.style.display = 'grid';
+      box.style.gridTemplateColumns = window.innerWidth <= 640 ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))';
+      box.style.gap = '6px';
+      box.innerHTML = html;
+    } catch (e) {
+      console.error('[PortalManager] 加载已上传游戏失败:', e);
+      box.innerHTML = '<div style="text-align: center; padding: 10px; color: #ff0000;">加载失败</div>';
+    }
+  },
+
+  /**
+   * 传送到已上传游戏（/play/<slug>）
+   */
+  teleportToScene(slug) {
+    if (!slug) return;
+    this.hide();
+    window.location.href = '/play/' + encodeURIComponent(String(slug));
   },
 
   /**
