@@ -390,7 +390,14 @@
 
   function register(obj, world) {
     if (!obj.userData) obj.userData = {};
-    if (obj.userData.__npcAnim) return;
+    // 2026-12-16 修「走远再走近动画消失」：
+    // 不能拿 userData.__npcAnim 当"已接管"的判据 —— 走远卸载时 tick 已把 target 回收，
+    // 走近重载出来的克隆体会深拷贝 userData 带着旧标记 → 旧逻辑在这里早退 →
+    // 新对象没进 targets 也没建新 mixer，于是"模型回来了但不动了"。
+    // 改为看 targets 里还有没有这个对象的【活跃项】：有就跳过，没有就重建 mixer。
+    for (var _i = 0; _i < targets.length; _i++) {
+      if (targets[_i].obj === obj) { obj.userData.__npcAnim = true; return; }
+    }
     obj.userData.__npcAnim = true;
 
     // 蒙皮网格关掉视锥剔除：骨骼每帧驱动顶点，包围盒不可靠（world.js 玩家路径同款处理）
@@ -479,6 +486,21 @@
     };
 
     proto.__npcAnimPatched = true;
+
+    // 2026-12-16 修「站着的角色一直在走」：
+    // world.js 的 _attachModelAnimation 会对带 clips 的模型把**全部** clip 一起 play()
+    // （Idle+Walk+Run 同时跑）。角色已被本模块接管（只播 Idle）后，它再播一遍全部动作，
+    // 看起来就像一直在走。凡带 __npcAnim 标记的对象跳过 world.js 那套。
+    if (typeof proto._attachModelAnimation === 'function' && !proto.__npcAnimAttachPatched) {
+      var origAttach = proto._attachModelAnimation;
+      proto._attachModelAnimation = function (model, clips, id) {
+        try {
+          if (model && model.userData && model.userData.__npcAnim) return;
+        } catch (e) { /* 判定失败按原逻辑 */ }
+        return origAttach.call(this, model, clips, id);
+      };
+      proto.__npcAnimAttachPatched = true;
+    }
     log('已接管 _bakeSkinsToStatic（角色不再被去蒙皮）');
     return true;
   }

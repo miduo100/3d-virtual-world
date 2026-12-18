@@ -311,6 +311,9 @@
     <div class="nav-item" onclick="showPage('world')">
       <span class="icon">🌍</span><span>世界与场景</span>
     </div>
+    <div class="nav-item" onclick="showPage('ai-games')">
+      <span class="icon">🕹️</span><span>AI游戏接入</span>
+    </div>
     <div class="nav-item" onclick="showPage('economy')">
       <span class="icon">💰</span><span>Economy</span>
     </div>
@@ -3923,6 +3926,7 @@
 
 <script src="js/adminConfig.js" defer></script>
 <script src="js/admin.js?v=4" defer></script>
+<script src="js/adminGameAccess.js?v=3" defer></script><!-- 🕹️ AI游戏接入：上传 zip / 设首页 / 切回创世 -->
 <script src="js/adminPortalPaste.js" defer></script>
 <script src="js/adminAIProviders.js" defer></script>
 <script src="js/adminMaintenance.js" defer></script>
@@ -3941,8 +3945,11 @@
 <script src="js/adminWorldBrainLite.js?v=2" defer></script><!-- 双入口简化 · 界面（最后加载，CSS 折叠旧界面） -->
 <script src="js/adminTerrain.js?v=3" defer></script><!-- 🗺️ 地形（=地块）：列表/新建/位置面积/启用 -->
 <script src="js/adminTerrainForm.js?v=9" defer></script><!-- 🗺️ 地形表单：位置与范围 + 参数 + 俯视预览 -->
-<script src="js/adminRuntimePanel.js?v=2" defer></script><!-- AI World Brain Phase 7：运行状态面板（自注入浮动按钮） -->
+<!-- AI World Brain Phase 7 运行状态面板【暂时下线 2026-12-16】：与 MCP 重叠，持续搭建世界未在推进。
+       前台功能开放后取消下一行注释即可恢复浮动按钮「运行状态」。
+    <script src="js/adminRuntimePanel.js?v=2" defer></script> -->
 <script src="js/adminModelBundle.js?v=3" defer></script>
+<script src="js/adminMcpBuildTokens.js?v=2" defer></script><!-- 🔨 MCP 搭建接管：builder token 管理 + 开关 + 资产源（v2：本地/服务器模式标出） -->
 <!-- 📚 零件库（Phase 1）：上传文件夹 / 扫描服务器目录 / 检索 / 库详情 -->
 <script src="js/adminPartLibrary.js?v=3" defer></script>
 <script src="js/adminPartLibraryImport.js?v=8" defer></script>
@@ -3988,6 +3995,7 @@
     dashboard:  { title: '控制台', subtitle: '系统总览与实时状态' },
     users:      { title: '用户与角色', subtitle: '管理所有用户账号' },
     world:      { title: '世界与场景', subtitle: '怪物、地块管理、世界规则' },
+    'ai-games': { title: 'AI游戏接入', subtitle: '上传游戏压缩包（zip），一键设为首页运行' },
     assets:     { title: '3D资产', subtitle: 'AI建筑、几何体、上传模型、标签管理' },
     'part-library': { title: '零件库', subtitle: '扫描/上传的模块化零件库（与 3D资产 隔离）' },
     characters: { title: '角色管理', subtitle: '角色模板、技能管理' },
@@ -4067,6 +4075,7 @@
     else if (name === 'security-questions') { loadSecurityQuestionsPage(); }
     else if (name === 'maintenance') { loadMaintenancePage(); }
     else if (name === 'gallery') { loadGalleryPage(); }
+    else if (name === 'ai-games') { window.GameAccess && window.GameAccess.load(); }
   }
 
   // ===== 子标签 =====
@@ -11357,11 +11366,11 @@ async function initBoneEditor() {
           }
         });
 
-        // 导航项（20个，顺序必须与HTML .nav-item一致）
+        // 导航项（21个，顺序必须与HTML .nav-item一致）
         // ⚠ 新增 nav-item 时必须在本数组的对应位置插入 key，否则后续全部错位一位
         const navItems = document.querySelectorAll('.nav-item span:last-child');
         const navKeys = [
-          'dashboard', 'users', 'world', 'economy',
+          'dashboard', 'users', 'world', 'aiGames', 'economy',
           'assets', 'partLibrary', '3dgsScenes', 'threejsCodeLibrary', 'characters', 'animations', 'weapons',
           'federation', 'config', 'security-questions', 'maintenance', 'gallery',
           'uiControls', 'worldEditor', 'aiMotionFactory',

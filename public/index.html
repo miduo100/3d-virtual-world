@@ -1290,7 +1290,17 @@
     body.ui-config-pending #mobile-turn-right-btn {
       visibility: hidden !important;
     }
-  </style>
+  
+    /* ===== 传送门管理系统 · 移动端适配（2026-12-15）=====
+       窄屏：卡片改单列（不再左右溢出/横向滑动），列表区域改为 56vh 上下滚动；宽屏保持两列 */
+    .pm-scroll { max-height: 280px; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; }
+    #portals-list, #scenes-portal-list { min-width: 0; overflow-x: hidden; }
+    #portals-list > div, #scenes-portal-list > div { min-width: 0; box-sizing: border-box; }
+    @media (max-width: 640px) {
+      .pm-scroll { max-height: 56vh; }
+      #portals-list, #scenes-portal-list { grid-template-columns: minmax(0, 1fr) !important; }
+    }
+</style>
 </head>
 <body class="ui-config-pending">
   <canvas id="canvas"></canvas>
@@ -1910,7 +1920,7 @@
           </div>
         </div>
 
-        <!-- Portals List -->
+                <!-- 传送门 + 已上传游戏（同一个框 + 一个滚动条，中间用小标题分隔 —— 手机端友好） -->
         <div style="
           background: rgba(0, 100, 100, 0.2);
           border: 2px solid #00ffff;
@@ -1918,17 +1928,30 @@
           padding: 14px;
           margin-bottom: 12px;
         ">
-          <h3 style="color: #00ffff; margin-bottom: 10px; font-size: 16px;" data-i18n="world.portalList">📋 现有传送门列表</h3>
-          <div id="portals-list" style="
-            max-height: 200px;
-            overflow-y: auto;
-            color: #00ff00;
-            font-family: 'Courier New', monospace;
-          ">
-            <div style="text-align: center; padding: 10px; color: #888;" data-i18n="world.loading">加载中...</div>
+          <div class="pm-scroll">
+            <h3 style="color: #00ffff; margin: 0 0 10px; font-size: 16px;" data-i18n="world.portalList">📋 现有传送门列表</h3>
+            <div id="portals-list" style="
+              color: #00ff00;
+              font-family: 'Courier New', monospace;
+            ">
+              <div style="text-align: center; padding: 10px; color: #888;" data-i18n="world.loading">加载中...</div>
+            </div>
+
+            <h3 style="
+              color: #00ffff;
+              font-size: 16px;
+              margin: 14px 0 10px;
+              padding-top: 12px;
+              border-top: 1px solid rgba(0, 255, 255, 0.25);
+            " data-i18n="world.gameSceneList">🎮 已上传游戏</h3>
+            <div id="scenes-portal-list" style="
+              color: #00ff00;
+              font-family: 'Courier New', monospace;
+            ">
+              <div style="text-align: center; padding: 10px; color: #888;" data-i18n="world.loading">加载中...</div>
+            </div>
           </div>
         </div>
-
 
       </div>
     </div>
@@ -2001,7 +2024,7 @@
   <script src="js/world.js?v=39"></script>
   <!-- 【2026-11-13】世界 NPC 动作：从外部接管 _bakeSkinsToStatic，角色不再被去蒙皮并播 Idle。
        不改 world.js；删本行 + js/npcAnimator.js 即可完全回退。 -->
-  <script src="js/npcAnimator.js?v=6"></script>
+  <script src="js/npcAnimator.js?v=7"></script>
   <script src="js/worldObjectBounds.js?v=3"></script>
   <script src="js/placeholderField.js?v=7"></script>
   <!-- 【2026-10-22】加载期着色器程序预热闸门：把"首次绘制同步建程序"摊到每帧 1 个对象，
@@ -2036,14 +2059,14 @@
   <script src="js/galleryRenderer.js?v=1"></script>
   <script src="js/debug_controls.js"></script>
   
-  <script src="js/player.js?v=25"></script>
+  <script src="js/player.js?v=29"></script><!-- v29：前进键上拉加速（dpad.sprint ×3）；v28：修复第一人称视角拽回+双指滑屏吸收；v27：十字方向键按钮语义 -->
   <script src="js/voice.js?v=2"></script>
   <script src="js/websocket.js?v=11"></script>
   <script src="js/wsPresenceGuard.js?v=1"></script>
   <script src="js/agentPositionSmoother.js?v=4"></script>
   <script src="js/ui.js?v=1"></script>
-  <script src="js/portalManager.js?v=3"></script>
-  <script src="js/mobileControls.js?v=2"></script><!-- v2：滑屏转向改按 identifier 归属，双指（摇杆+滑屏）不再互相干扰 -->
+  <script src="js/portalManager.js?v=5"></script>
+  <script src="js/mobileControls.js?v=7"></script><!-- v7：加速线·盘外标注（「加速」字+触发线在盘外 2.0R，仅按住前进键显示，i18n 文案）；v6：盘内 ⚡ 虚线（已下线）；v4：十字按钮语义 -->
   <script src="js/buildingCopyLoader.js?v=1"></script>
   <script src="js/buildingCollisionToggle.js?v=3"></script>
   <script src="js/buildingManager.js?v=8"></script>
@@ -2069,12 +2092,12 @@
   <script src="js/skillManager.js"></script>
   <script src="js/skillHUD.js?v=2"></script>
   <script src="js/chatBubbles.js?v=4"></script>
-  <script src="js/nearbyChat.js?v=5"></script>
+  <script src="js/nearbyChat.js?v=6"></script>
   <script src="js/worldFeedPanel.js?v=1"></script><!-- 左侧半隐藏「世界动态」字幕：静止 6 行无框，悬停显形可滚 20 条 -->
   <script src="js/worldInteractions.js?v=3"></script><!-- Phase 6: 真人玩法交互（F键互动/任务/活动/兑换；v2 与操作指南对齐） -->
   <script src="js/worldDoors.js?v=3"></script><!-- 🚪 门的开关（按 E 开门/关门，状态持久化 + 附近玩家同步） -->
   <script src="js/voiceChat.js?v=2"></script>
-  <script src="js/uiControlManager.js?v=3"></script>
+  <script src="js/uiControlManager.js?v=4"></script>
   <!-- 兜底：若 uiControlManager 没能加载或执行（脚本 404 / 报错），
        3 秒后也要解除防闪遮罩，避免整个 HUD 永久隐形 -->
   <script>
@@ -2084,6 +2107,10 @@
   </script>
   <script src="js/main.js?v=10"></script><!-- v10：federatedInventoryApiUrl 语义注释（上一跳签发世界，非家园世界）；v9：联邦角色「引用式」到达（templateRef → 回源拉取）＋联邦到达时跳过本地模板 API 覆盖；v8：force-refresh（落地坐标逻辑此前因 main.js 未部署而未生效）；v7：跨世界落地坐标（读 sessionStorage.teleportArrival 覆盖出生点）；v6：addPortal 透传目标世界；v5：触摸转向移交 mobileControls；v4：初始化改在 DOMContentLoaded -->
   <script src="js/worldGroundSync.js"></script>
+  <script src="js/worldRealtimeObjects.js?v=1"></script><!-- 🔨 MCP 搭建：WS WORLD_OBJECTS_CHANGED 防抖重拉（旁路，不改 world.js） -->
+  <script src="js/editorTakePoint.js?v=3"></script><!-- 🔨 MCP 搭建：管理态点地面取 (x,z) 坐标（v3：世界页管理员 role=admin 也显示） -->
+  <script src="js/worldViewBeacon.js?v=3"></script><!-- 👁 MCP 搭建：视角信标上报（v2：世界页管理员 role=admin 上报） -->
+  <script src="js/worldViewShot.js?v=3"></script><!-- 📸 MCP 搭建：截图上报（v3：Agent 主动取证 BUILDER_CAPTURE_REQUEST 自动截图） -->
   
   <!-- 国际化语言初始化 -->
   <script>

@@ -67,6 +67,8 @@ app.use(cors({
   allowedHeaders: ['Content-Type', 'Authorization'],
   exposedHeaders: ['X-Renewed-Token']
 }));
+// AI 游戏接入：云存档上限 256KB，超过全局 100kb 的 JSON 上限 —— 仅对存档路由放宽（必须挂在全局 express.json 之前）
+app.use('/api/scene/saves', express.json({ limit: '512kb' }));
 app.use(express.json());
 // 启用Gzip压缩 - 关键优化！5.8MB PNG可压缩到几百KB
 app.use(compression({
@@ -125,7 +127,38 @@ for (const facadeFile of ['robots.txt', 'sitemap.xml', 'llms.txt']) {
 // 而 AI 爬虫/搜索引擎不执行 JS → 后台 SEO 对它们完全无效（见 src/services/seoHtmlInjector.js 头部说明）。
 // 注入失败会自动回退静态文件，首页永不 500。
 const seoHtmlInjector = require('./services/seoHtmlInjector');
-app.get(['/', '/index.html'], seoHtmlInjector.handler);
+const sceneStore = require('./services/sceneStore');
+const playShellPath = path.join(__dirname, '../public/play.html');
+
+/** 游戏外壳页（public/play.html，slug 由外壳页从路径/当前首页解析） */
+function sendPlayShell(res) {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  return res.sendFile(playShellPath);
+}
+
+// 首页（2026-12-15 AI 游戏接入）：
+//   后台「AI 游戏接入」把某个游戏设为首页运行项（world_config.active_scene=slug）→ 首页出该游戏外壳页；
+//   未设置（默认 genesis）→ 原 3D 创世主世界（SEO 注入，原行为不变）。
+async function serveHome(req, res, next) {
+  try {
+    const active = await sceneStore.getActiveScene();
+    if (active && active !== 'genesis') {
+      const scene = await sceneStore.getSceneBySlug(active);
+      if (scene && scene.enabled) return sendPlayShell(res);
+    }
+  } catch (e) { /* 读配置失败 → 回退创世主世界 */ }
+  return seoHtmlInjector.handler(req, res, next);
+}
+app.get(['/', '/index.html'], serveHome);
+// 原 3D 创世主世界固定入口：首页被游戏占用时，/world 永远能进创世
+app.get('/world', seoHtmlInjector.handler);
+// 已上传游戏直达入口：/play/<slug>（场景是否存在/启用由外壳页拉 /api/scene/public/:slug 判断）
+app.get('/play/:slug', (req, res, next) => {
+  const slug = String(req.params.slug || '');
+  if (!/^[a-z0-9][a-z0-9-]{0,30}$/.test(slug)) return next();
+  return sendPlayShell(res);
+});
 
 app.use(express.static(path.join(__dirname, '../public'), staticCacheOptions));
 app.use('/i18n', express.static(path.join(__dirname, '../public/i18n'), staticCacheOptions));
@@ -146,6 +179,8 @@ const skillRoutes = require('./routes/skills');
 const monsterRoutes = require('./routes/monster');
 const portalRoutes = require('./routes/portal');
 const adminRoutes = require('./routes/admin');
+const sceneRoutes = require('./routes/scene');            // AI 游戏接入：/api/scene/* 场景网关
+const sceneAdminRoutes = require('./routes/sceneAdmin');  // AI 游戏接入：/api/admin/scenes 后台上传/切换
 const adminAuthRoutes = require('./routes/adminAuth');
 const adminMaintenanceRoutes = require('./routes/adminMaintenance');
 const modelLodRoutes = require('./routes/modelLod');  // 模型 LOD 三版方案（管理后台）
@@ -190,6 +225,7 @@ const aiQuotaGuard = require('./middleware/aiQuotaGuard');
 const { federationSyncGuard } = require('./middleware/federationSyncGuard');
 
 app.use('/api/auth', authRoutes);
+app.use('/api/admin/view-context', require('./routes/admin/viewContext'));  // 👁 MCP 搭建：视角信标上报（世界页管理员 = 玩家 JWT role=admin；必须挂在所有 /api/admin 宽前缀之前，否则被 securityQuestions/adminRoutes 的 admin JWT 拦截）
 app.use('/api/admin', securityQuestionsRoutes);  // 安全问题管理（需管理员认证）
 app.use('/api/users', apiWriteGuard.forMount('/api/users'), userRoutes);
 app.use('/api/world/spatial', worldSpatialRoutes);
@@ -208,10 +244,16 @@ app.use('/api/skills', apiWriteGuard.forMount('/api/skills'), skillRoutes);
 app.use('/api/monster', apiWriteGuard.forMount('/api/monster'), monsterRoutes);
 // 安全修复：portal 纳入写守卫。玩家操作由 apiWriteGuard.PATH_RULES 放行（含 /use 跨世界传送入口）
 app.use('/api/portal', apiWriteGuard.forMount('/api/portal'), portalRoutes);
+// AI 游戏接入：场景网关（鉴权在路由内：authenticateSceneToken 只认 scope='scene' 的令牌；
+// 不挂 apiWriteGuard —— 它的 user 策略走 authenticateToken，只认主世界令牌，会误杀场景令牌）
+app.use('/api/scene', sceneRoutes);
+// 后台「AI 游戏接入」管理接口（必须挂在 /api/admin 之前，避免被宽前缀先匹配）
+app.use('/api/admin/scenes', sceneAdminRoutes);
 app.use('/api/admin-auth', adminAuthRoutes);  // 管理员认证路由
 app.use('/api/admin', adminRoutes);  // 管理后台路由（需要管理员认证）
 app.use('/api/admin/maintenance', adminMaintenanceRoutes);  // 维护工具路由
 app.use('/api/admin/model-lod', modelLodRoutes);  // 模型 LOD 管理路由（需管理员认证）
+app.use('/api/admin/builder-tokens', require('./middleware/adminAuth').authenticateAdminToken, require('./routes/admin/builderTokens'));  // 🔨 MCP 搭建接管：builder token 管理（管理员）
 app.use('/api/tripo', apiWriteGuard.forMount('/api/tripo'), tripoRoutes);  // Tripo AI 3D生成路由
 app.use('/api/ai', apiWriteGuard.forMount('/api/ai'), aiAssistantRoutes);  // AI助手路由
 app.use('/api/ai-providers', apiWriteGuard.forMount('/api/ai-providers'), aiProvidersRoutes);  // AI提供商配置路由
@@ -255,6 +297,7 @@ app.use('/api/agent/v1', agentApiRoutes);
 // 并解锁 Smithery / Coze / Dify / 千帆 / 元器 等只收 Remote (HTTP) 的目录站。
 // 工具直调本地服务层，限流维度是经 nginx 透传的真实访客 IP（详见 src/agent/mcp/remoteBridge.js）。
 app.use(require('./routes/mcp'));  // AI Agent 接入 API（独立 JWT 体系）
+app.use('/mcp/build', require('./routes/mcpBuild'));  // 🔨 MCP 搭建接管：世界创建者 AI 的「建世界」端点（agt_ token，独立开关 mcp_build_enabled）
 app.use('/api/agent/federation', require('./routes/agentFederation'));  // P5: Agent 联邦传送接收端（公开端点，handoffToken 鉴权）
 
 // P6: AI Agent 自动发现入口（公开无鉴权，RFC 8615 风格 .well-known）
@@ -612,6 +655,7 @@ async function start() {
       dbInitIssues.push({ step: 'initializeDatabase', error: dbError.message });
       console.error('❌ 数据库初始化失败（继续启动）:', dbError.message);
     }
+    await require('./builder/envGuard').applyEnvDefaults();  // 👁 MCP 安全：服务器模式强制关 mcp_build_enabled（防本地库搬过去）
 
     // portals 表列懒迁移（幂等）：show_in_list / target_world_name / target_position 可空
     // 放在启动期跑，保证老库升级代码后玩家端读 target_world_name 时列已存在

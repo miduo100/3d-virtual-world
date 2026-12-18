@@ -147,6 +147,14 @@ async function initializeDatabase() {
     'migrations/add_world_object_groups.sql',           // 编组持久化：world_object_groups + world_objects.group_id
     // ★ 2026-11-13 访客访问统计
     'migrations/add_visitor_sessions.sql',              // 进世界→离开的会话表（游客/登录用户分开算停留时长）
+    // ★ 2026-12-15 AI 游戏接入（场景注册表/存档/排行榜/共享数据）
+    'migrations/add_scene_apps.sql',
+    // ★ 2026-12-16 MCP 搭建接管（world_agent_tokens / mcp_build_drafts / _ops / _audit）
+    'migrations/add_mcp_build_tables.sql',
+    // ★ 2026-12-16 MCP 玩法（P5-a）幂等去重表（gameplay 工具 requestId 去重）
+    'migrations/add_mcp_build_idempotency.sql',
+    // ★ 2026-12-18 附近聊天框接入 UI 控件管理（ui_controls 注册 nearby_chat，幂等 ON CONFLICT DO NOTHING）
+    'migrations/add_nearby_chat_control.sql',
   ];
   for (const migFile of migrations) {
     const migrationPath = path.join(__dirname, '..', '..', 'database', migFile);
