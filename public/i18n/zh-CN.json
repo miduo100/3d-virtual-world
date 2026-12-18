@@ -33,6 +33,7 @@
     "gameManagement": "游戏管理",
     "users": "用户与角色",
     "world": "世界与场景",
+    "aiGames": "AI游戏接入",
     "economy": "经济系统",
     "assets": "3D资产",
     "characterManagement": "角色管理",
@@ -127,6 +128,8 @@
     "pgSound-librarySub": "按「声音用在哪」分成三区。模型声音去统一编辑器配，天气声音和背景音乐去「世界与场景 → 天气控制」",
     "pgAi-world-brain": "AI 世界大脑",
     "pgAi-world-brainSub": "一句话，把世界建出来",
+    "pgAi-games": "AI游戏接入",
+    "pgAi-gamesSub": "上传游戏压缩包（zip），一键设为首页运行",
     "audio": "音频",
     "soundLibrary": "音效库",
     "profileSetting": "⚙️ 账户设置",
@@ -1226,6 +1229,7 @@
     "matchLow": " ⚠️ 匹配率较低，建议手动映射"
   },
   "world": {
+    "gameSceneList": "🎮 已上传游戏",
     "health": "生命值",
     "hp": "HP",
     "skills": "技能",
@@ -1259,6 +1263,9 @@
     "autoLevelView": "视角自动回到水平位置",
     "jump": "跳跃",
     "sprint": "冲刺",
+    "dpadSprintLabel": "加速",
+    "dpadFrontLabel": "前",
+    "dpadBackLabel": "后",
     "switchView": "切换视角",
     "interact": "交互",
     "resetView": "重置视角",
@@ -2103,7 +2110,8 @@
       "portal_btn": "世界传送门按钮",
       "federation_portal_btn": "联邦传送门按钮",
       "performance_monitor": "性能监控面板",
-      "debug_panel": "坐标调试面板"
+      "debug_panel": "坐标调试面板",
+      "nearby_chat": "附近聊天框"
     },
     "ucTypeButton": "按钮",
     "ucTypePanel": "面板",
@@ -2127,6 +2135,7 @@
     "ucDescPortalBtn": "世界传送门按钮",
     "ucDescPerformanceMonitor": "性能监控面板",
     "ucDescDebugPanel": "坐标调试面板",
+    "ucDescNearbyChat": "附近聊天框（30m 内玩家可见）",
     "ucCatMobile": "移动端专用",
     "ucCatDesktop": "桌面端专用",
     "ucCatGeneral": "通用",

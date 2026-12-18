@@ -18,8 +18,11 @@ router.get('/config', async (req, res) => {
     const { platform } = req.query; // platform: 'mobile' | 'desktop' | 'mobile-portrait' | 'mobile-landscape' | 'vr'
 
     // 返回所有控件（包括不可见的），让前端根据 is_visible 决定显示/隐藏
+    // 2026-12-18：不再按 is_enabled 过滤 —— 原来 is_enabled=false 时整行不下发，
+    // 前端收不到配置就回退程序默认样式（默认显示），出现「取消可见+取消启用，按钮反而又出现」。
+    // 现在 is_enabled 仅作历史字段保留，显隐统一只看 is_visible。
     const result = await query(
-      'SELECT * FROM ui_controls WHERE is_enabled = true ORDER BY category, z_index',
+      'SELECT * FROM ui_controls ORDER BY category, z_index',
     );
 
     // 根据平台返回相应配置
@@ -412,7 +415,8 @@ router.post('/admin/reset/:controlId', authenticateAdminToken, async (req, res) 
       'portal_btn': { position_x: '20px', position_y: '60px', width: 'auto', height: 'auto', mobile_position_x: '10px', mobile_position_y: '50px', mobile_width: 'auto', mobile_height: 'auto', landscape_position_x: '10px', landscape_position_y: '50px', landscape_width: 'auto', landscape_height: 'auto', h_align: 'left', v_align: 'top' },
       'federation_portal_btn': { position_x: '20px', position_y: '200px', width: 'auto', height: 'auto', mobile_position_x: '10px', mobile_position_y: '100px', mobile_width: 'auto', mobile_height: 'auto', landscape_position_x: '10px', landscape_position_y: '100px', landscape_width: 'auto', landscape_height: 'auto', h_align: 'left', v_align: 'top' },
       'performance_monitor': { position_x: 'auto', position_y: 'auto', width: '200px', height: '120px', mobile_position_x: 'auto', mobile_position_y: 'auto', mobile_width: '150px', mobile_height: '100px', landscape_position_x: 'auto', landscape_position_y: 'auto', landscape_width: '150px', landscape_height: '100px', h_align: 'right', v_align: 'bottom' },
-      'debug_panel': { position_x: 'auto', position_y: '10px', width: 'auto', height: 'auto', mobile_position_x: 'auto', mobile_position_y: '10px', mobile_width: 'auto', mobile_height: 'auto', landscape_position_x: 'auto', landscape_position_y: '10px', landscape_width: 'auto', landscape_height: 'auto', h_align: 'right', v_align: 'top' }
+      'debug_panel': { position_x: 'auto', position_y: '10px', width: 'auto', height: 'auto', mobile_position_x: 'auto', mobile_position_y: '10px', mobile_width: 'auto', mobile_height: 'auto', landscape_position_x: 'auto', landscape_position_y: '10px', landscape_width: 'auto', landscape_height: 'auto', h_align: 'right', v_align: 'top' },
+      'nearby_chat': { position_x: '42%', position_y: '20px', width: '320px', height: '40px', mobile_position_x: '17%', mobile_position_y: '90px', mobile_width: '250px', mobile_height: '32px', landscape_position_x: '31%', landscape_position_y: '90px', landscape_width: '250px', landscape_height: '32px', h_align: 'left', v_align: 'bottom' }
     };
 
     const defaultConfig = defaultConfigs[controlId];
@@ -468,18 +472,24 @@ async function ensureDefaultControls() {
     ['federation_portal_btn', '联邦传送门按钮', 'button', 'general', '20px', '200px', 'auto', 'auto', '10px', '100px', 'auto', 'auto', 'left', 'top', 'federationUI.js', '打开联邦世界传送界面'],
     // copy_coords_btn 是 debug_panel 的子元素，跟随面板，不独立控制
     ['performance_monitor', '性能监控面板', 'panel', 'general', 'auto', 'auto', '200px', '120px', 'auto', 'auto', '150px', '100px', 'right', 'bottom', 'performance-optimization.js', '显示FPS和性能指标'],
-    ['debug_panel', '坐标调试面板', 'panel', 'general', 'auto', '10px', 'auto', 'auto', 'auto', '10px', 'auto', 'auto', 'right', 'top', 'main.js', '显示当前坐标、FPS、相机模式等调试信息']
+    ['debug_panel', '坐标调试面板', 'panel', 'general', 'auto', '10px', 'auto', 'auto', 'auto', '10px', 'auto', 'auto', 'right', 'top', 'main.js', '显示当前坐标、FPS、相机模式等调试信息'],
+    // 第 16~19 位（可选）= 横屏专用 position_x / position_y / width / height，缺省时沿用竖屏值
+    ['nearby_chat', '附近聊天框', 'chat', 'general', '42%', '20px', '320px', '40px', '17%', '90px', '250px', '32px', 'left', 'bottom', 'nearbyChat.js', '底部附近玩家文字聊天输入框（30m 内玩家可见，回车发送）', '31%', '90px', '250px', '32px']
   ];
+
+  // 组装完整 20 列插入值
+  const buildFullCtrl = (ctrl) => {
+    const landscapeX = ctrl[16] !== undefined ? ctrl[16] : ctrl[8];
+    const landscapeY = ctrl[17] !== undefined ? ctrl[17] : ctrl[9];
+    const landscapeW = ctrl[18] !== undefined ? ctrl[18] : ctrl[10];
+    const landscapeH = ctrl[19] !== undefined ? ctrl[19] : ctrl[11];
+    return [...ctrl.slice(0, 12), landscapeX, landscapeY, landscapeW, landscapeH, ...ctrl.slice(12, 16)];
+  };
 
   try {
     let inserted = 0;
     for (const ctrl of defaults) {
-      // 补齐横屏字段（默认与竖屏相同）
-      const landscapeX = ctrl[8];   // mobile_position_x
-      const landscapeY = ctrl[9];   // mobile_position_y
-      const landscapeW = ctrl[10];  // mobile_width
-      const landscapeH = ctrl[11];  // mobile_height
-      const fullCtrl = [...ctrl.slice(0, 12), landscapeX, landscapeY, landscapeW, landscapeH, ...ctrl.slice(12)];
+      const fullCtrl = buildFullCtrl(ctrl);
       const result = await query(
         `INSERT INTO ui_controls (control_id, control_name, control_type, category, position_x, position_y, width, height, mobile_position_x, mobile_position_y, mobile_width, mobile_height, landscape_position_x, landscape_position_y, landscape_width, landscape_height, h_align, v_align, related_module, description)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
@@ -494,11 +504,7 @@ async function ensureDefaultControls() {
     for (const ctrl of defaults) {
       const exists = await query('SELECT id FROM ui_controls WHERE control_id = $1', [ctrl[0]]);
       if (exists.rows.length === 0) {
-        const landscapeX = ctrl[8];
-        const landscapeY = ctrl[9];
-        const landscapeW = ctrl[10];
-        const landscapeH = ctrl[11];
-        const fullCtrl = [...ctrl.slice(0, 12), landscapeX, landscapeY, landscapeW, landscapeH, ...ctrl.slice(12)];
+        const fullCtrl = buildFullCtrl(ctrl);
         const result = await query(
           `INSERT INTO ui_controls (control_id, control_name, control_type, category, position_x, position_y, width, height, mobile_position_x, mobile_position_y, mobile_width, mobile_height, landscape_position_x, landscape_position_y, landscape_width, landscape_height, h_align, v_align, related_module, description)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)

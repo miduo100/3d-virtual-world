@@ -23,6 +23,7 @@
         left: 50%;
         transform: translateX(-50%);
         z-index: 1300;
+        box-sizing: border-box;
         display: flex;
         align-items: center;
         gap: 8px;
@@ -62,6 +63,18 @@
         font-size: 13px;
       }
       #nearby-chat-send:hover { background: rgba(0, 200, 255, 0.45); }
+      /* 接入后台 UI 控件管理后（.uc-managed）：
+         位置/尺寸改由 uiControlManager 内联写入 left/right/top/bottom + width/height，
+         这里必须清掉兜底用的 translateX(-50%) 和手机端 scale(0.55)，否则会和内联坐标叠加错位。
+         输入框改成撑满剩余宽度，这样后台拖拽改宽高时布局不会溢出。 */
+      #nearby-chat-wrap.uc-managed { transform: none; }
+      #nearby-chat-wrap.uc-managed #nearby-chat-input {
+        flex: 1 1 0;
+        min-width: 0;
+        width: 0;
+        max-width: none;
+        field-sizing: fixed;
+      }
       @media (max-width: 768px) {
         /* 手机端输入框同样自适应内容宽度（仅限最大宽度），再整体等比例缩放 */
         #nearby-chat-input { max-width: 60vw; min-width: 110px; }
@@ -70,6 +83,16 @@
           transform: translateX(-50%) scale(0.55);
           transform-origin: center bottom;
         }
+        /* 托管态不再用 scale 缩，改用小字号 + 小内边距保持紧凑（scale 会让后台配的宽高与真机对不上） */
+        #nearby-chat-wrap.uc-managed {
+          transform: none;
+          padding: 3px 8px;
+          gap: 6px;
+          border-radius: 16px;
+        }
+        #nearby-chat-wrap.uc-managed #nearby-chat-input { font-size: 12px; padding: 2px; }
+        #nearby-chat-wrap.uc-managed #nearby-chat-counter { font-size: 10px; min-width: 28px; }
+        #nearby-chat-wrap.uc-managed #nearby-chat-send { font-size: 12px; padding: 3px 10px; border-radius: 12px; }
       }
     `;
     document.head.appendChild(style);
@@ -99,9 +122,15 @@
     document.body.appendChild(wrap);
 
     // ── 操作指南弹窗显示期间隐藏聊天框（z-index 1300 > 弹窗 999，会挡住"开始游戏"按钮），弹窗关闭后恢复 ──
+    // 后台 UI 控件里把本控件设为不可见时，也要保持隐藏（否则这里的 display='' 会把配置的 display:none 冲掉）
+    const isConfigHidden = () => {
+      const m = window.uiControlManager;
+      return !!(m && typeof m.isControlVisible === 'function' && !m.isControlVisible('nearby_chat'));
+    };
     const syncWithControlsHint = () => {
       const hint = document.getElementById('controls-hint');
-      wrap.style.display = (hint && hint.style.display !== 'none') ? 'none' : '';
+      const hintOpen = !!(hint && hint.style.display !== 'none');
+      wrap.style.display = (hintOpen || isConfigHidden()) ? 'none' : '';
     };
     syncWithControlsHint();
     if (typeof UI !== 'undefined' && UI.hideControlsHint) {
@@ -111,6 +140,25 @@
         syncWithControlsHint();
         return r;
       };
+    }
+
+    // ── 接入后台 UI 控件管理（ui_controls.nearby_chat）──
+    // 本控件在 DOMContentLoaded 就创建，而 uiControlManager 的配置是异步 fetch 的，
+    // 首次创建时 config 里还没有这项，所以轮询等配置到达后再应用（最多约 5 秒）。
+    const applyControlConfig = () => {
+      const m = window.uiControlManager;
+      if (!m || typeof m.applyControl !== 'function') return false;
+      if (!m.config || !m.config.nearby_chat) return false;
+      m.applyControl('nearby_chat', wrap);
+      wrap.classList.add('uc-managed');
+      syncWithControlsHint();
+      return true;
+    };
+    if (!applyControlConfig()) {
+      let tries = 0;
+      const timer = setInterval(() => {
+        if (applyControlConfig() || ++tries >= 20) clearInterval(timer);
+      }, 250);
     }
 
     // ── 输入期间屏蔽游戏快捷键：事件不再冒泡到 document/window 监听器 ──

@@ -190,6 +190,7 @@ class UIControlManager {
         controlId === 'federation_portal_btn' ||  // 联邦传送按钮由 federationUI.js 动态创建
         controlId === 'wi_fab' ||  // 玩法按钮由 worldInteractions.js 动态创建
         controlId === 'world_feed_panel' ||  // 世界动态字幕由 worldFeedPanel.js 动态创建
+        controlId === 'nearby_chat' ||  // 附近聊天框由 nearbyChat.js 动态创建
         controlId === 'copy_coords_btn';  // 复制坐标按钮是 debug_panel 子元素，不单独控制
       if (!isDynamicControl) {
         console.warn(`[UIControlManager] 未找到控件: ${controlId}`);
@@ -226,6 +227,7 @@ class UIControlManager {
       'performance_monitor': '#performance-panel',  // 性能监控面板
       'debug_panel': '#debug-panel',  // 坐标调试面板
       'world_feed_panel': '#world-feed-panel',  // 世界动态字幕（由 worldFeedPanel.js 动态创建）
+      'nearby_chat': '#nearby-chat-wrap',  // 附近聊天框（由 nearbyChat.js 动态创建）
 
       // 移动端控件
       'mobile_joystick': '#mobile-joystick',

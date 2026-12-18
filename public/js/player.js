@@ -219,6 +219,16 @@ class Player {
     const fs = this._fs || 1;
     const step = this.moveSpeed * fs;
 
+    // 【2026-12-17 十字方向键·按钮语义】移动端十字盘有输入时接管移动
+    // （规划见 _摇杆调试/摇杆操控优化规划_v3_十字方向_20261217.md）
+    // 上=前进 下=后退 左/右=原地转；方向已由 mobileControls 按下瞬间锁定，滑动不换向。
+    // 松手 / 按空 / 桌面键盘 → 退回原 WASD 逻辑
+    const dpad = (typeof mobileControls !== 'undefined' && mobileControls && mobileControls.getDpadInput)
+      ? mobileControls.getDpadInput() : null;
+    if (dpad && dpad.dir !== 0) {
+      return this.handleJoystickDpad(delta, dpad);
+    }
+
     // Calculate movement
     let moveForward = 0;
     let moveRight = 0;
@@ -610,6 +620,91 @@ class Player {
     }
     
     return isMoving;
+  }
+
+  /**
+   * 移动端十字方向键（2026-12-17 按钮语义，规划 v3 落地）。
+   *
+   * 语义：上=前进 下=后退 左/右=原地转（120°/s）。方向在按下瞬间锁定（mobileControls），
+   * 滑动不换向——「按到哪区就是哪动作」，避免走着走着手指漂移突然转身。
+   * 位移精度 = 按住时长（走 70% 基速，轻点=小步），松手即停（无惯性）。
+   * 起步 80ms 斜坡（pressSeq 变化时从 0 计）。
+   *
+   * 角度约定：本作 MOUSE.rotationY += 是左转（见 Q 键），左转取正、右转取负。
+   * 同步 targetRotationY=rotationY：world 主循环每帧把 rotationY 平滑到 targetRotationY，
+   * 不拉平会被双重平滑。
+   * 移动沿角色当前朝向 (sinθ, cosθ)（与相机「人物背后 (p−(sinθ,cosθ)·d)」一致）。
+   * 取代 12-16 的齿轮累加版 handleJoystickSteer（targetYaw/lastTheta 那套已下线）。
+   */
+  handleJoystickDpad(delta, dpad) {
+    const fs = this._fs || 1;
+    const dt = (delta || 16.667) / 1000;
+    const DEG = Math.PI / 180;
+    const WALK = 0.70;        // 基速 70%（2026-12-17 用户拍板）
+    const TURN = 120 * DEG;   // 原地转速 120°/s（同上）
+
+    // 新的一次按（pressSeq 变化）→ 起步斜坡从 0 计
+    if (this._dpadSeq !== dpad.pressSeq) {
+      this._dpadSeq = dpad.pressSeq;
+      this._dpadWalk = 0;
+      this._dpadTurn = 0;
+    }
+
+    let tWalk = 0, tTurn = 0;
+    if (dpad.dir === 1) tWalk = this.moveSpeed * WALK;
+    else if (dpad.dir === 2) tWalk = -this.moveSpeed * WALK;
+    else if (dpad.dir === 3) tTurn = TURN;    // 左转
+    else if (dpad.dir === 4) tTurn = -TURN;   // 右转
+
+    // 起步 80ms 斜坡（起步柔一点；按钮语义中途不换向，无切换跳变）
+    const k = Math.min(1, (delta || 16.667) / 80);
+    this._dpadWalk += (tWalk - this._dpadWalk) * k;
+    this._dpadTurn += (tTurn - this._dpadTurn) * k;
+
+    // 转向（原地转：只转不走）
+    // ① 先吸收滑屏（双指同用）留在目标角上的未尽转量——不吸收会被下面的拉平抹掉
+    // ② 再叠加十字转向
+    // ③ 双同步：MOUSE.targetRotationY（防主循环二次平滑）+ this.targetRotationY
+    //    （第一人称键盘路径的私有目标角，不同步则松手后视角被旧目标拽回——12-17「第一人称有点问题」的病根）
+    MOUSE.rotationY += (MOUSE.targetRotationY - MOUSE.rotationY);
+    MOUSE.rotationY += this._dpadTurn * dt;
+    MOUSE.targetRotationY = MOUSE.rotationY;
+    this.targetRotationY = MOUSE.rotationY;
+    this.rotation = MOUSE.rotationY;
+
+    // 行走：沿角色当前朝向；冲刺 ⚡ 或前进键上拉加速（dpad.sprint）×3
+    let sp = this._dpadWalk * fs;
+    if (KEYS.shift || dpad.sprint) sp *= 3;
+    if (Math.abs(sp) > 1e-6) {
+      const movement = new THREE.Vector3(
+        Math.sin(MOUSE.rotationY) * sp,
+        0,
+        Math.cos(MOUSE.rotationY) * sp
+      );
+      if (!this.isFlying) {
+        // 与 WASD 分支相同的碰撞回滚 + 单轴滑动，绝不穿墙
+        const prevPosition = this.position.clone();
+        this.position.add(movement);
+        if (this.checkSideCollision(this.position)) {
+          const tryX = prevPosition.clone();
+          tryX.x = this.position.x;
+          if (!this.checkSideCollision(tryX)) {
+            this.position.copy(tryX);
+          } else {
+            const tryZ = prevPosition.clone();
+            tryZ.z = this.position.z;
+            if (!this.checkSideCollision(tryZ)) {
+              this.position.copy(tryZ);
+            } else {
+              this.position.copy(prevPosition);
+            }
+          }
+        }
+      } else {
+        this.position.add(movement);
+      }
+    }
+    return Math.abs(this._dpadWalk) > 1e-4;
   }
 
   /**

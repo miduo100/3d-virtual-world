@@ -104,7 +104,8 @@ const AdminUIControls = {
     'minimap': ucT('ucDescMinimap', '小地图'),
     'portal_btn': ucT('ucDescPortalBtn', '世界传送门按钮'),
     'performance_monitor': ucT('ucDescPerformanceMonitor', '性能监控面板'),
-    'debug_panel': ucT('ucDescDebugPanel', '坐标调试面板')
+    'debug_panel': ucT('ucDescDebugPanel', '坐标调试面板'),
+    'nearby_chat': ucT('ucDescNearbyChat', '附近聊天框（30m 内玩家可见）')
   },
 
   // 分类选项
@@ -475,7 +476,8 @@ const AdminUIControls = {
       'mobile_sprint_btn': '⚡',
       'mobile_camera_toggle_btn': '👁️',
       'mobile_turn_left_btn': '↩️',
-      'mobile_turn_right_btn': '↪️'
+      'mobile_turn_right_btn': '↪️',
+      'nearby_chat': '💬'
     };
     const icon = iconMap[control.control_id] || typeInfo.icon;
 
@@ -688,12 +690,6 @@ const AdminUIControls = {
             ${ucT('ucEditVisible', '可见')}
           </label>
         </div>
-        <div class="ui-form-row ui-checkbox-row">
-          <label>
-            <input type="checkbox" id="ui-edit-enabled" ${control.is_enabled ? 'checked' : ''}>
-            ${ucT('ucEditEnabled', '启用')}
-          </label>
-        </div>
       </div>
 
       <div class="ui-editor-actions">
@@ -795,8 +791,7 @@ const AdminUIControls = {
       h_align: newHAlign,
       v_align: newVAlign,
       z_index: this.clampZIndex(document.getElementById('ui-edit-z-index')?.value),
-      is_visible: document.getElementById('ui-edit-visible')?.checked,
-      is_enabled: document.getElementById('ui-edit-enabled')?.checked
+      is_visible: document.getElementById('ui-edit-visible')?.checked
     };
 
     // 位置配置（带验证），使用字段前缀支持竖屏/横屏
@@ -1024,6 +1019,9 @@ const AdminUIControls = {
         break;
       case 'panel':
         el.innerHTML = this.getPanelHTML(control, typeInfo, isSelected);
+        break;
+      case 'chat':
+        el.innerHTML = this.getChatHTML(control, typeInfo, isSelected);
         break;
       default:
         el.innerHTML = this.getDefaultHTML(control, typeInfo, isSelected);
@@ -1591,6 +1589,46 @@ const AdminUIControls = {
           <span>对象:</span>
           <span style="color: #ff8800;">12/45</span>
         </div>
+        <div style="
+          position: absolute;
+          bottom: -25px;
+          left: 50%;
+          transform: translateX(-50%);
+          font-size: 11px;
+          color: #00ff00;
+          white-space: nowrap;
+          background: rgba(0,0,0,0.8);
+          padding: 2px 6px;
+          border-radius: 4px;
+        ">${ucControlName(control)}</div>
+      </div>
+    `;
+  },
+
+  /**
+   * 聊天框HTML（附近聊天框等：胶囊条 + 输入提示 + 发送按钮）
+   */
+  getChatHTML(control, typeInfo, isSelected) {
+    return `
+      <div class="preview-chat ${isSelected ? 'selected' : ''}" style="
+        width: 100%;
+        height: 100%;
+        box-sizing: border-box;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0 10px;
+        background: rgba(0, 0, 0, 0.55);
+        border: ${isSelected ? '3px solid #00ff00' : '1px solid rgba(0, 200, 255, 0.4)'};
+        border-radius: 22px;
+        position: relative;
+        overflow: visible;
+        box-shadow: ${isSelected ? '0 0 20px rgba(0,255,0,0.8)' : 'none'};
+        color: #fff;
+        font-size: 11px;
+      ">
+        <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: rgba(255,255,255,0.55);">与附近的玩家聊天…</span>
+        <span style="flex: none; background: rgba(0, 200, 255, 0.25); color: #66ddff; border-radius: 12px; padding: 2px 9px; font-size: 10px; white-space: nowrap;">发送</span>
         <div style="
           position: absolute;
           bottom: -25px;

@@ -33,6 +33,7 @@
     "gameManagement": "Game Management",
     "users": "Users & Roles",
     "world": "World & Scenes",
+    "aiGames": "AI Game Access",
     "economy": "Economy System",
     "assets": "3D Assets",
     "characterManagement": "Character Mgmt",
@@ -127,6 +128,8 @@
     "pgSound-librarySub": "Split by where the sound is used. Model sounds are configured in the Unified Editor; weather sounds and background music live under World & Scenes → Weather Control.",
     "pgAi-world-brain": "AI World Brain",
     "pgAi-world-brainSub": "Say it in one sentence. The world gets built.",
+    "pgAi-games": "AI Game Access",
+    "pgAi-gamesSub": "Upload a game zip and set it as the homepage",
     "audio": "Audio",
     "soundLibrary": "Sound Library",
     "profileSetting": "⚙️ Account Settings",
@@ -1226,6 +1229,7 @@
     "matchLow": " ⚠️ Low match rate, manual mapping recommended"
   },
   "world": {
+    "gameSceneList": "🎮 Uploaded Games",
     "health": "Health",
     "hp": "HP",
     "skills": "Skills",
@@ -1259,6 +1263,9 @@
     "autoLevelView": "View auto-resets to level",
     "jump": "Jump",
     "sprint": "Sprint",
+    "dpadSprintLabel": "Sprint",
+    "dpadFrontLabel": "Front",
+    "dpadBackLabel": "Back",
     "switchView": "Switch View",
     "interact": "Interact",
     "resetView": "Reset View",
@@ -2103,7 +2110,8 @@
       "portal_btn": "World Portal Button",
       "federation_portal_btn": "Federation Portal Button",
       "performance_monitor": "Performance Monitor",
-      "debug_panel": "Debug Panel"
+      "debug_panel": "Debug Panel",
+      "nearby_chat": "Nearby Chat Box"
     },
     "ucTypeButton": "Button",
     "ucTypePanel": "Panel",
@@ -2127,6 +2135,7 @@
     "ucDescPortalBtn": "World portal button",
     "ucDescPerformanceMonitor": "Performance monitor panel",
     "ucDescDebugPanel": "Coordinate debug panel",
+    "ucDescNearbyChat": "Nearby chat box (visible to players within 30m)",
     "ucCatMobile": "Mobile Only",
     "ucCatDesktop": "Desktop Only",
     "ucCatGeneral": "General",
