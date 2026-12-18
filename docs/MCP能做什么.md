@@ -80,7 +80,7 @@
 （端口按你的实际部署改，默认 3002。）
 
 ### 服务器部署（需要令牌）
-1. 管理员后台 →「MCP 令牌」→ 生成一把 `agt_` 开头的 token（可设有效期、可收窄权限、可随时吊销；明文只显示一次）
+1. 管理员后台 →「MCP 搭建」面板（右下角 🔨 按钮）→ 生成一把 `agt_` 开头的 token（可设有效期、可收窄权限、可随时吊销；明文只显示一次）
 2. 在后台开启 MCP 搭建开关（服务器模式默认是关闭的，需手动开启）
 3. AI 客户端配置：
 
@@ -91,7 +91,31 @@
 }
 ```
 
-工具清单以 MCP 客户端初始化时返回的为准（48 个）。使用提示词见下方"相关文档"。
+工具清单以 MCP 客户端初始化时返回的为准（48 个）。
+
+### 各宿主怎么填
+
+| 宿主 | 怎么填 |
+|---|---|
+| Cursor | `~/.cursor/mcp.json`（或项目内 `.cursor/mcp.json`）里加一条 `mcpServers`，见下方通用 JSON |
+| Cline / Roo 等 VS Code 系 | 设置 → MCP Servers → 添加远程（Streamable HTTP）服务，粘贴地址；服务器模式把 `Authorization` 头填上 |
+| WorkBuddy | 连接器 → 自定义连接器，填 URL；服务器模式在 Header 里加 `Authorization: Bearer agt_...` |
+| Claude Desktop（旧版只认 stdio） | `claude_desktop_config.json` 里用社区桥：`"command": "npx", "args": ["-y", "mcp-remote", "http://localhost:3002/mcp/build"]`；服务器模式在 args 里再加 `"--header", "Authorization: Bearer agt_..."`（参数以 `npx -y mcp-remote --help` 为准） |
+
+通用 JSON（本地模式，免 token）：
+
+```json
+{
+  "mcpServers": {
+    "genesis-build": { "url": "http://localhost:3002/mcp/build" }
+  }
+}
+```
+
+服务器模式：`url` 换成 `https://你的域名/mcp/build`，并加 `"headers": { "Authorization": "Bearer agt_xxxxxxxx" }`。
+
+> 这些内容在后台「MCP 搭建」面板的「接入你的 AI」区块里也能直接复制（地址 / 配置 JSON 都有复制按钮）。
+> 连上后先问 AI 一句「你初始化拿到了哪些工具？」，应看到 48 个工具和中文使用说明；再按 [MCP 使用提示词](./MCP使用提示词.md) 让它开工。
 
 ---
 
@@ -115,3 +139,4 @@
 ## 相关文档
 
 - [创世游戏接入规范](./创世游戏接入规范.md) —— 把 AI 写的静态网页游戏挂进世界（`/play/<slug>`、`window.Genesis`）
+- [MCP 使用提示词](./MCP使用提示词.md) —— 连上之后直接复制给 AI 的开工提示词（先看再改、开草稿、摆一套、发布前确认）

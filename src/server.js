@@ -712,6 +712,20 @@ async function start() {
     const server = app.listen(PORT, async () => {
       console.log(`Server running on http://localhost:${PORT}`);
       logger.ops('服务器已启动', { port: PORT, pid: process.pid });
+      // MCP 搭建端点就绪提示（2026-12-18）：部署者一眼知道去哪个地址接 AI
+      try {
+        const _isLocal = require('./builder/envGuard').isLocalMode();
+        if (_isLocal) {
+          console.log(`🔨 [MCP] 搭建端点已就绪（本地免 token）: http://localhost:${PORT}/mcp/build`);
+        } else {
+          const _v = await require('./services/configService').getConfig('mcp_build_enabled');
+          const _on = (_v === true || _v === 'true' || _v === '1' || _v === 1);
+          const _base = String(process.env.WORLD_URL || '').replace(/\/+$/, '');
+          console.log(_on
+            ? `🔨 [MCP] 搭建端点已开启: ${_base}/mcp/build（需 Authorization: Bearer agt_ 令牌）`
+            : '🔨 [MCP] 搭建端点已挂载但未开启（mcp_build_enabled=false）：到后台「MCP 搭建」面板开启并生成 token');
+        }
+      } catch (_e) { /* 提示失败不影响启动 */ }
       // 上传/保存请求可能较慢，避免服务端提前断开导致前端 "Failed to fetch"
       // 15 分钟：实测 380 文件 / 153 零件（含 LOD 变体 + 贴图压缩）服务端处理 107s；
       // 整棵 Kenney 素材树（19 kit）走扫描通道可达数分钟，5 分钟上限会中途掐断。

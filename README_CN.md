@@ -523,7 +523,8 @@ API 地址错误或服务未启动，检查：
 | [数据库导入](./数据库导入.md) | 数据库导入步骤 |
 | [Database Import](./Database_Import.md) | 英文数据库导入指南 |
 | [创世游戏接入规范](./docs/创世游戏接入规范.md) | AI 游戏接入契约：window.Genesis 接口、/api/scene 网关、上传与传送流程 |
-| [MCP 能做什么](./docs/MCP能做什么.md) | 两个 MCP 端点、AI 能做什么 / 不能做什么 / 红线、怎么接 |
+| [MCP 能做什么](./docs/MCP能做什么.md) | 两个 MCP 端点、AI 能做什么 / 不能做什么 / 红线、怎么接（含各宿主配置） |
+| [MCP 使用提示词](./docs/MCP使用提示词.md) | 连上 MCP 搭建后直接复制给 AI 的开工提示词（先看再改、开草稿、摆一套、发布前确认） |
 | [AI Agent 接入规范](./AI-Agent接入系统-开发规范与进度.md) | AI Agent 接入设计规范 + P0-P7 进度 + 13 条红线 |
 | [Agent Client Example](./examples/agent-client/) | 零依赖 Node.js 参考客户端（三步上手） |
 | [EULA](./EULA.md) | 最终用户许可协议 |

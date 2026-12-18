@@ -33,6 +33,14 @@
 
   function fmtTime(t) { if (!t) return '—'; const d = new Date(t); if (!isFinite(d.getTime())) return '—'; return d.toLocaleString('zh-CN', { hour12: false }); }
 
+  function copyText(text, btn) {
+    const done = () => { const old = btn.textContent; btn.textContent = '已复制'; setTimeout(() => { btn.textContent = old; }, 1200); };
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, () => alert('复制失败，请手动选中复制：\n' + text));
+      else alert(text);
+    } catch (e) { alert(text); }
+  }
+
   // ==================== 渲染 ====================
   function renderTokens(list, box) {
     box.innerHTML = '';
@@ -79,6 +87,33 @@
       modeBox.appendChild(el('div', { class: 'mbp-muted' }, 'WorldURL 是公网地址，MCP 必须带 builder token 才能访问。'));
     }
     box.appendChild(modeBox);
+
+    // 接入信息：告诉用户把哪个地址贴进 AI 客户端（2026-12-18）
+    try {
+      const ep = ((typeof location !== 'undefined' && location.origin) ? location.origin : '') + '/mcp/build';
+      const ai = el('div', { class: 'mbp-ai' });
+      ai.appendChild(el('div', { class: 'mbp-h' }, '接入你的 AI（MCP 客户端）'));
+      const epRow = el('div', { class: 'mbp-row' });
+      epRow.appendChild(el('span', { class: 'mbp-muted' }, '端点：'));
+      epRow.appendChild(el('code', { class: 'mbp-mono' }, ep));
+      const cpEp = el('button', { class: 'mbp-btn', type: 'button' }, '复制地址');
+      cpEp.addEventListener('click', () => copyText(ep, cpEp));
+      epRow.appendChild(cpEp);
+      ai.appendChild(epRow);
+      const snippet = mode === 'local'
+        ? '{\n  "mcpServers": {\n    "genesis-build": {\n      "url": "' + ep + '"\n    }\n  }\n}'
+        : '{\n  "mcpServers": {\n    "genesis-build": {\n      "url": "' + ep + '",\n      "headers": { "Authorization": "Bearer agt_你在下方生成的令牌" }\n    }\n  }\n}';
+      ai.appendChild(el('pre', null, snippet));
+      const cpSn = el('button', { class: 'mbp-btn', type: 'button' }, '复制配置 JSON');
+      cpSn.addEventListener('click', () => copyText(snippet, cpSn));
+      ai.appendChild(cpSn);
+      ai.appendChild(el('div', { class: 'mbp-muted' },
+        (mode === 'local'
+          ? '本地模式免 token：把地址或配置贴进支持远程 MCP（Streamable HTTP）的客户端（Cursor / Cline / WorkBuddy 等）。Claude Desktop 旧版只认 stdio，可改用社区桥：npx -y mcp-remote ' + ep
+          : '服务器模式必须带令牌：先在下方生成 agt_ 令牌并开启开关，再把上面的配置填进 AI 客户端（把占位符换成你的令牌）。Claude Desktop 旧版可用：npx -y mcp-remote ' + ep + ' --header "Authorization: Bearer agt_..."')
+        + '。连上后 AI 会自动收到中文使用说明（48 个工具、工作流、红线）；详见 docs/MCP能做什么.md。'));
+      box.appendChild(ai);
+    } catch (e) { /* 接入信息只是提示，失败不影响面板 */ }
 
     const line1 = el('div', { class: 'mbp-row' });
     const chk = el('input', { type: 'checkbox', id: 'mbp-enabled' });
@@ -165,6 +200,8 @@
       '#mbp-root .mbp-btn{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:4px 10px;cursor:pointer;margin-right:4px}',
       '#mbp-root .mbp-danger{color:#cf222e;border-color:#cf222e}',
       '#mbp-root .mbp-new{width:100%;box-sizing:border-box;font-family:monospace;font-size:11px;padding:6px;margin:6px 0;display:none;word-break:break-all}',
+      '#mbp-root .mbp-ai{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:6px 8px;margin:0 0 8px}',
+      '#mbp-root .mbp-ai pre{margin:4px 0;padding:6px;background:#fff;border:1px solid #d0d7de;border-radius:6px;font-size:11px;white-space:pre-wrap;word-break:break-all;font-family:monospace}',
     ].join('');
     document.head.appendChild(style);
 

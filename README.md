@@ -733,7 +733,8 @@ Check if Nginx has WebSocket proxy configured (see Nginx config above).
 | [数据库导入](./数据库导入.md) | Database import steps (Chinese) |
 | [Database Import](./Database_Import.md) | English database import guide |
 | [创世游戏接入规范](./docs/%E5%88%9B%E4%B8%96%E6%B8%B8%E6%88%8F%E6%8E%A5%E5%85%A5%E8%A7%84%E8%8C%83.md) | Game integration contract: `window.Genesis` API, `/api/scene` gateway, upload and teleport flows (Chinese) |
-| [What MCP can do](./docs/MCP%E8%83%BD%E5%81%9A%E4%BB%80%E4%B9%88.md) | The two MCP endpoints, what AI can / cannot do, red lines, how to connect (Chinese) |
+| [What MCP can do](./docs/MCP%E8%83%BD%E5%81%9A%E4%BB%80%E4%B9%88.md) | The two MCP endpoints, what AI can / cannot do, red lines, how to connect per host (Chinese) |
+| [MCP builder prompts](./docs/MCP%E4%BD%BF%E7%94%A8%E6%8F%90%E7%A4%BA%E8%AF%8D.md) | Copy-paste prompts for your AI after connecting to MCP build (Chinese) |
 | [EULA](./EULA.md) | End User License Agreement |
 | [LICENSE](./LICENSE) | License |
 | [专利公开文档](./PATENT_DISCLOSURE.md) | Defensive technical disclosure (Chinese) |
