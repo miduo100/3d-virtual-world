@@ -873,3 +873,4 @@ router.put('/key', async (req, res) => {
 });
 
 module.exports = router;
+module.exports.ensureLocalGlb = ensureLocalGlb;  // 🔨 MCP 搭建：供 builder asset_import 复用（直调 service，不复制下载/校验逻辑）

@@ -1,0 +1,61 @@
+{
+  "id": "temple_basic",
+  "title": "佛寺（小型寺院）",
+  "description": "大殿 + 香炉 + 僧人×2 + 石灯×2 + 钟楼 + 山门 + 院墙×2（共 10 件）",
+  "variants": {
+    "minimal": ["main_hall", "censer"],
+    "half": ["main_hall", "censer", "monk"],
+    "full": ["main_hall", "censer", "monk", "lantern", "bell_tower", "gate", "wall"]
+  },
+  "slots": [
+    {
+      "key": "main_hall", "label": "佛寺大殿", "required": true,
+      "preferId": "buddhist-temple-hall-f0aa09", "title": "Buddhist Temple Hall",
+      "searchLocal": ["temple", "寺", "庙"], "searchOnline": ["buddhist temple hall", "temple"],
+      "layout": [{ "u": 0, "v": 0 }], "rot_off": 0,
+      "description": "佛寺主殿，木构殿宇，正面朝院内（低模 1676 面）。"
+    },
+    {
+      "key": "censer", "label": "青铜香炉", "required": true,
+      "preferId": "bronze-brazier-45d694", "title": "Bronze Brazier",
+      "searchLocal": ["brazier", "香炉"], "searchOnline": ["bronze brazier", "censer"],
+      "layout": [{ "u": 0, "v": 8 }], "rot_off": 0,
+      "description": "殿前青铜香炉（低模 1023 面），三足双耳，供香客上香。"
+    },
+    {
+      "key": "monk", "label": "僧人", "required": false,
+      "preferId": "buddhist-monk-39f498", "title": "Buddhist Monk",
+      "searchLocal": ["monk", "和尚", "僧人"], "searchOnline": ["buddhist monk"],
+      "layout": [{ "u": -2.2, "v": 9.2 }, { "u": 2.2, "v": 9.2 }], "rot_off": 0,
+      "description": "佛寺僧人，守在香炉两侧（自带 Idle 动画的站桩角色）。"
+    },
+    {
+      "key": "lantern", "label": "石灯笼", "required": false,
+      "preferId": "stone-lantern-d56d0a", "title": "Stone Lantern",
+      "searchLocal": ["stone lantern", "石灯"], "searchOnline": ["stone lantern"],
+      "layout": [{ "u": -3.5, "v": 11.5 }, { "u": 3.5, "v": 11.5 }], "rot_off": 0,
+      "description": "中轴道两侧的石灯笼。"
+    },
+    {
+      "key": "bell_tower", "label": "钟楼", "required": false,
+      "preferId": "temple-bell-tower-745387", "title": "Temple Bell Tower",
+      "searchLocal": ["bell tower"], "searchOnline": ["temple bell tower"],
+      "layout": [{ "u": -8.5, "v": 10 }], "rot_off": 0,
+      "description": "寺院西侧钟楼（低模 1782 面）。"
+    },
+    {
+      "key": "gate", "label": "山门", "required": false,
+      "preferId": "vermilion-temple-gate-with-cafc61", "title": "Vermilion Temple Gate",
+      "searchLocal": ["gate", "山门"], "searchOnline": ["vermilion temple gate"],
+      "layout": [{ "u": 0, "v": 16 }], "rot_off": 0,
+      "description": "寺院正门朱红山门，挂大灯笼。"
+    },
+    {
+      "key": "wall", "label": "院墙", "required": false,
+      "preferId": "temple-wall-run-067b05", "title": "Temple Wall Run",
+      "searchLocal": ["temple wall"], "searchOnline": ["temple wall run"],
+      "layout": [{ "u": -7, "v": 6.5 }, { "u": 7, "v": 6.5 }], "rot_off": 90,
+      "description": "寺院院墙（低模 2206 面）。"
+    }
+  ]
+}
