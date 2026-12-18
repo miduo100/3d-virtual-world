@@ -246,5 +246,15 @@ scripts/build_asset_pack.js
 scripts/strip_dump_data.js
 .tmp_*/
 
+
 # 清理前的数据库备份（体积大，不入库）
 _backups/
+
+# ---- 2026-12-18 推送前补漏：内部开发文档与上传游戏 ----
+# MCP 搭建开发过程文档（规划/规格/启动消息/对照表）：仅本地留档，不入库
+docs/MCP*.md
+docs/创世游戏接入实施计划.md
+# 例外：面向用户的使用提示词（如决定入库时不被上面规则挡住）
+!docs/MCP使用提示词.md
+# 后台「AI 游戏接入」上传的游戏目录（用户内容，不随代码分发）
+public/scenes/
