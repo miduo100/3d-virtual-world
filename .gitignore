@@ -262,3 +262,11 @@ docs/创世游戏接入实施计划.md
 !docs/MCP能做什么.md
 # 后台「AI 游戏接入」上传的游戏目录（用户内容，不随代码分发）
 public/scenes/
+# ---- 2026-12-19 移出仓库的根目录无用文件：仅本地留档，禁止再次推送 ----
+/snapshot.txt
+/tsconfig.json
+/tsconfig.node.json
+/postcss.config.mjs
+/Three.js代码清洗与入库审核流程.md
+/近期功能与技术优势说明.md
+/db_reset_world_identity.sql
