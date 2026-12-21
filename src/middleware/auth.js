@@ -18,8 +18,8 @@ function authenticateToken(req, res, next) {
     if (err) {
       return res.status(403).json({ error: '无效的token' });
     }
-    // 【安全红线 · 2026-12-15 AI 游戏接入】场景令牌（scope='scene'）只认 /api/scene/*
-    // 主世界接口一律拒绝：否则 AI 生成的不受信游戏页拿场景令牌就能调主世界的玩家接口
+    // 【安全红线 · 2026-12-15 AI 作品接入】场景令牌（scope='scene'）只认 /api/scene/*
+    // 主世界接口一律拒绝：否则 AI 生成的不受信作品页拿场景令牌就能调主世界的玩家接口
     if (!user || user.scope === 'scene') {
       return res.status(403).json({ error: '无效的token' });
     }

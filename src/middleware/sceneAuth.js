@@ -3,9 +3,9 @@
  * 如需获取软件授权请联系：888@miduo100.com / 15660440944
  */
 /**
- * sceneAuth.js — AI 游戏接入：场景令牌（scope='scene'）
+ * sceneAuth.js — AI 作品接入：场景令牌（scope='scene'）
  *
- * 设计（见 docs/创世游戏接入规范.md §4.1）：
+ * 设计（见 docs/创世作品接入规范.md §4.1）：
  *   - 场景令牌只认 /api/scene/*（载荷 { scope:'scene', appId, userId, guest }）
  *   - 主世界令牌（{ userId, username }）不能访问 /api/scene/*（缺 scope → 401）
  *   - 「主世界接口拒绝 scope='scene'」由 middleware/auth.js（authenticateToken）

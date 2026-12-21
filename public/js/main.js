@@ -239,7 +239,7 @@ async function handleTeleportArrival(teleportToken) {
         console.warn('[Teleport] 解析落地坐标失败:', e);
       }
 
-      // 清除URL参数后初始化游戏
+      // 清除URL参数后初始化世界
       const cleanUrl = window.location.origin + window.location.pathname;
       window.history.replaceState({}, document.title, cleanUrl);
 
@@ -256,7 +256,7 @@ async function handleTeleportArrival(teleportToken) {
         clearTimeout(maskWatchdog);
       }
 
-      // 游戏初始化后显示欢迎消息
+      // 世界初始化后显示欢迎消息
       setTimeout(() => {
         UI.showNotification('🌀 传送成功', data.message || '欢迎来到新世界！', 4000);
       }, 2000);
@@ -355,7 +355,7 @@ async function initializeGameAsGuest() {
 
     // 游客欢迎消息
     UI.addChatMessage('系统', '🌟 游览模式 - 您可以自由浏览世界');
-    UI.showNotification('游览模式', '点击游戏区域启用控制 | 注册登录获得完整身份', 3500);
+    UI.showNotification('游览模式', '点击画面启用控制 | 注册登录获得完整身份', 3500);
 
     // 设置快捷键
     setupKeyboardShortcuts();
@@ -365,7 +365,7 @@ async function initializeGameAsGuest() {
       setupVRSupport();
     }
 
-    // 启动游戏循环
+    // 启动世界循环
     console.log('Starting game loop (guest mode)...');
     gameLoop();
 
@@ -772,7 +772,7 @@ async function initializeGame() {
       window.voiceManagerInstance = voiceManager; // 供 V 键语音识别开关使用
     } catch (voiceErr) {
       console.warn('[main] 语音管理器初始化失败:', voiceErr.message);
-      // 语音失败不影响游戏继续运行
+      // 语音失败不影响世界继续运行
     }
 
     // Initialize skills manager (SkillsManager not available, skip)
@@ -867,7 +867,7 @@ async function initializeGame() {
 
     // Welcome message
     UI.addChatMessage('系统', `欢迎 ${characterData.character.name} 加入虚拟世界！`);
-    UI.showNotification('连接成功', '虚拟世界已初始化 - 点击游戏区域启用控制', 2000);
+    UI.showNotification('连接成功', '虚拟世界已初始化 - 点击画面启用控制', 2000);
 
     // Setup keyboard shortcuts
     setupKeyboardShortcuts();
@@ -955,7 +955,8 @@ async function loadPortals() {
         portal.target_position,
         portal.portal_type,
         portal.target_world_url || null,
-        portal.target_world_name || null
+        portal.target_world_name || null,
+        portal.target_scene_slug || null
       );
 
       // 【2026-09-16 修复】传送门 rotation/scale 持久化在 transform_overrides，
@@ -2232,7 +2233,7 @@ const targetFrameTime = 1000 / targetFPS;
 let frameAccumulator = 0;
 
 function gameLoop() {
-  // 主游戏循环已合并至 world.js animate()，本函数保留为空兼容旧调用
+  // 主循环已合并至 world.js animate()，本函数保留为空兼容旧调用
 }
 
 function updateDebugPanel() {
@@ -2307,7 +2308,7 @@ function openProfilePage() {
   // 加载用户数据
   loadProfileData();
 
-  // 暂停游戏控制（可选）
+  // 暂停世界控制（可选）
   if (typeof MOUSE !== 'undefined') {
     MOUSE.isDragging = false;
   }
@@ -2465,11 +2466,11 @@ async function loadCharacterTemplates() {
             '| 动画:', _ANIM_KEYS_PROFILE.filter(k => template[`anim_${k}_url`]).join('/') || '(无)');
           console.log('[Profile] weapon_id:', template.weapon_id, '| weapon_config:', JSON.stringify(template.weapon_config));
 
-          // 立即在游戏中应用模板（不需要点保存按钮）
+          // 立即在世界中应用模板（不需要点保存按钮）
           if (validGlbUrl && gameWorld && GAME_STATE.characterId) {
             const playerData = gameWorld.players.get(GAME_STATE.characterId);
             if (playerData) {
-              console.log('[Profile] 立即应用模板到游戏:', validGlbUrl);
+              console.log('[Profile] 立即应用模板到世界:', validGlbUrl);
               // 清除加载锁定标记，确保强制重新加载（即使 URL 相同）
               delete playerData.group.userData._loadingGlbUrl;
               gameWorld._loadPlayerGlb(GAME_STATE.characterId, playerData.group, playerData.nameSprite, validGlbUrl);

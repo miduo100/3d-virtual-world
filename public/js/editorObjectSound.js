@@ -14,7 +14,7 @@
  *   updatePropertiesPanel() 末尾加： if (window.EditorObjectSound) window.EditorObjectSound.onSelect(selectedObjects[0]);
  *
  * 数据落点：world_objects.custom_config.audio = { url, radius, minDist, volume, loop, falloff }
- *   —— 和运行时 soundRuntime.js 读的字段完全一致，所以存完进游戏就按距离响。
+ *   —— 和运行时 soundRuntime.js 读的字段完全一致，所以存完进世界就按距离响。
  * 读写接口复用 /api/sound-scenes/objects/:id/audio（jsonb_set 只改 audio 键，
  *   不会吃掉模型身上的 doors / 材质等其它 custom_config 子配置）。
  */

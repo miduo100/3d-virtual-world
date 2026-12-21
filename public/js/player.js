@@ -493,7 +493,7 @@ class Player {
         }
         
         // 应用旋转：驱动持久目标角 MOUSE.targetRotationY（不是 MOUSE.rotationY）
-        // 游戏主循环每帧会把 MOUSE.rotationY 拉回 MOUSE.targetRotationY，
+        // 世界主循环每帧会把 MOUSE.rotationY 拉回 MOUSE.targetRotationY，
         // 若只改 rotationY 则一松手即被拉回原位（弹回）。改目标角则松手后停留新角度。
         MOUSE.targetRotationY += config.speed * fs;
         this.rotation = MOUSE.targetRotationY; // 保持字段同步，避免从旧值跳变
@@ -1842,6 +1842,17 @@ class Player {
         this.world.createTeleportEffect(this.position);
       }
       
+      // AI 场景入口（portal_type='scene'）：页内覆盖进入，主世界暂停，退出回原位
+      if (portalData.portalType === 'scene' && portalData.targetSceneSlug) {
+        if (typeof window.openSceneOverlay === 'function') {
+          window.openSceneOverlay(portalData.targetSceneSlug, { portalId: portalData.id || portalId, name: portalData.name });
+        } else {
+          window.location.href = '/play/' + encodeURIComponent(portalData.targetSceneSlug);
+        }
+        this.isTeleporting = false;
+        return;
+      }
+
       // ====== 广告位传送门处理 ======
       if (portalData._isAdSlot && portalData._meta) {
         const meta = portalData._meta;

@@ -1,6 +1,6 @@
 -- ============================================================
--- AI 游戏接入（2026-12-15）：场景注册表 + 存档 + 排行榜 + 共享数据
--- 设计：一套部署内可上传多个游戏场景，同一时间只有一个「首页运行」项
+-- AI 作品接入（2026-12-15）：场景注册表 + 存档 + 排行榜 + 共享数据
+-- 设计：一套部署内可上传多个作品场景，同一时间只有一个「首页运行」项
 --       （首页运行项存 world_config.active_scene：'genesis' 或某个 slug，默认 genesis）
 -- 所有语句幂等（IF NOT EXISTS），可重复执行。
 -- ============================================================
@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS scene_shared (
   PRIMARY KEY (app_id, key)
 );
 
-COMMENT ON TABLE scene_apps  IS 'AI 游戏接入：已登记的场景/游戏（slug 唯一，enabled 控制可用）';
-COMMENT ON TABLE scene_saves IS 'AI 游戏接入：云存档（按 app_id + user_id + slot 隔离）';
-COMMENT ON TABLE scene_scores IS 'AI 游戏接入：排行榜提交记录（period_day 供日榜聚合）';
-COMMENT ON TABLE scene_shared IS 'AI 游戏接入：世界级共享数据（留言板/共享物件/幽灵）';
+COMMENT ON TABLE scene_apps  IS 'AI 作品接入：已登记的场景/作品（slug 唯一，enabled 控制可用）';
+COMMENT ON TABLE scene_saves IS 'AI 作品接入：云存档（按 app_id + user_id + slot 隔离）';
+COMMENT ON TABLE scene_scores IS 'AI 作品接入：排行榜提交记录（period_day 供日榜聚合）';
+COMMENT ON TABLE scene_shared IS 'AI 作品接入：世界级共享数据（留言板/共享物件/幽灵）';

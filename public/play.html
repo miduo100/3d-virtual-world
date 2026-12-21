@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>创世 · 游戏</title>
+<title>创世 · 作品</title>
 <style>
   html, body { margin: 0; height: 100%; background: #0b0e14; color: #e8e6e0; font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; overflow: hidden; }
   #gameFrame { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: none; background: #000; }
@@ -12,6 +12,11 @@
   #hud #hudUser { cursor: pointer; }
   #hud button { background: none; border: 0; color: #9aa3b2; font-size: 12px; cursor: pointer; padding: 0 2px; }
   #hud button:hover { color: #fff; }
+  #rewardBar { position: fixed; top: 44px; left: 8px; z-index: 31; display: none; align-items: center; gap: 8px; padding: 5px 8px 5px 12px; border-radius: 999px; background: rgba(12, 16, 24, .82); border: 1px solid rgba(255, 217, 127, .45); font-size: 12px; color: #ffe9b0; user-select: none; }
+  #rewardBar button { border: 0; border-radius: 999px; font-size: 12px; padding: 3px 10px; cursor: pointer; }
+  #rewardBarClaim { background: #ffd97f; color: #1b1b1b; font-weight: 600; }
+  #rewardBarClaim:disabled { opacity: .6; cursor: default; }
+  #rewardBarLater { background: transparent; color: #9aa3b2; }
   .overlay { position: fixed; inset: 0; z-index: 20; display: none; align-items: center; justify-content: center; padding: 16px; box-sizing: border-box; background: radial-gradient(1200px 600px at 50% 0%, #16223a 0%, #0b0e14 60%); }
   .card { width: 100%; max-width: 360px; background: #121a29; border: 1px solid #22304a; border-radius: 14px; padding: 22px 20px 18px; box-sizing: border-box; box-shadow: 0 20px 60px rgba(0,0,0,.45); }
   .brand { font-size: 13px; color: #9aa3b2; margin-bottom: 4px; }
@@ -823,7 +828,12 @@
 </head>
 <body>
   <iframe id="gameFrame" title="game" allow="fullscreen; pointer-lock" referrerpolicy="no-referrer"></iframe>
-  <div id="hud"><span class="dot"></span><span id="hudUser" title="个人中心（点击查看角色模板 / 资料）"></span><button id="hudBag" type="button">🎒 背包</button><button id="hudTeleport" type="button">🌐 传送</button><button id="hudLogout" type="button">退出</button></div>
+  <div id="hud"><span class="dot"></span><span id="hudUser" title="个人中心（点击查看角色模板 / 资料）"></span><button id="hudBack" type="button" title="退出场景并返回主世界">返回</button><button id="hudBag" type="button">🎒 背包</button><button id="hudTeleport" type="button">🌐 传送</button><button id="hudLogout" type="button">退出</button></div>
+  <div id="rewardBar"><span id="rewardBarText"></span><button id="rewardBarClaim" type="button">领取</button><button id="rewardBarLater" type="button">稍后</button></div>
+  <div id="runtimeWarn" style="display:none;position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:40;align-items:center;gap:10px;max-width:90vw;padding:8px 12px;border-radius:9px;background:rgba(20,14,14,.94);border:1px solid #7a3b3b;color:#f0c9c9;font-size:12px;box-shadow:0 8px 30px rgba(0,0,0,.45);">
+    <span id="runtimeWarnText"></span>
+    <button id="runtimeWarnRetry" type="button" style="flex:none;background:#5a2b2b;color:#ffe4e4;border:1px solid #a35;border-radius:6px;padding:4px 10px;font-size:12px;cursor:pointer;">重试</button>
+  </div>
 
   <div id="profile-page">
       <div class="pf-panel">
@@ -1011,14 +1021,26 @@
 
   <div id="overlay" class="overlay">
     <div class="card">
-      <div class="brand">创世 · <b id="sceneName">游戏</b></div>
-      <div class="sub" id="sceneSub">登录后进入游戏</div>
+      <div class="brand">创世 · <b id="sceneName">作品</b></div>
+      <div class="sub" id="sceneSub">登录后进入作品</div>
 
-      <div id="viewLoading" class="center">加载中…</div>
+      <div id="viewLoading" class="center">
+        <div id="loadTitle" style="font-size:14px;color:#e8e1d0;">正在载入场景…</div>
+        <div id="loadStage" style="font-size:12px;color:#8b95a7;margin-top:6px;min-height:16px;"></div>
+        <div style="width:100%;height:4px;background:#1a2438;border-radius:999px;margin:12px 0 6px;overflow:hidden;">
+          <div id="loadBar" style="display:none;height:100%;width:0;background:#2f6fd0;transition:width .2s;"></div>
+        </div>
+        <div id="loadElapsed" style="font-size:12px;color:#8b95a7;">已等待 0 秒</div>
+        <div style="font-size:11px;color:#5f6b7e;margin-top:6px;">场景加载多久都行，平台不会超时打断；等不及可以放弃。</div>
+        <button id="giveUpBtn" class="btn btn-ghost" type="button" style="width:auto;height:30px;margin-top:10px;padding:0 16px;font-size:12px;">放弃并返回主世界</button>
+      </div>
 
       <div id="viewError" style="display:none" class="center">
-        <div id="errorText"></div>
-        <div style="margin-top:10px"><a href="/world">返回创世主世界</a></div>
+        <div id="errorText" style="white-space:pre-line;line-height:1.7;"></div>
+        <div style="margin-top:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+          <button id="errRetry" class="btn btn-primary" type="button" style="width:auto;height:30px;margin-top:0;padding:0 14px;font-size:12px;">重试</button>
+          <button id="errBack" class="btn btn-ghost" type="button" style="width:auto;height:30px;margin-top:0;padding:0 14px;font-size:12px;">返回主世界</button>
+        </div>
       </div>
 
       <div id="viewAuth" style="display:none">
@@ -1052,6 +1074,6 @@
     </div>
   </div>
 
-  <script src="/js/playShell.js"></script>
+  <script src="/js/playShell.js?v=4"></script>
 </body>
 </html>

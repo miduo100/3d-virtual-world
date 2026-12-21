@@ -7127,3 +7127,52 @@ VALUES
   ('b3970acb-10f5-46ff-9a7c-8f9164c79791', '↩️ 右转', 'turn_right', '/uploads/anim-library/anim-1788168727165-321057812.glb', '4fcc50ff7d206c5194f3954e92c91dc85b0818d857c982d0099e97282b1c7ecb', '↩️ 右转', NULL, TRUE, 0, NULL, NULL, '2026-08-31 09:32:07.172', '2026-08-31 09:32:07.172', 'mixamo', 'Mixamo', NULL, NULL),
   ('838e8fe3-aac5-4a3f-b0d6-d4ee8b5461fd', '🚶 走路', 'walk', '/uploads/anim-library/anim-1779416734316-192850102.glb', '6219160ba47c9cd19845e72457bb8292b133025a95b8e78e9917e3b5721bf365', '🚶 走路', NULL, TRUE, 0, NULL, NULL, '2026-05-22 02:25:34.324', '2026-05-22 02:25:34.324', 'mixamo', 'Mixamo', NULL, NULL)
 ON CONFLICT (id) DO NOTHING;
+
+-- ============================================================
+-- AI 场景接入（2026-12-19 P0 补齐）：
+-- 原先只存在于 database/migrations/add_scene_apps.sql，新建库会缺这 4 张表；
+-- 这里并入模板（IF NOT EXISTS，可重复执行）。
+-- ============================================================
+CREATE TABLE IF NOT EXISTS scene_apps (
+  app_id     text PRIMARY KEY,
+  slug       text UNIQUE NOT NULL,
+  name       text NOT NULL,
+  auth_mode  text NOT NULL DEFAULT 'guestAllowed'
+             CHECK (auth_mode IN ('required', 'guestAllowed', 'none')),
+  enabled    boolean NOT NULL DEFAULT true,
+  entry      text NOT NULL DEFAULT 'index.html',
+  meta       jsonb NOT NULL DEFAULT '{}',
+  created_at timestamptz NOT NULL DEFAULT NOW(),
+  updated_at timestamptz NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS scene_saves (
+  app_id     text NOT NULL,
+  user_id    text NOT NULL,
+  slot       text NOT NULL,
+  data       jsonb NOT NULL,
+  bytes      integer NOT NULL DEFAULT 0,
+  version    integer NOT NULL DEFAULT 1,
+  updated_at timestamptz NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (app_id, user_id, slot)
+);
+CREATE TABLE IF NOT EXISTS scene_scores (
+  id         bigserial PRIMARY KEY,
+  app_id     text NOT NULL,
+  board      text NOT NULL DEFAULT 'default',
+  user_id    text NOT NULL,
+  name       text,
+  score      double precision NOT NULL,
+  meta       jsonb NOT NULL DEFAULT '{}',
+  period_day date NOT NULL DEFAULT CURRENT_DATE,
+  created_at timestamptz NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_scene_scores_top
+  ON scene_scores (app_id, board, period_day, score DESC);
+CREATE TABLE IF NOT EXISTS scene_shared (
+  app_id     text NOT NULL,
+  key        text NOT NULL,
+  value      jsonb NOT NULL,
+  updated_by text,
+  updated_at timestamptz NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (app_id, key)
+);

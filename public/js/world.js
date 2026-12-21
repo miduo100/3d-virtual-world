@@ -1890,7 +1890,7 @@ class World {
 
     spawn.userData.isSpawnPoint = true;
     spawn.userData.objectId = 'spawn_point';
-    // 【2026-11-15】补 worldObjectId/name：游戏内管理员模式（buildingManager）靠
+    // 【2026-11-15】补 worldObjectId/name：世界内管理员模式（buildingManager）靠
     // userData.worldObjectId 走「回退方案5 通用兜底」识别对象，再 PUT
     // /api/world/objects/spawn_point 保存（后端有专用分支写 system_config）。
     // 之前只认 objectId，导致该模式下出生点选不中、没有 gizmo 可拖。
@@ -4765,7 +4765,7 @@ class World {
    * @param {string} portalType - 传送门类型 (local/remote)
    * @returns {THREE.Group} 传送门模型组
    */
-  addPortal(portalId, name, sourcePosition, targetPosition, portalType = 'local', targetWorldUrl = null, targetWorldName = null) {
+  addPortal(portalId, name, sourcePosition, targetPosition, portalType = 'local', targetWorldUrl = null, targetWorldName = null, targetSceneSlug = null) {
     const portalGroup = new THREE.Group();
 
     // 1. 创建外框 (发光的矩形门框)
@@ -4856,6 +4856,8 @@ class World {
       // 跨服门的目标世界（本地门为 null）：缺了这两项，玩家踩门时永远走不到跨服分支
       targetWorldUrl,
       targetWorldName,
+      // 场景门目标 slug（portal_type='scene'）：退出场景时回到主世界原位
+      targetSceneSlug,
       frame,
       portalDisc,
       particleRing,
@@ -4896,7 +4898,7 @@ class World {
 
     // 类型标识
     ctx.font = 'Bold 24px Arial';
-    const typeText = portalType === 'remote' ? '跨服传送门' : '传送门';
+    const typeText = portalType === 'remote' ? '跨服传送门' : (portalType === 'scene' ? '场景入口' : '传送门');
     ctx.fillText(typeText, canvas.width / 2, canvas.height / 2 + 30);
 
     const texture = new THREE.CanvasTexture(canvas);
@@ -8482,8 +8484,22 @@ class World {
     }
   }
 
+  /**
+   * 暂停/恢复主世界渲染循环（页内进 AI 场景时用：两个 WebGL 上下文同时跑会显存翻倍）。
+   * 只停渲染与更新，不销毁场景/玩家状态 —— 退出场景回来仍是原位、原状态。
+   */
+  pause() {
+    this._paused = true;
+  }
+
+  resume() {
+    this._paused = false;
+    this._lastAnimTime = performance.now(); // 恢复后首帧 delta 不跳变
+  }
+
   animate() {
     requestAnimationFrame(() => this.animate());
+    if (this._paused) return;
 
     // 使用真实帧间隔，限制最大值防止卡顿后跳变
     const now = performance.now();

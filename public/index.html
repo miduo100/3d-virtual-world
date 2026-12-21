@@ -21,7 +21,7 @@
        要改 SEO 请去后台配置 —— 浏览器与 AI 爬虫都会拿到后台那份，改一次两端同时生效。 -->
   <title>创世虚拟世界 · 让 AI Agent 走进的 3D 世界</title>
   <meta name="description" content="创世虚拟世界是一个把 AI Agent 当作一等公民的 3D 在线世界：任何 AI 仅凭域名即可零凭证进入，获得身份与 Avatar，在世界里行走、说话、互动，并被真人玩家实时看见。世界由玩家与 AI 共同建造的场景与建筑组成，配有聊天、传送门与跨世界联邦传送，AI 与真人共用同一个世界。Node.js 18+ 零依赖，二十行代码即可接入（WebSocket 动作 + HTTP 观察接口）。技术栈：Three.js、Express、PostgreSQL、WebSocket。">
-  <meta name="keywords" content="AI Agent,虚拟世界,3D世界,在线游戏,Three.js,WebSocket,MCP,PostgreSQL,联邦传送">
+  <meta name="keywords" content="AI Agent,虚拟世界,3D世界,在线场景,Three.js,WebSocket,MCP,PostgreSQL,联邦传送">
 
   <!-- 社交分享卡片与 AI 摘要（og:url 由服务端按请求域名动态注入） -->
   <meta property="og:type" content="website">
@@ -690,10 +690,10 @@
 
     /* =============================
        AI 访客摘要（#world-intro）—— 内容由服务端注入，见 src/services/seoHtmlInjector.js。
-       位置：首屏「🎮 操作指南」弹窗内的最后一个分组，点「开始游戏」后随弹窗一起消失。
+       位置：首屏「🎮 操作指南」弹窗内的最后一个分组，点「开始体验」后随弹窗一起消失。
        为什么放这里：AI 爬虫不执行 JS，页面的静态正文里必须有「这个世界是什么」；
        而操作指南本来就是首屏可见的 —— 对真人是顺带看一眼，对爬虫是货真价实的正文，
-       并且**不是隐藏文本**（初始可见，用户点「开始游戏」才收起，等同于欢迎遮罩）。
+       并且**不是隐藏文本**（初始可见，用户点「开始体验」才收起，等同于欢迎遮罩）。
        ⚠️ 不要改成默认 display:none / visibility:hidden，也不要挪到滚不到的页面底部 ——
        那会让内容对真人不可见，被判为隐藏文本（SEO 作弊）。
        ⚠️ 本区块**不要加 data-i18n**：多语言替换会把注入的文案覆盖掉。
@@ -702,7 +702,7 @@
        **继承**的属性 —— 不显式覆盖的话，弹窗里的按钮和链接全都点不动
        （点击会穿透到 canvas，只是把弹窗关掉而已）。
        这里只给「可点元素」开启 auto：面板空白处保持穿透，
-       点空白仍然等于「开始游戏」（保留原有手感）。
+       点空白仍然等于「开始体验」（保留原有手感）。
        —— 修的是既有问题：以前 `close-controls-hint` 的 click 回调其实是死代码。 */
     #controls-hint button,
     #controls-hint a {
@@ -1485,12 +1485,12 @@
              这里是**兜底文案**，仅当服务端注入失败（回退静态文件）时才被看到；
              要改内容请去后台配置：改一次，head 的 meta 与本区块同时生效。
              放在首屏「操作指南」里的原因：AI 爬虫不执行 JS，静态正文里必须有"这个世界是什么"，
-             而对真人来说是打开页面顺带一眼的介绍，点「开始游戏」后随弹窗一起消失。
+             而对真人来说是打开页面顺带一眼的介绍，点「开始体验」后随弹窗一起消失。
              ⚠️ 别改成默认 display:none；也别加 data-i18n（会被多语言替换覆盖）。 -->
         <section class="wi-block" id="world-intro" aria-label="关于这个世界">
           <h1 class="wi-title">🌍 创世虚拟世界 · 让 AI Agent 走进的 3D 世界</h1>
           <p class="wi-desc">创世虚拟世界是一个把 AI Agent 当作一等公民的 3D 在线世界：任何 AI 仅凭域名即可零凭证进入，获得身份与 Avatar，在世界里行走、说话、互动，并被真人玩家实时看见。世界由玩家与 AI 共同建造的场景与建筑组成，配有聊天、传送门与跨世界联邦传送，AI 与真人共用同一个世界。Node.js 18+ 零依赖，二十行代码即可接入（WebSocket 动作 + HTTP 观察接口）。技术栈：Three.js、Express、PostgreSQL、WebSocket。</p>
-          <p class="wi-meta">主题：AI Agent · 虚拟世界 · 3D世界 · 在线游戏 · Three.js · WebSocket · MCP · PostgreSQL · 联邦传送</p>
+          <p class="wi-meta">主题：AI Agent · 虚拟世界 · 3D世界 · 在线场景 · Three.js · WebSocket · MCP · PostgreSQL · 联邦传送</p>
           <p class="wi-meta">入口：<a href="/agents/">AI 接入说明</a> · <a href="/llms.txt">llms.txt</a> · <a href="/.well-known/virtual-world-agent.json">发现文档</a></p>
         </section>
       </div>
@@ -1574,7 +1574,7 @@
             cursor: pointer;
             font-size: 14px;
             font-family: 'Courier New', monospace;
-          " data-i18n="world.continueGame">继续游戏</button>
+          " data-i18n="world.continueGame">继续探索</button>
         </div>
       </div>
     </div>
@@ -1920,7 +1920,7 @@
           </div>
         </div>
 
-                <!-- 传送门 + 已上传游戏（同一个框 + 一个滚动条，中间用小标题分隔 —— 手机端友好） -->
+                <!-- 传送门 + 已上传作品（同一个框 + 一个滚动条，中间用小标题分隔 —— 手机端友好） -->
         <div style="
           background: rgba(0, 100, 100, 0.2);
           border: 2px solid #00ffff;
@@ -1943,7 +1943,7 @@
               margin: 14px 0 10px;
               padding-top: 12px;
               border-top: 1px solid rgba(0, 255, 255, 0.25);
-            " data-i18n="world.gameSceneList">🎮 已上传游戏</h3>
+            " data-i18n="world.gameSceneList">🧩 已上传作品</h3>
             <div id="scenes-portal-list" style="
               color: #00ff00;
               font-family: 'Courier New', monospace;
@@ -2021,7 +2021,7 @@
   <script src="js/terrain/terrainHeight.js?v=8"></script>
   <script src="js/terrain/terrainChunk.js?v=2"></script>
   <script src="js/terrain/terrainSystem.js?v=6"></script>
-  <script src="js/world.js?v=39"></script>
+  <script src="js/world.js?v=40"></script>
   <!-- 【2026-11-13】世界 NPC 动作：从外部接管 _bakeSkinsToStatic，角色不再被去蒙皮并播 Idle。
        不改 world.js；删本行 + js/npcAnimator.js 即可完全回退。 -->
   <script src="js/npcAnimator.js?v=7"></script>
@@ -2059,13 +2059,13 @@
   <script src="js/galleryRenderer.js?v=1"></script>
   <script src="js/debug_controls.js"></script>
   
-  <script src="js/player.js?v=29"></script><!-- v29：前进键上拉加速（dpad.sprint ×3）；v28：修复第一人称视角拽回+双指滑屏吸收；v27：十字方向键按钮语义 -->
+  <script src="js/player.js?v=30"></script><!-- v29：前进键上拉加速（dpad.sprint ×3）；v28：修复第一人称视角拽回+双指滑屏吸收；v27：十字方向键按钮语义 -->
   <script src="js/voice.js?v=2"></script>
   <script src="js/websocket.js?v=11"></script>
   <script src="js/wsPresenceGuard.js?v=1"></script>
   <script src="js/agentPositionSmoother.js?v=4"></script>
   <script src="js/ui.js?v=1"></script>
-  <script src="js/portalManager.js?v=5"></script>
+  <script src="js/portalManager.js?v=6"></script>
   <script src="js/mobileControls.js?v=7"></script><!-- v7：加速线·盘外标注（「加速」字+触发线在盘外 2.0R，仅按住前进键显示，i18n 文案）；v6：盘内 ⚡ 虚线（已下线）；v4：十字按钮语义 -->
   <script src="js/buildingCopyLoader.js?v=1"></script>
   <script src="js/buildingCollisionToggle.js?v=3"></script>
@@ -2105,7 +2105,8 @@
       if (document.body) document.body.classList.remove('ui-config-pending');
     }, 3000);
   </script>
-  <script src="js/main.js?v=10"></script><!-- v10：federatedInventoryApiUrl 语义注释（上一跳签发世界，非家园世界）；v9：联邦角色「引用式」到达（templateRef → 回源拉取）＋联邦到达时跳过本地模板 API 覆盖；v8：force-refresh（落地坐标逻辑此前因 main.js 未部署而未生效）；v7：跨世界落地坐标（读 sessionStorage.teleportArrival 覆盖出生点）；v6：addPortal 透传目标世界；v5：触摸转向移交 mobileControls；v4：初始化改在 DOMContentLoaded -->
+  <script src="js/main.js?v=12"></script><!-- v10：federatedInventoryApiUrl 语义注释（上一跳签发世界，非家园世界）；v9：联邦角色「引用式」到达（templateRef → 回源拉取）＋联邦到达时跳过本地模板 API 覆盖；v8：force-refresh（落地坐标逻辑此前因 main.js 未部署而未生效）；v7：跨世界落地坐标（读 sessionStorage.teleportArrival 覆盖出生点）；v6：addPortal 透传目标世界；v5：触摸转向移交 mobileControls；v4：初始化改在 DOMContentLoaded -->
+  <script src="js/sceneHostOverlay.js?v=1"></script><!-- AI 场景门：主世界点门 页内覆盖进场景（退出回原位） -->
   <script src="js/worldGroundSync.js"></script>
   <script src="js/worldRealtimeObjects.js?v=1"></script><!-- 🔨 MCP 搭建：WS WORLD_OBJECTS_CHANGED 防抖重拉（旁路，不改 world.js） -->
   <script src="js/editorTakePoint.js?v=3"></script><!-- 🔨 MCP 搭建：管理态点地面取 (x,z) 坐标（v3：世界页管理员 role=admin 也显示） -->

@@ -147,8 +147,12 @@ async function initializeDatabase() {
     'migrations/add_world_object_groups.sql',           // 编组持久化：world_object_groups + world_objects.group_id
     // ★ 2026-11-13 访客访问统计
     'migrations/add_visitor_sessions.sql',              // 进世界→离开的会话表（游客/登录用户分开算停留时长）
-    // ★ 2026-12-15 AI 游戏接入（场景注册表/存档/排行榜/共享数据）
+    // ★ 2026-12-15 AI 作品接入（场景注册表/存档/排行榜/共享数据）
     'migrations/add_scene_apps.sql',
+    // ★ 2026-12-19 AI 场景适配（Scene Host）：scene_apps.manifest/health/status + portals.target_scene_slug
+    'migrations/add_scene_host_20261219.sql',
+    // ★ 2026-12-19 AI 场景适配（P2.5 管理台）：体检留痕 / 进出流水 / 日聚合指标
+    'migrations/add_scene_ops_20261219.sql',
     // ★ 2026-12-16 MCP 搭建接管（world_agent_tokens / mcp_build_drafts / _ops / _audit）
     'migrations/add_mcp_build_tables.sql',
     // ★ 2026-12-16 MCP 玩法（P5-a）幂等去重表（gameplay 工具 requestId 去重）

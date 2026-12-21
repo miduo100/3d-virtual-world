@@ -18,7 +18,7 @@
  *   __stall.reset()           清空样本重来
  *   __stall.uninstall()       卸载全部计时壳
  *
- * 只读：不改变任何游戏逻辑，仅在原函数外层加 try/finally 计时壳，返回值原样透传。
+ * 只读：不改变任何世界逻辑，仅在原函数外层加 try/finally 计时壳，返回值原样透传。
  */
 (function () {
   'use strict';

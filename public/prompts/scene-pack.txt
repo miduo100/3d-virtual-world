@@ -1,0 +1,170 @@
+你在为「创世 Genesis」平台做一个 3D 场景或互动作品。
+
+【最终交付物】一个 zip 压缩包，能直接上传到创世后台解压运行。
+不要只给我源码目录，要给我打好包、你自己验过能跑的 zip。
+
+════ 1. 压缩包结构 ════
+
+工作目录叫 dist/，打成 <slug>.zip。zip 的根目录（或第一层文件夹）里必须有 index.html。
+
+    <slug>.zip
+    ├─ index.html            ← 入口，必须在根目录
+    ├─ genesis.scene.json    ← 场景声明，照抄第 4 节模板并填内容
+    ├─ assets/               ← 所有 js / css / 贴图 / 模型 / 音频 / 字体
+    └─ notices.txt           ← 可选：第三方素材与库的许可署名
+
+zip 里绝对不要有：node_modules/、.git/、src/、package.json、tsconfig、构建配置、源文件。
+
+════ 2. 必须构建后再打包 ════
+
+- 如果是 Vite / React / Vue / Three.js 的 npm 工程：跑 npm run build，把产出的 dist/ 整个打包。
+  确认 Vite 的 base 是相对路径（base: './'），产物里资源引用长这样才对：./assets/index-xxxx.js
+  资源路径不能以 / 开头（/assets/x.js 上传后会 404），也不能指外链 CDN。
+- 如果是纯静态（单个 html + js/css）：整目录打包即可。
+- 打包后自己解压到临时目录，双击 index.html 确认能跑，再交付。
+
+⚠️ 源码包传上去会白屏，这是最常见的失败原因。
+
+════ 3. index.html 的硬要求 ════
+
+- 画面全屏铺满，跟随 window.innerWidth / innerHeight，手机竖屏也要能用（不要写死 1920×1080）
+- 交互元素响应 pointerdown / touchstart
+- 不要 alert / prompt / 多开 window.open，不要抢焦点
+- 不用 Web Worker。如果非用不可，只能用 data: URL 形式
+  （new Worker('data:text/javascript,...')），不要用 blob: URL —— 沙箱环境会拒绝 blob worker
+- 在 <head> 里放一行 <script src="/sdk/genesis-sdk.js"></script>（平台上传时也会自动补，放了不重复）
+- 不自己写登录 / 注册 / 存档 / 联机 / WebSocket；不读 localStorage；不直接 fetch('/api/...')
+  平台能力全部走 window.Genesis（见第 5 节）
+
+════ 4. genesis.scene.json（照抄改值，别改字段名）════
+
+{
+  "genesis": "scene/1",
+  "id": "<英文小写短标识>",
+  "name": "<场景显示名>",
+  "version": "1.0.0",
+  "entry": "index.html",
+  "display": { "mode": "fullscreen" },
+  "input": { "pointer": "both" },
+  "runtime": {
+    "api": [],
+    "worker": false,
+    "wasm": false
+  },
+  "loading": { "protocol": "Genesis.loading" },
+  "quality": {
+    "tiers": ["low", "medium", "high"],
+    "default": "high"
+  },
+  "save": { "schemaVersion": 1 },
+  "network": { "mode": "sdk-realtime" },
+  "character": { "mode": "optional" },
+  "aiGenerated": true,
+  "licence": "<你的许可，如 MIT / CC0 / Proprietary>",
+  "credits": [
+    { "name": "<素材或库名>", "licence": "<许可>", "use": "<用在哪>" }
+  ]
+}
+
+字段说明（照着填，别猜）：
+- id / name：标识与显示名
+- entry：入口文件，必须是相对路径，不能含 .. ，不能指外链
+- display.mode：只能是 "fullscreen"，写别的平台会直接拒收
+- input.pointer："desktop-only"（纯键鼠）/ "touch"（纯触摸）/ "both"。桌面独占的场景在手机上会显示「请用电脑打开」
+- runtime.worker / wasm：场景真的用到了才写 true。平台据此开权限，没声明就不给
+- runtime.api：要用到平台能力就列出来（如 "storage" / "leaderboard" / "shared"）
+- quality.tiers / default：你自己支持哪几档画质、自己默认哪档。平台只把你的选择告诉玩家，不替你决定
+- save.schemaVersion：你的存档结构版本号，升级存档结构就 +1
+- network.mode：默认 "sdk-realtime"，表示接下方「同场接入」（多人一起玩是平台的核心价值）。只有你确定做纯单人、不联机时才改回 "none"
+- character.mode："optional"（平台给替身，推荐）/ "none"（不要角色）/ "full"（场景自己能吃 GLB 骨骼，v1 一般用不到 optional 就够）
+- aiGenerated / licence / credits：必填。平台会展示给玩家看（透明，不是审核）
+- credits：第三方贴图 / 模型 / 音效 / 字体都要列进去，写不清来源的素材不要用
+
+════ 5. 加载与错误协议（必做）════
+
+在作品脚本最前面：
+    const ctx = await Genesis.ready;      // 等平台完成登录、角色、场景配置
+加载过程中分阶段报进度：
+    Genesis.loading({ stage: '加载城市', progress: 0.3 });   // progress 0~1
+出错时：
+    Genesis.error('LOAD_FAILED', '城市模型没加载出来，请检查网络后重试');
+平台会把你写的这段原文显示给玩家 —— 不要吞掉错误，不要自己弹 alert。
+
+════ 6. 平台白给的能力（全部是 Promise，失败统一 reject {code, message}）════
+
+- 玩家名：ctx.user.nickname || ctx.user.username
+- 存档：await Genesis.load('main') / await Genesis.save('main', dataObj)   // 纯 JSON，<256KB
+- 排行榜：await Genesis.leaderboard.submit(score) / await Genesis.leaderboard.top({ limit: 5 })
+- 异步共享：await Genesis.shared.put(key, value) / get(key) / list({ prefix })
+- 实时同场：见下方「同场接入完整示例」—— 这是平台的核心（带人一起玩），单人场景没有价值
+- 画质事实：Genesis.quality.get() / Genesis.quality.changed(cb) —— 平台只告诉你「这是手机」
+  「切后台了」，降不降档你自己决定
+
+所有 Promise 都要 catch。SDK 完全不可用时（被单独打开、后端挂了）要能降级成纯单机继续玩。
+
+════ 6.5 同场接入（多人一起玩，默认要接）════
+
+平台唯一不可替代的能力就是「让 AI 生成的场景带人一起玩」——纯单人玩的作品，他直接去 Steam / 抖音就行。
+所以除非场景明确是纯单人，否则都接同场：两个真人进同一场景，互相能看见、能走到一起、能打字。
+
+前提（manifest 已按第 4 节默认填好）：
+  network.mode = "sdk-realtime"
+  character.mode = "optional"
+
+接入代码骨架（照抄改，别自己写 WebSocket / 联机）：
+
+    let room = null;
+    const remotes = new Map();   // playerId -> { mesh, name }
+
+    try {
+      room = await Genesis.sync.join('default', { maxPlayers: 8, stateHz: 10 });
+      room.on('joined', (d) => (d.players || []).forEach(addRemote));
+      room.on('player_joined', (p) => addRemote(p));
+      room.on('player_left', (d) => removeRemote(d.playerId));
+      room.on('state', (d) => {
+        const r = remotes.get(d.playerId);
+        if (r) { r.mesh.position.set(d.state.x, d.state.y, d.state.z); r.mesh.rotation.y = d.state.ry || 0; }
+      });
+      room.on('chat', (d) => showBubble(d.name, d.text));   // 对方说的话
+    } catch (e) { /* SDK 不可用 → 降级纯单机继续玩 */ }
+
+    function addRemote(p) {
+      // 替身：一个胶囊体 + 头顶名字标签（最简单的「另一个真人」形象）。
+      // 用你自己的渲染方式画；别用平台/别人的角色模型。
+      const mesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.3, 0.9, 4, 8), new THREE.MeshStandardMaterial({ color: 0xf0883e }));
+      const st = p.state || { x: 0, y: 0, z: 0 };
+      mesh.position.set(st.x, st.y, st.z);
+      remotes.set(p.playerId, { mesh, name: p.name });
+      scene.add(mesh);
+      // 头顶名字标签显示 p.name（用 textContent / Canvas 贴图，别拼 HTML 防 XSS）
+    }
+    function removeRemote(playerId) {
+      const r = remotes.get(playerId);
+      if (r) { scene.remove(r.mesh); remotes.delete(playerId); }
+    }
+
+    // 每帧（或 10Hz）上报自己的位置与朝向：
+    //   第一人称用相机位置，第三人称用你自己的角色位置。
+    if (room) room.send({ x: camera.position.x, y: camera.position.y, z: camera.position.z, ry: camera.rotation.y });
+
+要点：
+- 自己的位置：第一人称 = 相机坐标；第三人称 = 角色坐标。朝向 ry 用弧度。
+- 别人的替身只是「一个胶囊体 + 名字」，不是完整角色（骨骼映射是平台后面的大工程，场景别自己搞）。
+- 收到别人的 state 只做「摆放」，不要每帧重建 mesh（会卡）；进/出用 player_joined / player_left 增删。
+- 聊天 room.chat(text) / room.on('chat') —— 场景里说的话主世界广场也能听到（平台自动合并）。
+
+════ 7. 交付前自检（逐条确认并在回复里说明结果）════
+
+□ 解压 zip 后，index.html 在根目录，只有一个 index.html
+□ 资源引用全是相对路径，没有以 / 开头的
+□ zip 里没有 node_modules / .git / src / package.json
+□ 双击解压后的 index.html 能进，能玩，控制台无 error
+□ genesis.scene.json 在包根，字段名和上面模板完全一致，能被 JSON.parse
+□ 加载过程调了 Genesis.loading，能调通 Genesis.ready，出错会调 Genesis.error
+□ 接了同场（network.mode=sdk-realtime）：调了 Genesis.sync.join，每帧上报自己位置，画了别人的替身（胶囊体+名字）
+□ 场景里没有自己写的登录 / 存档 / WebSocket / fetch('/api/...')
+□ 触摸和键鼠都能操作；手机竖屏不溢出
+□ 打包体积与文件数在限制内（zip ≤ 300MB，解压 ≤ 500MB，单文件 ≤ 200MB，文件 ≤ 5000）
+□ 第三方素材都进了 credits[]
+
+最后告诉我：zip 的文件名、解压后总大小、文件数、你的画质档建议、以及任何你不确定的地方。

@@ -4,7 +4,7 @@
  */
 /**
  * 虚拟世界建筑管理器
- * 管理员可以在游戏中直接编辑建筑和对象
+ * 管理员可以在世界中直接编辑建筑和对象
  */
 
 class BuildingManager {
@@ -437,7 +437,7 @@ class BuildingManager {
     
     // 出生点（系统对象）· 2026-11-15 接入管理员编辑
     // 原先 editableObjects 只收「建筑 / 媒体 / 传送门」，出生点不在其中，
-    // 所以游戏内管理员模式点它没有反应（只能在 world_editor.html 里拖）。
+    // 所以世界内管理员模式点它没有反应（只能在 world_editor.html 里拖）。
     // 补进来后：射线可命中 → selectObject 走回退5 通用兜底 → attach gizmo
     // → 拖动结束 dragging-changed 触发 saveChanges → PUT /api/world/objects/spawn_point
     // （后端 src/routes/world.js 有 id === 'spawn_point' 专用分支，写 system_config）。

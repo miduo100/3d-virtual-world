@@ -13,7 +13,7 @@
  *   synthEntityFromPosition(...) 观察失败（如 429）时的坐标兜底：用聊天行自带坐标算距离，别把消息静默丢掉
  *   replyTemplate(...)     模板回复（BRAIN_URL 缺省时的"嘴巴"，零成本）
  *
- * 朝向口径与游戏一致（见 public/js/player.js `_faceTarget`）：
+ * 朝向口径与世界一致（见 public/js/player.js `_faceTarget`）：
  *   yaw = atan2(dx, dz)（dx/dz = 目标 − 自己），即 yaw=0 时模型朝 +Z。
  *   不同 GLB 的角色基准朝向可能差 180°，用 FACING_OFFSET_DEG 校准（默认 0）。
  */

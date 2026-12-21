@@ -307,7 +307,7 @@
     if (!u) { b.textContent = ''; b.className = 'weos-badge'; return; }
     if (isAudioUrl(u)) {
       // 站内文件没有跨域问题；外链一定要注意：试听走 <audio> 不受 CORS 限制，
-      // 但游戏运行时 soundRuntime 是 fetch + decodeAudioData，没开 CORS 就听不到。
+      // 但世界运行时 soundRuntime 是 fetch + decodeAudioData，没开 CORS 就听不到。
       if (/^(https?:)?\/\//i.test(u) && u.indexOf(location.origin) !== 0) {
         b.textContent = '⚠️ 外链音频：试听能响，进世界需对方服务器允许跨域（CORS），稳妥做法是上传到音频库';
         b.className = 'weos-badge warn';

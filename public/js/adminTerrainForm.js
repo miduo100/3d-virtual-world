@@ -257,7 +257,7 @@
     state.timer = setTimeout(drawPreview, 220);
   }
 
-  /** 俯视预览：与游戏内同一套高度函数，按地块范围采样 */
+  /** 俯视预览：与世界内同一套高度函数，按地块范围采样 */
   function drawPreview() {
     const canvas = $('atf-preview');
     if (!canvas || !window.TerrainHeight) return;

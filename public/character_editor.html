@@ -279,7 +279,7 @@ hr.div{border:none;border-top:1px solid rgba(0,255,0,0.13);margin:10px 0;}
     <div class="section">
       <div class="sec-title">外观</div>
       <div class="cg">
-        <label class="cl">角色高度（游戏单位，自动压缩模型）</label>
+        <label class="cl">角色高度（世界单位，自动压缩模型）</label>
         <div class="cr">
           <input type="range" id="glbTargetHeight" min="0.5" max="4.0" step="0.1" value="1.8" oninput="onTargetHeight(this.value)">
           <span class="vd" id="glbTargetHeightV">1.8u</span>
@@ -591,10 +591,10 @@ hr.div{border:none;border-top:1px solid rgba(0,255,0,0.13);margin:10px 0;}
 
   <div class="tab-panel" id="t-save">
     <div class="section">
-      <div class="sec-title">应用到游戏</div>
+      <div class="sec-title">应用到世界</div>
       <p style="font-size:11px;color:#666;margin-bottom:10px;">将当前配置保存到本地，进入世界时自动读取</p>
       <div class="bg">
-        <button class="btn btn-p" onclick="applyToGame()">应用到游戏</button>
+        <button class="btn btn-p" onclick="applyToGame()">应用到世界</button>
         <button class="btn btn-s" onclick="saveToServer()">保存到服务器</button>
       </div>
     </div>
@@ -2516,7 +2516,7 @@ function onBowSize(v){cfg.bow.size=parseFloat(v);document.getElementById('bowSiz
 
 function applyToGame(){
   saveToStorage();
-  showNotif('已应用到游戏');
+  showNotif('已应用到世界');
 }
 
 async function saveToServer(){

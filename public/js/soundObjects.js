@@ -6,7 +6,7 @@
  * soundObjects.js —— 音效库 ② 模型声源（S2：配置界面）
  *
  * 给场景物件挂声音：靠近才响，走远消失。
- * 本阶段只做「能填参数并保存」，游戏内真正发声要等 S3 的运行时（soundRuntime.js）。
+ * 本阶段只做「能填参数并保存」，世界内真正发声要等 S3 的运行时（soundRuntime.js）。
  *
  * 数据落点：world_objects.custom_config.audio
  *   { url, radius, minDist, volume, loop, falloff }
@@ -200,7 +200,7 @@
         '<button class="btn btn-sm" id="so-save">保存</button>' +
         '<button class="btn btn-secondary btn-sm" id="so-clear">清除</button>' +
       '</div>' +
-      '<div class="so-hint">这一版只保存配置，游戏里还不会响。真正发声要等 S3 的运行时（距离衰减 / 同时发声上限）。</div>' +
+      '<div class="so-hint">这一版只保存配置，世界里还不会响。真正发声要等 S3 的运行时（距离衰减 / 同时发声上限）。</div>' +
       '</div>';
 
     var sel = $('so-url-sel');

@@ -151,7 +151,7 @@ const NearbyBubbles = {
 
   /**
    * 玩家离场清理：移除其气泡、🎤 徽标与 speaking 记录
-   * （说话中直接关闭游戏的玩家此前会永久残留徽标+每帧 DOM 查询）
+   * （说话中直接关闭世界的玩家此前会永久残留徽标+每帧 DOM 查询）
    */
   removeFor(characterId) {
     if (!characterId) return;

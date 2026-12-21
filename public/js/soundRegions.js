@@ -14,7 +14,7 @@
  * 数据落点：system_config['ambient_pads']（JSONB 数组），零建表。
  *   单条：{ id, name, url, x, y, z, radius, volume, loop, fadeIn, enabled }
  * 读写：GET/PUT /api/sound-scenes/pads（整份列表替换）
- * 进游戏真正响起来由 soundAmbience.js 负责：玩家坐标进半径淡入，出半径淡出。
+ * 进世界真正响起来由 soundAmbience.js 负责：玩家坐标进半径淡入，出半径淡出。
  */
 (function () {
   'use strict';

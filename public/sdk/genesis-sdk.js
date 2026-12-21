@@ -1,23 +1,23 @@
 /**
- * genesis-sdk.js — AI 游戏接入 SDK（v0.1 · 2026-12-15）
- * 契约：docs/创世游戏接入规范.md §3
+ * genesis-sdk.js — AI 作品接入 SDK（v0.1 · 2026-12-15）
+ * 契约：docs/创世作品接入规范.md §3
  *
- * 用法（游戏页 <head> 里一行，必须在游戏脚本之前）：
+ * 用法（作品页 <head> 里一行，必须在作品脚本之前）：
  *   <script src="/sdk/genesis-sdk.js"></script>
  *
  * 工作方式：
  *   - 在外壳页的 sandbox iframe 里（无 allow-same-origin，拿不到登录态）：
  *     所有能力通过 postMessage 请外壳页代办（/api/scene/*）
  *   - 被单独打开（没有外壳）：Promise 全部拒绝（code=OFFLINE），ready 仍会 resolve 一个
- *     standalone 上下文 —— 游戏应降级为纯单机继续可玩
+ *     standalone 上下文 —— 作品应降级为纯单机继续可玩
  *
- * 注意：本文件是「不可信游戏页」与「平台」之间唯一的桥；任何 token / 主世界接口都不在这里出现。
+ * 注意：本文件是「不可信作品页」与「平台」之间唯一的桥；任何 token / 主世界接口都不在这里出现。
  */
 (function () {
   'use strict';
   if (window.Genesis) return;
 
-  var VERSION = '0.1.0';
+  var VERSION = '0.2.0';
   var RPC_TIMEOUT_MS = 15000;
 
   var embedded = false;
@@ -26,6 +26,7 @@
   var _seq = 0;
   var _pending = {};
   var _events = {};
+  var _syncRooms = {};      // roomId -> room（P1.5 同场）
   var _lsShim = null;      // 仅 sandbox 里 localStorage 不可用时创建
   var _ssShim = null;
 
@@ -41,7 +42,7 @@
   }
 
   // ==================== liveness: localStorage / sessionStorage 垫片 ====================
-  // sandbox iframe（不透明源）里访问 localStorage 会抛 SecurityError，很多现成游戏启动即读它。
+  // sandbox iframe（不透明源）里访问 localStorage 会抛 SecurityError，很多现成作品启动即读它。
   // 这里在 SDK 加载时（已插在 <head> 最前）换成内存实现：
   //   - localStorage 变化会防抖写回云存档槽 __ls_local（换设备/刷新可恢复，best-effort）
   //   - sessionStorage 仅内存
@@ -121,12 +122,57 @@
       delete _pending[d.id];
       if (d.ok) p.resolve(d.result);
       else p.reject(makeErr((d.error && d.error.code) || 'ERROR', (d.error && d.error.message) || '请求失败'));
+    } else if (d.kind === 'sync-event') {
+      var room = _syncRooms[d.roomId];
+      if (!room) return;
+      var ev = d.event;
+      var data = d.data || {};
+      if (ev === 'joined') {
+        room.self = data.self || null;
+        room.players = data.players || [];
+        room.maxPlayers = data.maxPlayers;
+      } else if (ev === 'player_joined') {
+        if (!room.players.some(function (x) { return x.playerId === data.playerId; })) {
+          room.players.push({ playerId: data.playerId, name: data.name, isGuest: data.isGuest, state: data.state || null });
+        }
+      } else if (ev === 'player_left') {
+        room.players = room.players.filter(function (x) { return x.playerId !== data.playerId; });
+      } else if (ev === 'state') {
+        var target = room.players.find(function (x) { return x.playerId === data.playerId; });
+        if (target) target.state = data.state;
+      }
+      var list = room._events[ev] || [];
+      for (var i = 0; i < list.length; i++) {
+        try { list[i](data); } catch (e) { /* 场景回调异常不影响 SDK */ }
+      }
     } else if (d.kind === 'event') {
       var list = _events[d.name] || [];
       for (var i = 0; i < list.length; i++) {
-        try { list[i](d.data); } catch (e) { /* 游戏回调异常不影响 SDK */ }
+        try { list[i](d.data); } catch (e) { /* 作品回调异常不影响 SDK */ }
       }
     }
+  });
+
+  // ==================== 宿主事件（加载进度 / 心跳 / 错误 / 退出） ====================
+
+  function postHost(kind, payload) {
+    if (!embedded) return;
+    try {
+      var msg = { __genesis: 1, kind: kind };
+      if (payload) for (var k in payload) if (Object.prototype.hasOwnProperty.call(payload, k)) msg[k] = payload[k];
+      window.parent.postMessage(msg, '*');
+    } catch (e) { /* ignore */ }
+  }
+
+  // 心跳独立于 rAF：场景下载大资源 / 切后台时 rAF 会停，setInterval 仍能告诉宿主「还活着」
+  var _hbState = 'loading';
+  function sendHeartbeat() { postHost('heartbeat', { state: _hbState, t: Date.now() }); }
+  setInterval(sendHeartbeat, 1000);
+  sendHeartbeat();
+
+  // Esc：指针锁状态由浏览器自己释放；回到未锁定时 SDK 上报宿主 → 宿主二次确认退出
+  window.addEventListener('keydown', function (ev) {
+    if (ev && ev.key === 'Escape') postHost('esc', { pointerLocked: !!document.pointerLockElement });
   });
 
   // ==================== 状态 ====================
@@ -160,6 +206,9 @@
 
   var ready = embedded
     ? bridgeCall('init', {}).then(function (ctx) {
+        // 握手完成即算「宿主侧已就绪」：场景若完全不报 loading 进度，宿主会在短暂宽限后直接展示画面
+        // （不判死、不催；场景若报进度，宿主以进度到 100% 为准）
+        _hbState = 'ready';
         applyContext(ctx);
         // 垫片：把上次存下的 localStorage 内容灌回来（失败忽略）
         if (_lsShim) {
@@ -202,8 +251,122 @@
     get character() { return context.character; },
     get isGuest() { return context.isGuest; },
     get standalone() { return context.standalone; },
+    get arrival() { return context.arrival; },
 
     on: on,
+
+    // -------- 加载阶段协议（Scene Host） --------
+    loading: function (info) {
+      info = info || {};
+      var p = info.progress === undefined || info.progress === null ? null : Number(info.progress);
+      if (p !== null && Number.isFinite(p)) p = Math.max(0, Math.min(1, p));
+      var stage = info.stage === undefined || info.stage === null ? '' : String(info.stage);
+      if ((p !== null && p >= 1) || /^(ready|done|完成|就绪)$/i.test(stage)) _hbState = 'ready';
+      postHost('progress', { stage: stage, progress: p });
+      emit('loading', { stage: stage, progress: p });
+    },
+
+    // 场景自己报错：宿主原文显示给玩家（不改写、不吞）
+    error: function (code, message) {
+      var c = String(code || 'ERROR');
+      var m = String(message || code || '场景发生错误');
+      postHost('scene-error', { code: c, message: m });
+      emit('error', { code: c, message: m });
+    },
+
+    // 用户手势后申请浏览器能力（全屏由场景自己决定；指针锁由场景在 canvas 上自行 requestPointerLock）
+    enter: function (opts) {
+      opts = opts || {};
+      var res = { fullscreen: false, pointerLock: false };
+      if (opts.fullscreen !== false) {
+        try {
+          var el = document.documentElement;
+          if (el && typeof el.requestFullscreen === 'function') {
+            var p = el.requestFullscreen();
+            if (p && typeof p.catch === 'function') p.catch(function () {});
+            res.fullscreen = true;
+          }
+        } catch (e) { /* ignore */ }
+      }
+      return Promise.resolve(res);
+    },
+
+    returnTo: function (opts) {
+      return rpc('exitScene', opts || {}).then(function (r) { return r || { ok: true }; });
+    },
+
+    // 画质只是事实：平台只报现实（手机 / 切后台了 / 离线了），降不降档由场景自己决定
+    quality: {
+      get: function () {
+        var ua = navigator.userAgent || '';
+        var isMobile = /Mobi|Android|iPhone|iPad|iPod/i.test(ua);
+        return {
+          platform: isMobile ? 'mobile' : 'desktop',
+          isMobile: isMobile,
+          isTouch: !!(navigator.maxTouchPoints > 0),
+          online: typeof navigator.onLine === 'boolean' ? navigator.onLine : true,
+          hidden: !!document.hidden,
+          screen: { width: window.innerWidth || 0, height: window.innerHeight || 0, dpr: window.devicePixelRatio || 1 }
+        };
+      },
+      changed: function (cb) {
+        if (typeof cb !== 'function') return function () {};
+        var fire = function () { try { cb(Genesis.quality.get()); } catch (e) { /* ignore */ } };
+        document.addEventListener('visibilitychange', fire);
+        window.addEventListener('resize', fire);
+        window.addEventListener('online', fire);
+        window.addEventListener('offline', fire);
+        return function () {
+          document.removeEventListener('visibilitychange', fire);
+          window.removeEventListener('resize', fire);
+          window.removeEventListener('online', fire);
+          window.removeEventListener('offline', fire);
+        };
+      },
+      report: function (metrics) {
+        postHost('quality-report', { metrics: metrics || {} });
+        return Promise.resolve(true);
+      }
+    },
+
+    // -------- 同场（P1.5）--------
+    // 连接由宿主壳持有场景令牌去建立；本 SDK 只做「房间对象 + postMessage 中继」。
+    // 用法：
+    //   const room = await Genesis.sync.join('default', { maxPlayers: 8 });
+    //   room.on('joined', ({ self, players }) => {});
+    //   room.on('player_joined', ({ playerId, name, state }) => {});
+    //   room.on('player_left', ({ playerId }) => {});
+    //   room.on('state', ({ playerId, state }) => {});
+    //   room.on('chat', ({ playerId, name, text }) => {});
+    //   room.send({ x, y, z, ry });   room.chat('hi');   room.leave();
+    sync: {
+      join: function (roomId, opts) {
+        roomId = String(roomId || 'default');
+        var room = {
+          id: roomId,
+          self: null,
+          players: [],
+          maxPlayers: null,
+          _events: {},
+          on: function (ev, cb) {
+            if (typeof cb !== 'function') return function () {};
+            (room._events[ev] = room._events[ev] || []).push(cb);
+            return function () {
+              var l = room._events[ev] || [];
+              var i = l.indexOf(cb);
+              if (i >= 0) l.splice(i, 1);
+            };
+          },
+          send: function (st) { return rpc('sync.send', { roomId: roomId, state: st }); },
+          chat: function (text) { return rpc('sync.chat', { roomId: roomId, text: String(text) }); },
+          leave: function () { delete _syncRooms[roomId]; return rpc('sync.leave', { roomId: roomId }); }
+        };
+        _syncRooms[roomId] = room;
+        return rpc('sync.join', { roomId: roomId, opts: opts || {} }).then(function () {
+          return room; // joined 数据稍后经 sync-event 到达，填 self/players 并触发 'joined'
+        });
+      }
+    },
 
     login: function () {
       return rpc('login', {}).then(function (res) {
@@ -282,7 +445,23 @@
       }
     },
 
-    // -------- 可选能力（v1 占位，游戏接不接都不影响） --------
+    // -------- 奖励（作品内触发 → 外壳页用户点「领取」→ 进背包） --------
+    // 作品只传 ruleKey（后台配好的奖励规则名）；奖池/次数/有效期全由服务端规则决定，作品不能指定。
+    // 返回 { pending:true, claimId, ruleKey, title, desc, expiresAt }；
+    // 这里只生成「待领取」，玩家在外壳页点一次「领取」才真正入包（游客/超次数会被拒）。
+    reward: {
+      request: function (ruleKey) {
+        if (!ruleKey || typeof ruleKey !== 'string') {
+          return Promise.reject(makeErr('BAD_REQUEST', 'reward.request 需要 ruleKey（字符串）'));
+        }
+        return rpc('reward.request', { ruleKey: String(ruleKey) }).then(function (res) {
+          emit('reward', res);
+          return res;
+        });
+      }
+    },
+
+    // -------- 可选能力（v1 占位，作品接不接都不影响） --------
     presence: {
       count: function () {
         return rpc('presence.count', {}).then(function (r) { return r && typeof r.count === 'number' ? r.count : r; });

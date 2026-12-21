@@ -732,7 +732,7 @@
   background: rgba(0, 255, 0, 0.5);
 }
 
-/* ===== 坐标调试面板预览（与真实游戏结构一致，宽高自适应）===== */
+/* ===== 坐标调试面板预览（与真实世界结构一致，宽高自适应）===== */
 .debug-panel-box {
   container-type: size;
   box-sizing: border-box;

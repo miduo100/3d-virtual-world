@@ -1,14 +1,14 @@
 /**
- * playShell.js — AI 游戏接入：外壳页逻辑（/play/<slug> 与首页=游戏时复用）
+ * playShell.js — AI 作品接入：外壳页逻辑（/play/<slug> 与首页=作品时复用）
  *
  * 职责：
  *   1. 解析当前要跑哪个场景（/play/<slug> 或 首页 active_scene）
  *   2. 未登录时显示登录/注册/游客遮罩（authMode: required | guestAllowed | none）
- *   3. 登录后用 sandbox iframe（不带 allow-same-origin）加载游戏页面 —— 游戏拿不到登录态
+ *   3. 登录后用 sandbox iframe（不带 allow-same-origin）加载作品页面 —— 作品拿不到登录态
  *   4. postMessage RPC 桥：把 window.Genesis 的每个方法翻译成 /api/scene/* 请求（场景令牌只在本页内存里）
  *   5. 传送（站内）：收到 teleport.go 后跳走
  *
- * 安全：场景令牌 / 用户信息只存在本页闭包里；发给 iframe 的只有游戏需要的只读数据。
+ * 安全：场景令牌 / 用户信息只存在本页闭包里；发给 iframe 的只有作品需要的只读数据。
  *       只接受来自当前 iframe（event.source === iframe.contentWindow）的 RPC。
  */
 (function () {
@@ -18,16 +18,33 @@
 
   var state = {
     slug: null,
-    cfg: null,        // { appId, slug, name, authMode, enabled }
+    cfg: null,        // { appId, slug, name, authMode, enabled, manifest }
     token: null,
     user: null,
     character: null,
-    isGuest: false
+    isGuest: false,
+    // Scene Host 运行时状态
+    loading: false,
+    readyShown: false,
+    errorShown: false,
+    dead: false,
+    heartbeatAt: 0,
+    gotProgress: false,
+    lastEscAt: 0,
+    retryCount: 0,
+    running: false,       // 运行态：场景已 ready（加载层已收起），与 loading 分开，避免 sceneReady 后看门狗被 state.loading=false 关掉
+    runtimeGoneAt: 0,     // 运行态心跳丢失起点（心跳恢复清零）；=0 表示当前心跳正常
+    runtimeWarned: false,  // 运行态失联提示是否已弹（避免每秒重复提示）
+    // 场景奖励待领取（作品申请 → 用户点「领取」→ 入背包）
+    pendingRewards: [],
+    rewardDismissed: {},
+    currentRewardId: null
   };
+  var host = { loadTimer: null, watchTimer: null, noProgressHide: null, loadStartedAt: 0 };
   var tokenKey = null;
   var guestIdKey = null;
   var iframe = null;
-  var pendingLogin = null; // { source, id }  游戏里调 Genesis.login() 后等外壳登录完再回复
+  var pendingLogin = null; // { source, id }  作品里调 Genesis.login() 后等外壳登录完再回复
   var questionsLoaded = false;
 
   function store(key, val) {
@@ -88,6 +105,247 @@
 
   function setMsg(text) { $('authMsg').textContent = text || ''; }
 
+  // ==================== Scene Host：加载进度 / 看门狗 / 退出 ====================
+  // 宪法：不催（活着的场景等多久都行）、不代做决定、失败隔离、错误原文显示、不吞异常。
+  // 判死只看「心跳彻底丢失」，绝不按加载时长判死。
+
+  function isEmbedded() {
+    try { return window.parent !== window && /[?&]embed=1(&|$)/.test(location.search); } catch (e) { return false; }
+  }
+
+  function manifestPointerMode() {
+    var m = state.cfg && state.cfg.manifest;
+    if (!m || typeof m !== 'object') return '';
+    return String((m.input && m.input.pointer) || m.pointer || '');
+  }
+
+  function sandboxForScene() {
+    var m = state.cfg && state.cfg.manifest;
+    var rt = (m && typeof m === 'object' && m.runtime) || {};
+    var api = Array.isArray(rt.api) ? rt.api.map(String) : [];
+    // base：允许脚本与表单；绝不加 allow-same-origin（不透明源，拿不到登录态）
+    var perms = ['allow-scripts', 'allow-forms'];
+    // 旧场景（无 manifest）保持旧行为；有 manifest 时按声明开口子
+    var wantsPointer = !m
+      || api.indexOf('pointerLock') >= 0 || api.indexOf('pointer-lock') >= 0
+      || manifestPointerMode() === 'desktop-only'
+      || (m.character && m.character.mode === 'full');
+    if (wantsPointer) perms.push('allow-pointer-lock');
+    if (api.indexOf('popups') >= 0 || api.indexOf('window.open') >= 0) perms.push('allow-popups');
+    return perms.join(' ');
+  }
+
+  function updateLoadingUi(stage, progress) {
+    var s = $('loadStage');
+    if (s) {
+      var txt = stage || '';
+      if (progress !== null && progress !== undefined && Number.isFinite(Number(progress))) {
+        txt = (txt ? txt + ' · ' : '') + Math.round(Number(progress) * 100) + '%';
+      }
+      s.textContent = txt;
+    }
+    var bar = $('loadBar');
+    if (bar) {
+      if (progress !== null && progress !== undefined && Number.isFinite(Number(progress))) {
+        bar.style.display = 'block';
+        bar.style.width = Math.round(Math.max(0, Math.min(1, Number(progress))) * 100) + '%';
+      } else {
+        bar.style.display = 'none';
+      }
+    }
+  }
+
+  function startLoadingUi() {
+    state.loading = true;
+    state.readyShown = false;
+    state.dead = false;
+    state.errorShown = false;
+    state.heartbeatAt = 0;
+    state.gotProgress = false;
+    state.running = false;
+    state.runtimeGoneAt = 0;
+    state.runtimeWarned = false;
+    hideRuntimeWarn();
+    host.noProgressHide = null;
+    host.loadStartedAt = Date.now();
+    showView('viewLoading');
+    showOverlay();
+    updateLoadingUi('等待场景启动…', null);
+    var el = $('loadElapsed');
+    if (el) el.textContent = '已等待 0 秒';
+    if (!host.loadTimer) host.loadTimer = setInterval(function () {
+      if (!state.loading) return;
+      var sec = Math.max(0, Math.round((Date.now() - host.loadStartedAt) / 1000));
+      var e = $('loadElapsed');
+      if (e) e.textContent = '已等待 ' + sec + ' 秒';
+    }, 500);
+    if (!host.watchTimer) host.watchTimer = setInterval(watchdogTick, 1000);
+  }
+
+  function watchdogTick() {
+    if (state.dead || state.errorShown) return;
+    if (!state.loading && !state.running) return; // 既不在加载也不在运行（登录层/空闲），不检查
+    if (document.hidden) return; // 切后台时两个定时器都被节流，不能按墙钟误判
+    var now = Date.now();
+    if (state.loading) {
+      // 加载态：还没 ready，心跳断了是硬故障 → 全屏错误页
+      if (state.heartbeatAt) {
+        if (now - state.heartbeatAt > 15000) {
+          markDead('场景在 15 秒内没有任何心跳（可能已崩溃、卡死或被浏览器终止）');
+        }
+      } else if (now - host.loadStartedAt > 30000) {
+        markDead('场景在 30 秒内没有启动（没有收到 SDK 心跳）；可能页面脚本没加载出来，或场景包不完整');
+      }
+    } else if (state.running) {
+      // 运行态：场景已 ready、画面可能还是好的，SDK 心跳断了不盖全屏错误页（那会毁掉可玩的画面），
+      // 改为非阻断提示 + 重试/返回，心跳恢复自动撤销。见 showRuntimeWarn / clearRuntimeWarn。
+      if (state.heartbeatAt) {
+        if (now - state.heartbeatAt > 15000) {
+          if (!state.runtimeGoneAt) state.runtimeGoneAt = state.heartbeatAt;
+          if (!state.runtimeWarned) showRuntimeWarn(now - state.runtimeGoneAt);
+        } else {
+          if (state.runtimeGoneAt || state.runtimeWarned) clearRuntimeWarn();
+        }
+      }
+    }
+  }
+
+  function markDead(reason) {
+    if (state.dead) return;
+    state.dead = true;
+    showHostError('场景没有响应', reason);
+  }
+
+  // 运行态 SDK 心跳丢失：非阻断提示，不覆盖场景画面（画面本身可能正常，只是 SDK 脚本崩了）
+  function showRuntimeWarn(goneMs) {
+    if (state.runtimeWarned) return;
+    state.runtimeWarned = true;
+    var el = $('runtimeWarn');
+    if (!el) return;
+    var sec = Math.max(0, Math.round((goneMs || 0) / 1000));
+    var t = $('runtimeWarnText');
+    if (t) t.textContent = '场景连接已中断约 ' + sec + ' 秒，画面可能已停止响应。可重试或点右上「返回」离开。';
+    el.style.display = 'flex';
+  }
+
+  function clearRuntimeWarn() {
+    state.runtimeGoneAt = 0;
+    state.runtimeWarned = false;
+    hideRuntimeWarn();
+  }
+
+  function hideRuntimeWarn() {
+    var el = $('runtimeWarn');
+    if (el) el.style.display = 'none';
+  }
+
+  function showHostError(title, detail) {
+    state.loading = false;
+    state.running = false;
+    state.errorShown = true;
+    clearRuntimeWarn();
+    showOverlay();
+    showView('viewError');
+    var t = $('errorText');
+    if (t) t.textContent = (title || '场景出错了') + (detail ? '\n' + detail : '');
+  }
+
+  function sceneReady() {
+    if (state.readyShown) return;
+    state.readyShown = true;
+    state.loading = false;
+    state.running = true;        // 进入运行态：看门狗继续查心跳，但失联改为非阻断提示
+    state.runtimeGoneAt = 0;
+    hideOverlay();
+    updateHud();
+  }
+
+  function exitScene() {
+    // 标记「回流」：退出场景回主世界。用独立 HTTP 通道（不依赖 WS leave 时序），
+    // 供后台「数据」页签统计回流率（returned_to_world）。
+    if (state.token) {
+      try { apiFetch('/api/scene/return', { method: 'POST' }).catch(function () { /* ignore */ }); } catch (e) { /* ignore */ }
+    }
+    if (sceneWs) {
+      try { sceneWs.send(JSON.stringify({ type: 'leave' })); } catch (e) { /* ignore */ }
+      try { sceneWs.close(); } catch (e) { /* ignore */ }
+      sceneWs = null;
+    }
+    try { if (iframe) iframe.src = 'about:blank'; } catch (e) { /* ignore */ }
+    state.running = false;   // 退出后停止运行态心跳检查，避免嵌入式模式下 about:blank 触发失联误报
+    state.loading = false;
+    clearRuntimeWarn();
+    if (isEmbedded()) {
+      try { window.parent.postMessage({ __genesisHost: 1, kind: 'exit', slug: state.slug }, '*'); } catch (e) { /* ignore */ }
+    } else {
+      location.href = '/world';
+    }
+  }
+
+  function askExit() {
+    if (window.confirm('退出当前场景并返回主世界？')) exitScene();
+  }
+
+  function handleEsc(d) {
+    // 带指针锁的那一次 Esc 只是浏览器释放指针锁，不算「确认退出」
+    if (d && d.pointerLocked) { state.lastEscAt = 0; return; }
+    var now = Date.now();
+    if (now - (state.lastEscAt || 0) < 2500) {
+      state.lastEscAt = 0;
+      askExit();
+    } else {
+      state.lastEscAt = now;
+      showToast('再按一次 Esc 退出场景并返回主世界');
+    }
+  }
+
+  // ==================== P1.5 同场：场景房间 WS 中继（token 只留壳里） ====================
+  // 场景 iframe 拿不到场景令牌（不透明源），所以 /ws/scene 这条连接由宿主壳持有 token 去连，
+  // 服务端消息经 postMessage 转成 sync-event 发给 iframe；iframe 的 SDK 再按 roomId 分发。
+  var sceneWs = null;
+  var sceneWsRoom = null;
+  var sceneWsPending = []; // 连接建立前排队的 join 请求
+
+  function sceneWsUrl() {
+    var proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    return proto + location.host + '/ws/scene?token=' + encodeURIComponent(state.token || '');
+  }
+
+  function ensureSceneWs() {
+    if (sceneWs && (sceneWs.readyState === WebSocket.OPEN || sceneWs.readyState === WebSocket.CONNECTING)) return;
+    try { sceneWs = new WebSocket(sceneWsUrl()); } catch (e) { sceneWs = null; return; }
+    sceneWs.onopen = function () {
+      for (var i = 0; i < sceneWsPending.length; i++) {
+        var j = sceneWsPending[i];
+        sceneWsRoom = j.roomId;
+        sceneWsSend({ type: 'join', payload: { roomId: j.roomId, opts: j.opts || {} } });
+        reply(j.source, j.id, true, { ack: true });
+      }
+      sceneWsPending.length = 0;
+    };
+    sceneWs.onmessage = function (ev) {
+      var d;
+      try { d = JSON.parse(ev.data); } catch (e) { return; }
+      sendToScene('sync-event', { roomId: sceneWsRoom, event: d.type, data: d.payload || {} });
+    };
+    sceneWs.onclose = function () { sceneWs = null; sceneWsPending.length = 0; };
+    sceneWs.onerror = function () { try { if (sceneWs) sceneWs.close(); } catch (e) { /* ignore */ } sceneWs = null; sceneWsPending.length = 0; };
+  }
+
+  function sceneWsSend(obj) {
+    if (!sceneWs || sceneWs.readyState !== WebSocket.OPEN) return false;
+    try { sceneWs.send(JSON.stringify(obj)); return true; } catch (e) { return false; }
+  }
+
+  function sendToScene(kind, payload) {
+    if (!iframe) return;
+    try {
+      var msg = { __genesis: 1, kind: kind };
+      if (payload) for (var k in payload) if (Object.prototype.hasOwnProperty.call(payload, k)) msg[k] = payload[k];
+      iframe.contentWindow.postMessage(msg, '*');
+    } catch (e) { /* ignore */ }
+  }
+
   // ==================== 启动 ====================
 
   async function boot() {
@@ -107,16 +365,16 @@
       try {
         pub = await apiFetch('/api/scene/public/' + enc(slug), { auth: false });
       } catch (e) {
-        if (e.code === 'NOT_FOUND') return showFatal('这个游戏不存在或已删除');
-        return showFatal('无法读取游戏配置：' + e.message);
+        if (e.code === 'NOT_FOUND') return showFatal('这个作品不存在或已删除');
+        return showFatal('无法读取作品配置：' + e.message);
       }
       state.cfg = pub.scene;
       document.title = state.cfg.name + ' · 创世';
       $('sceneName').textContent = state.cfg.name;
 
-      if (!state.cfg.enabled) return showFatal('这个游戏已停用');
+      if (!state.cfg.enabled) return showFatal('这个作品已停用');
 
-      // 联邦到达：/?teleport=true&token=<联邦令牌> → 换成场景会话（成功就直接进游戏）
+      // 联邦到达：/?teleport=true&token=<联邦令牌> → 换成场景会话（成功就直接进作品）
       try {
         var _qs = new URLSearchParams(location.search);
         if (_qs.get('teleport') === 'true' && _qs.get('token')) {
@@ -189,7 +447,7 @@
     showView('viewAuth');
     setMsg('');
     var mode = state.cfg.authMode || 'guestAllowed';
-    $('sceneSub').textContent = mode === 'required' ? '该游戏需要登录后进入' : '登录后进入游戏，或使用游客身份';
+    $('sceneSub').textContent = mode === 'required' ? '该作品需要登录后进入' : '登录后进入作品，或使用游客身份';
     $('guestBox').style.display = mode === 'required' ? 'none' : 'block';
     setTab('login');
   }
@@ -237,7 +495,7 @@
     state.isGuest = !!(user && user.guest);
   }
 
-  // 在外壳页登录/注册成功后，把主世界登录态也写进同源 localStorage（/world 与其它游戏免重复登录）
+  // 在外壳页登录/注册成功后，把主世界登录态也写进同源 localStorage（/world 与其它作品免重复登录）
   function saveMainSession(res) {
     try {
       if (res && res.mainToken) store('token', res.mainToken);
@@ -279,10 +537,13 @@
     state.user = null;
     state.character = null;
     state.isGuest = false;
+    state.pendingRewards = [];
+    state.rewardDismissed = {};
+    renderRewardBar();
     store(tokenKey, null);
-    // 退出登录 = 所有游戏一起退：清掉本浏览器所有场景令牌（否则切到去过的游戏会被旧场景令牌自动登进去）
+    // 退出登录 = 所有作品一起退：清掉本浏览器所有场景令牌（否则切到去过的作品会被旧场景令牌自动登进去）
     try { Object.keys(localStorage).forEach(function (k) { if (k.indexOf('gs_token_') === 0) localStorage.removeItem(k); }); } catch (e) { /* ignore */ }
-    // 同源单点登录：退出游戏 = 退出主世界（清主世界令牌），否则换个游戏又自动登进去了
+    // 同源单点登录：退出作品 = 退出主世界（清主世界令牌），否则换个作品又自动登进去了
     store('token', null);
     store('userId', null);
     store('characterId', null);
@@ -296,7 +557,7 @@
     showAuth();
   }
 
-  // ==================== 进入游戏 ====================
+  // ==================== 进入作品 ====================
 
   function updateHud() {
     var name = state.user ? (state.user.nickname || state.user.username) : '玩家';
@@ -305,18 +566,22 @@
   }
 
   function enterGame() {
-    hideOverlay();
-    updateHud();
+    // 先盖加载层再装 iframe：场景资源再多、再慢也先看到「已等待 X 秒 + 放弃」，
+    // 而不是白屏/主世界画面 —— 加载层收起由场景进度（progress=1）或首心跳兜底决定。
+    startLoadingUi();
+    refreshPendingRewards();
     if (!iframe) {
       iframe = $('gameFrame');
-      iframe.setAttribute(
-        'sandbox',
-        'allow-scripts allow-forms allow-pointer-lock allow-popups'
-      );
-      iframe.setAttribute('allow', 'fullscreen; pointer-lock');
-      iframe.src = '/scenes/' + enc(state.slug) + '/index.html';
     }
+    iframe.setAttribute('sandbox', sandboxForScene());
+    iframe.setAttribute('allow', 'fullscreen; pointer-lock');
     iframe.style.display = 'block';
+    iframe.src = '/scenes/' + enc(state.slug) + '/index.html' + (state.retryCount ? '?retry=' + state.retryCount : '');
+  }
+
+  function retryScene() {
+    state.retryCount = (state.retryCount || 0) + 1;
+    enterGame();
   }
 
   function buildInitPayload() {
@@ -354,9 +619,55 @@
 
   window.addEventListener('message', function (ev) {
     var d = ev.data;
-    if (!d || typeof d !== 'object' || d.__genesis !== 1 || d.kind !== 'rpc') return;
+    if (!d || typeof d !== 'object' || d.__genesis !== 1) return;
     if (!iframe || ev.source !== iframe.contentWindow) return;
-    handleRpc(d.id, d.method, d.params || {}, ev.source);
+
+    if (d.kind === 'rpc') {
+      handleRpc(d.id, d.method, d.params || {}, ev.source);
+      return;
+    }
+
+    if (d.kind === 'progress') {
+      state.heartbeatAt = Date.now();
+      if (state.runtimeGoneAt || state.runtimeWarned) clearRuntimeWarn(); // 心跳恢复，撤销运行态失联提示
+      state.gotProgress = true;
+      var prog = d.progress === null || d.progress === undefined ? null : Number(d.progress);
+      updateLoadingUi(String(d.stage || ''), prog);
+      if ((prog !== null && Number.isFinite(prog) && prog >= 1) || /^(ready|done|完成|就绪)$/i.test(String(d.stage || ''))) {
+        sceneReady();
+      }
+      return;
+    }
+
+    if (d.kind === 'heartbeat') {
+      state.heartbeatAt = Date.now();
+      if (state.runtimeGoneAt || state.runtimeWarned) clearRuntimeWarn(); // 心跳恢复，撤销运行态失联提示
+      // 场景压根没报 loading 进度：SDK 握手完成后给 3 秒宽限，仍无进度就收起加载层
+      // （不判死、不催；真卡住会由后续心跳丢失触发看门狗）
+      if (d.state === 'ready' && !state.readyShown && !state.gotProgress && !state.errorShown) {
+        if (!host.noProgressHide) {
+          host.noProgressHide = setTimeout(function () {
+            if (!state.readyShown && !state.gotProgress && !state.errorShown && !state.dead) sceneReady();
+          }, 3000);
+        }
+      }
+      return;
+    }
+
+    if (d.kind === 'scene-error') {
+      // 场景自己报的错：原文显示，不改写成平台统一的「加载失败」
+      showHostError('场景报告错误' + (d.code ? '（' + String(d.code) + '）' : ''), String(d.message || '场景未提供错误说明'));
+      return;
+    }
+
+    if (d.kind === 'esc') {
+      handleEsc(d);
+      return;
+    }
+
+    if (d.kind === 'quality-report') {
+      return; // 场景自报的画质事实：只接收，不据此下命令
+    }
   });
 
   async function handleRpc(id, method, params, source) {
@@ -383,6 +694,17 @@
         case 'save': {
           var r1 = await apiFetch('/api/scene/saves/' + enc(String(params.slot)), { method: 'PUT', body: params.data });
           reply(source, id, true, { slot: r1.slot, updatedAt: r1.updatedAt, version: r1.version });
+          // 保存后顺手查一次待领取奖励（作品申请过奖励时，保存后给用户一个领取入口）
+          refreshPendingRewards();
+          return;
+        }
+        case 'reward.request': {
+          var rw = await apiFetch('/api/scene/rewards/request', { method: 'POST', body: { ruleKey: String(params.ruleKey || '') } });
+          upsertPendingReward(rw);
+          reply(source, id, true, {
+            pending: true, claimId: rw.claimId, ruleKey: rw.ruleKey, title: rw.title,
+            desc: rw.desc || null, expiresAt: rw.expiresAt, deduped: !!rw.deduped
+          });
           return;
         }
         case 'load': {
@@ -434,6 +756,52 @@
         case 'shared.list': {
           var r10 = await apiFetch('/api/scene/shared?prefix=' + enc(params.prefix || '') + '&limit=' + enc(String(params.limit || 50)));
           reply(source, id, true, r10.items || []);
+          return;
+        }
+
+        case 'exitScene': {
+          reply(source, id, true, { ok: true });
+          setTimeout(function () { exitScene(); }, 60);
+          return;
+        }
+
+        case 'sync.join': {
+          if (!state.token) { reply(source, id, false, { code: 'AUTH_REQUIRED', message: '未登录，无法加入同场房间' }); return; }
+          var _roomId = String(params.roomId || 'default');
+          ensureSceneWs();
+          if (!sceneWs) {
+            reply(source, id, false, { code: 'OFFLINE', message: '同场服务不可用，请稍后重试' });
+            return;
+          }
+          if (sceneWs.readyState === WebSocket.OPEN) {
+            sceneWsRoom = _roomId;
+            sceneWsSend({ type: 'join', payload: { roomId: _roomId, opts: params.opts || {} } });
+            reply(source, id, true, { ack: true });
+          } else {
+            // CONNECTING：排队，onopen 后补发
+            sceneWsPending.push({ source: source, id: id, roomId: _roomId, opts: params.opts || {} });
+          }
+          return;
+        }
+        case 'sync.leave': {
+          sceneWsSend({ type: 'leave' });
+          reply(source, id, true, { ok: true });
+          return;
+        }
+        case 'sync.send': {
+          if (!sceneWsSend({ type: 'state', payload: { state: params.state } })) {
+            reply(source, id, false, { code: 'OFFLINE', message: '尚未加入同场房间' });
+            return;
+          }
+          reply(source, id, true, { ok: true });
+          return;
+        }
+        case 'sync.chat': {
+          if (!sceneWsSend({ type: 'chat', payload: { text: params.text } })) {
+            reply(source, id, false, { code: 'OFFLINE', message: '尚未加入同场房间' });
+            return;
+          }
+          reply(source, id, true, { ok: true });
           return;
         }
 
@@ -692,7 +1060,7 @@
         html += '<div class="panel-item"><div><b>' + esc(sc.name) + '</b><small>' + esc(sc.slug) + '</small></div>' +
           '<button class="panel-btn" type="button" data-tp-scene="' + esc(sc.slug) + '">传送</button></div>';
       });
-      if (!(opt.scenes || []).length) html += '<div class="panel-empty">本世界暂无其它已上传的游戏</div>';
+      if (!(opt.scenes || []).length) html += '<div class="panel-empty">本世界暂无其它已上传的作品</div>';
 
       html += '<div class="panel-sub">跨世界（联邦）（' + (opt.worlds || []).length + '）</div>';
       if (!(opt.worlds || []).length) {
@@ -719,6 +1087,90 @@
       panelMsg(e.message || '传送失败');
     }
   }
+
+  // ==================== 场景奖励：待领取条（作品申请 → 用户点「领取」→ 入背包） ====================
+  // 作品（不可信）只能申请；这里展示 + 用户点击后才调 claim，服务端认领券写 player_inventory。
+
+  function upsertPendingReward(r) {
+    if (!r || !r.claimId) return;
+    for (var i = 0; i < state.pendingRewards.length; i++) {
+      if (state.pendingRewards[i].claimId === r.claimId) {
+        state.pendingRewards[i] = Object.assign({}, state.pendingRewards[i], r);
+        renderRewardBar();
+        return;
+      }
+    }
+    state.pendingRewards.push(r);
+    renderRewardBar();
+  }
+
+  function visiblePendingRewards() {
+    return state.pendingRewards.filter(function (x) { return !state.rewardDismissed[x.claimId]; });
+  }
+
+  function renderRewardBar() {
+    var bar = $('rewardBar');
+    if (!bar) return;
+    var list = visiblePendingRewards();
+    if (!list.length) {
+      bar.style.display = 'none';
+      state.currentRewardId = null;
+      return;
+    }
+    var next = list[0];
+    state.currentRewardId = next.claimId;
+    $('rewardBarText').textContent = '🎁 ' + (next.title || '奖励') + ' 待领取' + (list.length > 1 ? '（共 ' + list.length + ' 个）' : '');
+    var btn = $('rewardBarClaim');
+    if (btn) { btn.disabled = false; btn.textContent = '领取'; }
+    bar.style.display = 'flex';
+  }
+
+  async function refreshPendingRewards() {
+    if (!state.token || state.isGuest) {
+      state.pendingRewards = [];
+      renderRewardBar();
+      return;
+    }
+    try {
+      var r = await apiFetch('/api/scene/rewards/pending');
+      state.pendingRewards = (r && r.items) || [];
+      renderRewardBar();
+    } catch (e) { /* 查询失败不影响作品 */ }
+  }
+
+  async function claimReward(claimId) {
+    if (!claimId) return;
+    var btn = $('rewardBarClaim');
+    if (btn) { btn.disabled = true; btn.textContent = '领取中…'; }
+    try {
+      var r = await apiFetch('/api/scene/rewards/' + enc(claimId) + '/claim', { method: 'POST', body: {} });
+      state.pendingRewards = state.pendingRewards.filter(function (x) { return x.claimId !== claimId; });
+      renderRewardBar();
+      var nm = (r.item && r.item.rewardName) || r.title || '奖励';
+      showToast('🎉 已领取「' + nm + '」，已放入背包 🎒');
+      var invPage = document.getElementById('inventory-page');
+      if (invPage && invPage.style.display === 'flex') loadInventoryData();
+    } catch (e) {
+      if (btn) { btn.disabled = false; btn.textContent = '领取'; }
+      if (e && (e.code === 'CLAIM_EXPIRED' || e.code === 'NOT_FOUND')) {
+        state.pendingRewards = state.pendingRewards.filter(function (x) { return x.claimId !== claimId; });
+        renderRewardBar();
+        refreshPendingRewards();
+      }
+      showToast('领取失败：' + ((e && e.message) || e));
+    }
+  }
+
+  function dismissReward(claimId) {
+    if (!claimId) return;
+    state.rewardDismissed[claimId] = true;
+    renderRewardBar();
+  }
+
+  var _rbClaim = $('rewardBarClaim');
+  if (_rbClaim) _rbClaim.addEventListener('click', function () { claimReward(state.currentRewardId); });
+  var _rbLater = $('rewardBarLater');
+  if (_rbLater) _rbLater.addEventListener('click', function () { dismissReward(state.currentRewardId); });
 
   $('hudBag').addEventListener('click', openInventoryPage);
   $('hudTeleport').addEventListener('click', openTeleportPanel);
@@ -897,6 +1349,11 @@
   }
 
   $('hudUser').addEventListener('click', openProfilePanel);
+  var _hudBack = $('hudBack'); if (_hudBack) _hudBack.addEventListener('click', askExit);
+  var _giveUp = $('giveUpBtn'); if (_giveUp) _giveUp.addEventListener('click', askExit);
+  var _errRetry = $('errRetry'); if (_errRetry) _errRetry.addEventListener('click', retryScene);
+  var _errBack = $('errBack'); if (_errBack) _errBack.addEventListener('click', exitScene);
+  var _rwRetry = $('runtimeWarnRetry'); if (_rwRetry) _rwRetry.addEventListener('click', function () { clearRuntimeWarn(); retryScene(); });
   (function bindProfilePanel() {
     var b = document.getElementById('profile-close-btn'); if (b) b.addEventListener('click', closeProfilePanel);
     b = document.getElementById('back-to-world-btn'); if (b) b.addEventListener('click', closeProfilePanel);

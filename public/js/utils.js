@@ -46,7 +46,7 @@ function saveToStorage() { localStorage.setItem('charEditorConfig', JSON.stringi
 // 从本地存储加载
 function loadFromStorage() { try { const s = localStorage.getItem('charEditorConfig'); if (s) Object.assign(cfg, JSON.parse(s)); } catch (e) { } }
 
-// 应用到游戏
+// 应用到世界
 function applyToGame() {
   localStorage.setItem('selectedTemplateId', cfg.templateId || '');
   localStorage.setItem('selectedTemplateGlbUrl', cfg.glbUrl || '');
@@ -63,7 +63,7 @@ function applyToGame() {
   localStorage.setItem('selectedTemplateCalibration', JSON.stringify(cfg.calibrationConfig || {}));
   localStorage.setItem('selectedTemplateFitConfig', JSON.stringify(cfg.fitConfig || {}));
   localStorage.setItem('charEditorConfig', JSON.stringify(cfg));
-  showNotif('🎮 已应用到游戏，进入世界时生效');
+  showNotif('已应用到世界，进入世界时生效');
 }
 
 // 保存到服务器

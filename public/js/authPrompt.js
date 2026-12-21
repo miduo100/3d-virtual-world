@@ -79,7 +79,7 @@
     overlay.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !$ok.disabled) $ok.click();
       if (e.key === 'Escape') cancel();   // 与取消按钮同一路径：关弹窗 + 结束 Promise
-      // 阻止游戏快捷键（WASD/空格等）落到世界页
+      // 阻止世界快捷键（WASD/空格等）落到世界页
       e.stopPropagation();
     });
 

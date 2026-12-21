@@ -25,7 +25,7 @@ router.get('/ad-slots', async (req, res) => {
   }
 });
 
-// GET /api/shop/ad-slots/active  获取当前有效的广告位（供游戏世界渲染）
+// GET /api/shop/ad-slots/active  获取当前有效的广告位（供世界渲染）
 router.get('/ad-slots/active', async (req, res) => {
   try {
     const result = await query(

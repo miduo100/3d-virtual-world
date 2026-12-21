@@ -14,6 +14,7 @@
 const url = require('url');
 
 const AGENT_WS_PATH = '/ws/agent';
+const SCENE_WS_PATH = '/ws/scene';
 
 /**
  * upgrade 路由入口
@@ -42,6 +43,18 @@ function handleUpgrade(request, socket, head) {
     return;
   }
 
+  if (pathname === SCENE_WS_PATH) {
+    try {
+      const sceneWs = require('./sceneWsServer');
+      sceneWs.handleUpgrade(request, socket, head);
+    } catch (err) {
+      console.error('[upgradeRouter] sceneWs 加载失败:', err.message);
+      try { socket.write('HTTP/1.1 500 Internal Server Error\r\n\r\n'); } catch (e) {}
+      socket.destroy();
+    }
+    return;
+  }
+
   // 兜底：所有非 /ws/agent 路径 → 人类 WS（含根路径 /，浏览器 CONFIG.WS_URL 无路径）
   try {
     const wsServer = require('./wsServer');
@@ -62,3 +75,4 @@ function handleUpgrade(request, socket, head) {
 
 module.exports = handleUpgrade;
 module.exports.AGENT_WS_PATH = AGENT_WS_PATH;
+module.exports.SCENE_WS_PATH = SCENE_WS_PATH;

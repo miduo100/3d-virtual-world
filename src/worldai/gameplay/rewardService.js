@@ -20,18 +20,29 @@ function bad(code, reason, extra) {
 
 /**
  * 原子认领一条兑换码。
+ * @param {object} o { codeId?, poolKey?, poolId?, forUserId?, writeInventory?, client? }
+ *   client：可选，传入外部事务连接（调用方自己 BEGIN/COMMIT，本函数不再开关事务、不 release）
  * @returns {ok, code:{id,code,reward_name,...}|null, reason?}
  */
 async function claimCode(o) {
   const p = o || {};
-  const client = await pool.connect();
+  const external = p.client || null;
+  const own = !external;
+  const client = external || await pool.connect();
+  const rollback = async () => { if (own) { try { await client.query('ROLLBACK'); } catch (e) { /* 已回滚 */ } } };
   try {
-    await client.query('BEGIN');
+    if (own) await client.query('BEGIN');
     let sel, args;
     if (p.codeId) {
       sel = `SELECT * FROM reward_codes WHERE id=$1 AND is_claimed=FALSE
               AND (expires_at IS NULL OR expires_at > NOW()) FOR UPDATE SKIP LOCKED`;
       args = [String(p.codeId)];
+    } else if (p.poolId) {
+      sel = `SELECT * FROM reward_codes
+              WHERE pool_id=$1 AND is_claimed=FALSE
+                AND (expires_at IS NULL OR expires_at > NOW())
+              ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED`;
+      args = [String(p.poolId)];
     } else if (p.poolKey) {
       sel = `SELECT rc.* FROM reward_codes rc JOIN reward_pools rp ON rp.id = rc.pool_id
               WHERE rp.pool_name=$1 AND rc.is_claimed=FALSE
@@ -39,12 +50,12 @@ async function claimCode(o) {
               ORDER BY rc.created_at ASC LIMIT 1 FOR UPDATE OF rc SKIP LOCKED`;
       args = [String(p.poolKey)];
     } else {
-      await client.query('ROLLBACK');
-      return bad('CODE_SOURCE_REQUIRED', '必须给 codeId 或 poolKey');
+      await rollback();
+      return bad('CODE_SOURCE_REQUIRED', '必须给 codeId / poolKey / poolId');
     }
     const found = await client.query(sel, args);
     if (!found.rows.length) {
-      await client.query('ROLLBACK');
+      await rollback();
       return { ok: true, code: null, reason: '池中无可用兑换码（未领取/未过期）' };
     }
     const row = found.rows[0];
@@ -62,13 +73,13 @@ async function claimCode(o) {
       );
       invId = inv.rows.length ? inv.rows[0].id : null;
     }
-    await client.query('COMMIT');
+    if (own) await client.query('COMMIT');
     return { ok: true, code: upd.rows[0], inventoryId: invId, reserved: !p.forUserId };
   } catch (e) {
-    try { await client.query('ROLLBACK'); } catch (e2) { /* 已回滚 */ }
+    await rollback();
     return bad('CLAIM_FAILED', '认领兑换码失败：' + e.message);
   } finally {
-    client.release();
+    if (own) client.release();
   }
 }
 

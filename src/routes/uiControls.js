@@ -10,7 +10,7 @@ const { authenticateAdminToken, logAdminAction } = require('../middleware/adminA
 // ==================== 公开API (无需管理员权限) ====================
 
 /**
- * 获取前端UI配置 (公开接口，供游戏页面调用)
+ * 获取前端UI配置 (公开接口，供页面调用)
  * GET /api/ui-controls/public/config
  */
 router.get('/config', async (req, res) => {

@@ -1,0 +1,18 @@
+{
+  "genesis": "scene/1",
+  "id": "starter-scene",
+  "name": "场景模板（starter）",
+  "version": "1.0.0",
+  "entry": "index.html",
+  "display": { "mode": "fullscreen" },
+  "input": { "pointer": "both" },
+  "runtime": { "api": ["sdk-realtime"], "worker": false, "wasm": false },
+  "loading": { "protocol": "Genesis.loading" },
+  "quality": { "tiers": ["high", "low"], "default": "high" },
+  "save": { "schemaVersion": 1 },
+  "network": { "mode": "sdk-realtime" },
+  "character": { "mode": "optional" },
+  "aiGenerated": false,
+  "licence": "MIT",
+  "credits": []
+}

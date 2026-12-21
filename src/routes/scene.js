@@ -3,9 +3,9 @@
  * 如需获取软件授权请联系：888@miduo100.com / 15660440944
  */
 /**
- * routes/scene.js — AI 游戏接入：/api/scene/* 场景网关
+ * routes/scene.js — AI 作品接入：/api/scene/* 场景网关
  *
- * 契约见 docs/创世游戏接入规范.md §3 / §4.2；实现约定：
+ * 契约见 docs/创世作品接入规范.md §3 / §4.2；实现约定：
  *   - 公开：GET /active、GET /public/:slug、POST /auth/login|register|guest|logout
  *   - 其余全部要场景令牌（Authorization: Bearer <sceneToken>），由 authenticateSceneToken 把关
  *   - appId 一律从场景令牌取（不接受客户端传），防越权读别的场景
@@ -18,7 +18,7 @@ const jwt = require('jsonwebtoken');
 const { v4: uuidv4 } = require('uuid');
 const router = express.Router();
 
-const { query } = require('../database/db');
+const { query, pool } = require('../database/db');
 const { getFederationSystem } = require('./federation');
 const { findOrCreateFederatedUser } = require('../services/federationUserProvisioner');
 const sceneStore = require('../services/sceneStore');
@@ -79,7 +79,7 @@ function guestUser(guestId) {
 }
 
 function publicScene(scene) {
-  return { appId: scene.appId, slug: scene.slug, name: scene.name, authMode: scene.authMode, enabled: scene.enabled };
+  return { appId: scene.appId, slug: scene.slug, name: scene.name, authMode: scene.authMode, enabled: scene.enabled, manifest: scene.manifest || null };
 }
 
 async function displayNameOf(sceneUser) {
@@ -110,12 +110,12 @@ router.get('/public/:slug', asyncRoute(async (req, res) => {
   res.json({ success: true, scene: publicScene(scene) });
 }));
 
-/** 已上传且启用的游戏列表（公开：主世界「传送门管理系统」/ 游戏外壳传送面板用） */
+/** 已上传且启用的作品列表（公开：主世界「传送门管理系统」/ 作品外壳传送面板用） */
 router.get('/list', asyncRoute(async (req, res) => {
   const scenes = await sceneStore.listScenes();
   res.json({
     success: true,
-    scenes: scenes.filter((s) => s.enabled).map((s) => ({ slug: s.slug, name: s.name, url: '/play/' + s.slug })),
+    scenes: scenes.filter((s) => s.enabled).map((s) => ({ slug: s.slug, name: s.name, url: '/play/' + s.slug, kind: (s.meta && s.meta.kind) || 'game' })),
   });
 }));
 
@@ -207,7 +207,7 @@ router.post('/auth/guest', asyncRoute(async (req, res) => {
   if (!appId) return fail(res, 400, 'BAD_REQUEST', '缺少场景');
   const scene = await sceneStore.getSceneByAppId(String(appId));
   if (!scene || !scene.enabled) return fail(res, 404, 'NOT_FOUND', '场景不存在或已停用');
-  if (scene.authMode === 'required') return fail(res, 403, 'AUTH_REQUIRED', '该游戏需要登录后才能进入');
+  if (scene.authMode === 'required') return fail(res, 403, 'AUTH_REQUIRED', '该作品需要登录后才能进入');
 
   const gid = isGuestId(guestId) ? guestId : guestIdOf();
   const token = issueSceneToken({ userId: gid, appId: scene.appId, guest: true });
@@ -394,6 +394,203 @@ router.get('/inventory', asyncRoute(async (req, res) => {
   // 返回与主世界 GET /api/inventory/bag/:userId 完全同款的字段（reward_name/is_used/acquired_at/code/platform_url），
   // 外壳页直接复用主世界的背包 UI，零字段转换
   res.json({ success: true, items: r.rows });
+}));
+
+// ---------------- 场景奖励（作品申请 → 外壳页用户点「领取」→ 入背包） ----------------
+// 契约：docs/创世作品接入规范.md「奖励」
+//   作品（不可信）只能调 Genesis.reward.request(ruleKey)：服务端按后台规则建「待领取」(pending)，
+//   不碰券、不写背包；用户在外壳页点一次「领取」后调 claim，才原子认领一张券写 player_inventory。
+
+const RULE_KEY_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+const CLAIM_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_PENDING_PER_USER = 20;
+
+function pubClaim(row, rule) {
+  return {
+    claimId: row.id,
+    ruleKey: row.rule_key,
+    title: (rule && rule.title) || row.rule_key,
+    desc: (rule && rule.desc_text) || null,
+    status: row.status,
+    claimNo: row.claim_no,
+    expiresAt: row.expires_at,
+  };
+}
+
+/** 我的待领取奖励（外壳页进入 / 保存后调用；游客为空） */
+router.get('/rewards/pending', asyncRoute(async (req, res) => {
+  if (req.sceneUser.guest) return res.json({ success: true, items: [] });
+  const appId = req.sceneApp.appId;
+  const userId = req.sceneUser.id;
+  await query(
+    `UPDATE scene_reward_claims SET status='expired'
+      WHERE app_id=$1 AND user_id=$2 AND status='pending' AND expires_at <= NOW()`,
+    [appId, userId]
+  );
+  const r = await query(
+    `SELECT c.*, r.title, r.desc_text
+       FROM scene_reward_claims c
+       JOIN scene_reward_rules r ON r.id = c.rule_id
+      WHERE c.app_id=$1 AND c.user_id=$2 AND c.status='pending' AND c.expires_at > NOW()
+      ORDER BY c.created_at ASC
+      LIMIT $3`,
+    [appId, userId, MAX_PENDING_PER_USER]
+  );
+  res.json({
+    success: true,
+    items: r.rows.map((row) => pubClaim(row, { title: row.title, desc_text: row.desc_text })),
+  });
+}));
+
+/** 作品内触发奖励：只建/复用 pending（幂等），不写背包 */
+router.post('/rewards/request', asyncRoute(async (req, res) => {
+  if (req.sceneUser.guest) return fail(res, 403, 'AUTH_REQUIRED', '游客不能领取奖励，请先登录');
+  const ruleKey = String((req.body && req.body.ruleKey) || '').trim();
+  if (!ruleKey || !RULE_KEY_RE.test(ruleKey)) {
+    return fail(res, 400, 'BAD_REQUEST', 'ruleKey 非法（小写字母/数字/下划线/连字符，1-48 位）');
+  }
+  const appId = req.sceneApp.appId;
+  const userId = req.sceneUser.id;
+  if (!hitRate(`reward:req:${appId}:${userId}:${ruleKey}`, 500)) return fail(res, 429, 'RATE_LIMITED', '操作太频繁，请稍后再试');
+
+  const ruleR = await query('SELECT * FROM scene_reward_rules WHERE app_id=$1 AND rule_key=$2 LIMIT 1', [appId, ruleKey]);
+  const rule = ruleR.rows[0];
+  if (!rule) return fail(res, 404, 'NOT_FOUND', '奖励规则不存在');
+  if (!rule.enabled) return fail(res, 403, 'REWARD_DISABLED', '该奖励已停用');
+
+  // 过期 pending 先作废
+  await query(
+    `UPDATE scene_reward_claims SET status='expired'
+      WHERE app_id=$1 AND user_id=$2 AND rule_key=$3 AND status='pending' AND expires_at <= NOW()`,
+    [appId, userId, ruleKey]
+  );
+
+  // 已有未过期 pending → 幂等返回同一条
+  const pendR = await query(
+    `SELECT * FROM scene_reward_claims
+      WHERE app_id=$1 AND user_id=$2 AND rule_key=$3 AND status='pending' AND expires_at > NOW()
+      ORDER BY claim_no ASC LIMIT 1`,
+    [appId, userId, ruleKey]
+  );
+  if (pendR.rows.length) {
+    return res.json({ success: true, pending: true, deduped: true, ...pubClaim(pendR.rows[0], rule) });
+  }
+
+  // 已领次数达到上限 → 拒绝
+  const usedR = await query(
+    `SELECT COALESCE(MAX(claim_no), 0)::int AS used FROM scene_reward_claims
+      WHERE app_id=$1 AND user_id=$2 AND rule_key=$3 AND status='claimed'`,
+    [appId, userId, ruleKey]
+  );
+  const used = usedR.rows[0].used;
+  if (used >= rule.max_claims) {
+    return fail(res, 409, 'ALREADY_CLAIMED', `该奖励已领完（每人最多 ${rule.max_claims} 次）`);
+  }
+
+  const cntR = await query(
+    `SELECT COUNT(*)::int AS c FROM scene_reward_claims
+      WHERE app_id=$1 AND user_id=$2 AND status='pending' AND expires_at > NOW()`,
+    [appId, userId]
+  );
+  if (cntR.rows[0].c >= MAX_PENDING_PER_USER) return fail(res, 409, 'LIMIT', '待领取奖励太多，请先领取');
+
+  try {
+    const ins = await query(
+      `INSERT INTO scene_reward_claims (app_id, rule_id, rule_key, user_id, claim_no, expires_at)
+       VALUES ($1,$2,$3,$4,$5, NOW() + make_interval(hours => $6))
+       RETURNING *`,
+      [appId, rule.id, ruleKey, userId, used + 1, Number(rule.ttl_hours) || 24]
+    );
+    res.json({ success: true, pending: true, deduped: false, ...pubClaim(ins.rows[0], rule) });
+  } catch (e) {
+    if (e && e.code === '23505') {
+      const again = await query(
+        `SELECT * FROM scene_reward_claims WHERE app_id=$1 AND user_id=$2 AND rule_key=$3 AND claim_no=$4`,
+        [appId, userId, ruleKey, used + 1]
+      );
+      if (again.rows.length) return res.json({ success: true, pending: true, deduped: true, ...pubClaim(again.rows[0], rule) });
+    }
+    throw e;
+  }
+}));
+
+/** 用户在外壳页点「领取」：事务内认领一张券写背包（幂等；池空不占码、pending 保留） */
+router.post('/rewards/:claimId/claim', asyncRoute(async (req, res) => {
+  if (req.sceneUser.guest) return fail(res, 403, 'AUTH_REQUIRED', '游客不能领取奖励，请先登录');
+  const claimId = String(req.params.claimId || '');
+  if (!CLAIM_ID_RE.test(claimId)) return fail(res, 400, 'BAD_REQUEST', 'claimId 非法');
+  const appId = req.sceneApp.appId;
+  const userId = req.sceneUser.id;
+  if (!hitRate(`reward:claim:${userId}:${claimId}`, 400)) return fail(res, 429, 'RATE_LIMITED', '操作太频繁，请稍后再试');
+
+  const rewardService = require('../worldai/gameplay/rewardService');
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const cr = await client.query(
+      'SELECT * FROM scene_reward_claims WHERE id=$1 AND app_id=$2 AND user_id=$3 FOR UPDATE',
+      [claimId, appId, userId]
+    );
+    if (!cr.rows.length) { await client.query('ROLLBACK'); return fail(res, 404, 'NOT_FOUND', '待领取奖励不存在'); }
+    const claim = cr.rows[0];
+
+    if (claim.status === 'claimed') {
+      // 幂等：已领过 → 返回已领取的券
+      const itemR = await client.query(
+        `SELECT rc.reward_name, rc.reward_desc, rc.code, rc.platform_url, pi.id AS pi_id
+           FROM reward_codes rc
+           LEFT JOIN player_inventory pi ON pi.code_id = rc.id AND pi.user_id = $1
+          WHERE rc.id = $2`,
+        [userId, claim.code_id]
+      );
+      await client.query('COMMIT');
+      const it = itemR.rows[0] || {};
+      return res.json({
+        success: true, deduped: true, alreadyClaimed: true,
+        item: { rewardName: it.reward_name || null, rewardDesc: it.reward_desc || null, code: it.code || null, platformUrl: it.platform_url || null },
+        inventoryId: claim.inventory_id || it.pi_id || null,
+      });
+    }
+    if (claim.status !== 'pending') { await client.query('ROLLBACK'); return fail(res, 410, 'CLAIM_EXPIRED', '待领取已失效，请重新触发'); }
+    if (new Date(claim.expires_at).getTime() <= Date.now()) {
+      await client.query(`UPDATE scene_reward_claims SET status='expired' WHERE id=$1`, [claim.id]);
+      await client.query('COMMIT');
+      return fail(res, 410, 'CLAIM_EXPIRED', '待领取已过期，请重新触发');
+    }
+
+    const rr = await client.query('SELECT * FROM scene_reward_rules WHERE id=$1', [claim.rule_id]);
+    const rule = rr.rows[0];
+    if (!rule || !rule.enabled) { await client.query('ROLLBACK'); return fail(res, 403, 'REWARD_DISABLED', '该奖励已停用'); }
+
+    const picked = await rewardService.claimCode({ poolId: rule.pool_id, forUserId: userId, writeInventory: true, client });
+    if (!picked.ok) { await client.query('ROLLBACK'); return fail(res, 500, 'CLAIM_FAILED', picked.reason || '领取失败'); }
+    if (!picked.code) {
+      // 池空：不写 claim、不占码，pending 保留等补码
+      await client.query('ROLLBACK');
+      return fail(res, 409, 'POOL_EMPTY', '奖励已发完，请稍后再来领取');
+    }
+
+    await client.query(
+      `UPDATE scene_reward_claims SET status='claimed', code_id=$1, inventory_id=$2, claimed_at=NOW() WHERE id=$3`,
+      [picked.code.id, picked.inventoryId || null, claim.id]
+    );
+    await client.query('COMMIT');
+    res.json({
+      success: true, deduped: false,
+      title: rule.title,
+      item: {
+        rewardName: picked.code.reward_name, rewardDesc: picked.code.reward_desc,
+        code: picked.code.code, platformUrl: picked.code.platform_url,
+      },
+      inventoryId: picked.inventoryId || null,
+    });
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch (e2) { /* 已回滚 */ }
+    console.error('[scene] claim 失败:', e && e.message);
+    return fail(res, 500, 'CLAIM_FAILED', '领取失败：' + ((e && e.message) || '未知错误'));
+  } finally {
+    client.release();
+  }
 }));
 
 // ---------------- 个人资料（个人中心面板：角色模板 / 基本资料 / 账号信息） ----------------
@@ -601,6 +798,36 @@ router.post('/leaderboard', asyncRoute(async (req, res) => {
   );
   const stats = await leaderboardBestAndRank(appId, b, userId);
   res.json({ success: true, best: stats.best, rank: stats.rank });
+}));
+
+// ---------------- 同场 presence（P1.5，内存值，重启即失真） ----------------
+
+router.get('/presence/:roomId', asyncRoute(async (req, res) => {
+  const roomId = String(req.params.roomId || '');
+  const sceneWs = require('../websocket/sceneWsServer');
+  const hit = sceneWs.getRoomsBySlug(req.sceneApp.slug).filter((r) => r.roomId === roomId)[0] || null;
+  res.json({
+    success: true,
+    roomId,
+    count: hit ? hit.count : 0,
+    members: hit ? hit.members : [],
+  });
+}));
+
+// ---------------- 回流标记（P2.5 埋点：退出场景回主世界） ----------------
+// 宿主壳在退出场景（回主世界）时调它，标记最近一次进门的 returned_to_world=true。
+// 用独立 HTTP 通道而非靠 WS leave 消息：退出时 WS 可能先 close，靠消息时序会漏标。
+router.post('/return', asyncRoute(async (req, res) => {
+  await query(
+    `UPDATE scene_arrivals SET returned_to_world = true
+     WHERE id = (
+       SELECT id FROM scene_arrivals
+       WHERE slug = $1 AND user_id = $2
+       ORDER BY entered_at DESC LIMIT 1
+     )`,
+    [req.sceneApp.slug, req.sceneUser.id]
+  );
+  res.json({ success: true });
 }));
 
 // ---------------- 世界级共享数据（异步互通） ----------------

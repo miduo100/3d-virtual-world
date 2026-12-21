@@ -3,13 +3,13 @@
  * 如需获取软件授权请联系：888@miduo100.com / 15660440944
  */
 /**
- * sceneStore.js — AI 游戏接入：场景（scene_apps）存储层
+ * sceneStore.js — AI 作品接入：场景（scene_apps）存储层
  *
- * 「一套部署内可上传多个游戏场景，同一时间只有一个首页运行项」：
+ * 「一套部署内可上传多个作品场景，同一时间只有一个首页运行项」：
  *   - 场景记录在 scene_apps（slug 唯一）
  *   - 当前首页运行项存 world_config 的 key='active_scene'：
  *       'genesis' = 原来的 3D 创世主世界（默认，什么都不配就是这个）
- *       其它值    = 某个 scene 的 slug（首页 / 打开该游戏外壳页）
+ *       其它值    = 某个 scene 的 slug（首页 / 打开该作品外壳页）
  */
 const crypto = require('crypto');
 const { query } = require('../database/db');
@@ -44,6 +44,9 @@ function rowToScene(row) {
     enabled: row.enabled === true,
     entry: row.entry || 'index.html',
     meta: row.meta || {},
+    manifest: row.manifest || null,
+    health: row.health || null,
+    status: row.status || 'draft',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -64,12 +67,12 @@ async function getSceneByAppId(appId) {
   return rowToScene(r.rows[0]);
 }
 
-async function insertScene({ slug, name, authMode = 'guestAllowed', entry = 'index.html', meta = {} }) {
+async function insertScene({ slug, name, authMode = 'guestAllowed', entry = 'index.html', meta = {}, manifest = null }) {
   const appId = genAppId();
   const r = await query(
-    `INSERT INTO scene_apps (app_id, slug, name, auth_mode, entry, meta)
-     VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
-    [appId, slug, name, authMode, entry, JSON.stringify(meta || {})]
+    `INSERT INTO scene_apps (app_id, slug, name, auth_mode, entry, meta, manifest)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+    [appId, slug, name, authMode, entry, JSON.stringify(meta || {}), manifest ? JSON.stringify(manifest) : null]
   );
   return rowToScene(r.rows[0]);
 }
@@ -92,6 +95,12 @@ async function updateScene(slug, patch = {}) {
   }
   if (patch.meta && typeof patch.meta === 'object') {
     sets.push(`meta = $${i++}`); vals.push(JSON.stringify(patch.meta));
+  }
+  if (patch.manifest !== undefined) {
+    sets.push(`manifest = $${i++}`); vals.push(patch.manifest ? JSON.stringify(patch.manifest) : null);
+  }
+  if (typeof patch.status === 'string' && ['draft', 'published', 'offline'].includes(patch.status)) {
+    sets.push(`status = $${i++}`); vals.push(patch.status);
   }
   if (!sets.length) return getSceneBySlug(slug);
   vals.push(slug);

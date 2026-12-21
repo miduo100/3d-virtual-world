@@ -145,7 +145,7 @@ class WSClient {
     if (!window.gameWorld || !gameWorld.players.has(characterId)) return;
     // 回收该玩家的模型/骨骼物理/灯池点光（removePlayer 内部已处理 dispose 类清理）
     gameWorld.removePlayer(characterId);
-    // 清理头顶气泡与 🎤 speaking 残留（说话中直接关游戏的玩家此前会永久残留）
+    // 清理头顶气泡与 🎤 speaking 残留（说话中直接关世界的玩家此前会永久残留）
     if (window.nearbyBubbles && nearbyBubbles.removeFor) nearbyBubbles.removeFor(characterId);
     UI.addChatMessage('系统', `${characterName || characterId} 离开了虚拟世界`);
   }
@@ -499,10 +499,17 @@ class WSClient {
   }
 
   static handleChat(payload) {
-    const { sender, message, characterId } = payload;
+    const { sender, message, characterId, sceneName, system } = payload;
     // AI 标识：聊天里的名字同样带 🤖（服务端下发的 sender 是原始名）
     const isAgent = this.isAgentCharacter(characterId);
-    const label = this.agentDisplayName(characterId, sender);
+    let label;
+    if (system) {
+      label = '系统';                                    // 进出场景提示：走系统消息样式
+    } else if (sceneName) {
+      label = '【' + sceneName + '】' + (sender || '玩家'); // 坑 A：场景里的话，主世界标注来源场景
+    } else {
+      label = this.agentDisplayName(characterId, sender);
+    }
     // C（2026-09-23）：AI 消息在聊天栏高亮（可回溯）；气泡时长则全局统一 10s/15s
     UI.addChatMessage(label, message, { kind: isAgent ? 'agent' : 'human' });
     // 头顶名字标签自愈：收到 Agent 消息时顺手补标识（真人无需刷新即可看到）

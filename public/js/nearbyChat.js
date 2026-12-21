@@ -121,7 +121,7 @@
     wrap.appendChild(sendBtn);
     document.body.appendChild(wrap);
 
-    // ── 操作指南弹窗显示期间隐藏聊天框（z-index 1300 > 弹窗 999，会挡住"开始游戏"按钮），弹窗关闭后恢复 ──
+    // ── 操作指南弹窗显示期间隐藏聊天框（z-index 1300 > 弹窗 999，会挡住"开始体验"按钮），弹窗关闭后恢复 ──
     // 后台 UI 控件里把本控件设为不可见时，也要保持隐藏（否则这里的 display='' 会把配置的 display:none 冲掉）
     const isConfigHidden = () => {
       const m = window.uiControlManager;
@@ -161,7 +161,7 @@
       }, 250);
     }
 
-    // ── 输入期间屏蔽游戏快捷键：事件不再冒泡到 document/window 监听器 ──
+    // ── 输入期间屏蔽世界快捷键：事件不再冒泡到 document/window 监听器 ──
     ['keydown', 'keyup', 'keypress'].forEach((evtName) => {
       input.addEventListener(evtName, (e) => e.stopPropagation());
     });

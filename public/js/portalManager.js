@@ -224,7 +224,7 @@ const PortalManager = {
   },
 
   /**
-   * 加载已上传游戏（AI 游戏接入）列表：点「传送」直接跳到 /play/<slug>
+   * 加载已上传作品（AI 作品接入）列表：点「传送」直接跳到 /play/<slug>
    */
   async loadScenesList() {
     const box = document.getElementById('scenes-portal-list');
@@ -237,7 +237,7 @@ const PortalManager = {
       const res = await fetch('/api/scene/list').then((r) => r.json());
       const scenes = (res && res.scenes) || [];
       if (!scenes.length) {
-        box.innerHTML = '<div style="text-align: center; padding: 10px; color: #888;">暂无已上传的游戏</div>';
+        box.innerHTML = '<div style="text-align: center; padding: 10px; color: #888;">暂无已上传的作品</div>';
         return;
       }
       let html = '';
@@ -254,7 +254,7 @@ const PortalManager = {
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
               <div style="display: flex; align-items: center; gap: 10px; min-width: 0; overflow: hidden; flex: 1;">
                 <span style="font-weight: bold; color: #00ffff; white-space: nowrap;">🎮 ${esc(sc.name)}</span>
-                <span style="color: #888; font-size: 11px; white-space: nowrap;">游戏 | AI 接入</span>
+                <span style="color: #888; font-size: 11px; white-space: nowrap;">作品 | AI 接入</span>
               </div>
               <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
                 <span style="
@@ -289,13 +289,13 @@ const PortalManager = {
       box.style.gap = '6px';
       box.innerHTML = html;
     } catch (e) {
-      console.error('[PortalManager] 加载已上传游戏失败:', e);
+      console.error('[PortalManager] 加载已上传作品失败:', e);
       box.innerHTML = '<div style="text-align: center; padding: 10px; color: #ff0000;">加载失败</div>';
     }
   },
 
   /**
-   * 传送到已上传游戏（/play/<slug>）
+   * 传送到已上传作品（/play/<slug>）
    */
   teleportToScene(slug) {
     if (!slug) return;

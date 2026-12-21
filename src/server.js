@@ -67,7 +67,7 @@ app.use(cors({
   allowedHeaders: ['Content-Type', 'Authorization'],
   exposedHeaders: ['X-Renewed-Token']
 }));
-// AI 游戏接入：云存档上限 256KB，超过全局 100kb 的 JSON 上限 —— 仅对存档路由放宽（必须挂在全局 express.json 之前）
+// AI 作品接入：云存档上限 256KB，超过全局 100kb 的 JSON 上限 —— 仅对存档路由放宽（必须挂在全局 express.json 之前）
 app.use('/api/scene/saves', express.json({ limit: '512kb' }));
 app.use(express.json());
 // 启用Gzip压缩 - 关键优化！5.8MB PNG可压缩到几百KB
@@ -130,15 +130,15 @@ const seoHtmlInjector = require('./services/seoHtmlInjector');
 const sceneStore = require('./services/sceneStore');
 const playShellPath = path.join(__dirname, '../public/play.html');
 
-/** 游戏外壳页（public/play.html，slug 由外壳页从路径/当前首页解析） */
+/** 作品外壳页（public/play.html，slug 由外壳页从路径/当前首页解析） */
 function sendPlayShell(res) {
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
   return res.sendFile(playShellPath);
 }
 
-// 首页（2026-12-15 AI 游戏接入）：
-//   后台「AI 游戏接入」把某个游戏设为首页运行项（world_config.active_scene=slug）→ 首页出该游戏外壳页；
+// 首页（2026-12-15 AI 作品接入）：
+//   后台「AI 作品接入」把某个作品设为首页运行项（world_config.active_scene=slug）→ 首页出该作品外壳页；
 //   未设置（默认 genesis）→ 原 3D 创世主世界（SEO 注入，原行为不变）。
 async function serveHome(req, res, next) {
   try {
@@ -151,9 +151,9 @@ async function serveHome(req, res, next) {
   return seoHtmlInjector.handler(req, res, next);
 }
 app.get(['/', '/index.html'], serveHome);
-// 原 3D 创世主世界固定入口：首页被游戏占用时，/world 永远能进创世
+// 原 3D 创世主世界固定入口：首页被作品占用时，/world 永远能进创世
 app.get('/world', seoHtmlInjector.handler);
-// 已上传游戏直达入口：/play/<slug>（场景是否存在/启用由外壳页拉 /api/scene/public/:slug 判断）
+// 已上传作品直达入口：/play/<slug>（场景是否存在/启用由外壳页拉 /api/scene/public/:slug 判断）
 app.get('/play/:slug', (req, res, next) => {
   const slug = String(req.params.slug || '');
   if (!/^[a-z0-9][a-z0-9-]{0,30}$/.test(slug)) return next();
@@ -179,8 +179,8 @@ const skillRoutes = require('./routes/skills');
 const monsterRoutes = require('./routes/monster');
 const portalRoutes = require('./routes/portal');
 const adminRoutes = require('./routes/admin');
-const sceneRoutes = require('./routes/scene');            // AI 游戏接入：/api/scene/* 场景网关
-const sceneAdminRoutes = require('./routes/sceneAdmin');  // AI 游戏接入：/api/admin/scenes 后台上传/切换
+const sceneRoutes = require('./routes/scene');            // AI 作品接入：/api/scene/* 场景网关
+const sceneAdminRoutes = require('./routes/sceneAdmin');  // AI 作品接入：/api/admin/scenes 后台上传/切换
 const adminAuthRoutes = require('./routes/adminAuth');
 const adminMaintenanceRoutes = require('./routes/adminMaintenance');
 const modelLodRoutes = require('./routes/modelLod');  // 模型 LOD 三版方案（管理后台）
@@ -244,10 +244,10 @@ app.use('/api/skills', apiWriteGuard.forMount('/api/skills'), skillRoutes);
 app.use('/api/monster', apiWriteGuard.forMount('/api/monster'), monsterRoutes);
 // 安全修复：portal 纳入写守卫。玩家操作由 apiWriteGuard.PATH_RULES 放行（含 /use 跨世界传送入口）
 app.use('/api/portal', apiWriteGuard.forMount('/api/portal'), portalRoutes);
-// AI 游戏接入：场景网关（鉴权在路由内：authenticateSceneToken 只认 scope='scene' 的令牌；
+// AI 作品接入：场景网关（鉴权在路由内：authenticateSceneToken 只认 scope='scene' 的令牌；
 // 不挂 apiWriteGuard —— 它的 user 策略走 authenticateToken，只认主世界令牌，会误杀场景令牌）
 app.use('/api/scene', sceneRoutes);
-// 后台「AI 游戏接入」管理接口（必须挂在 /api/admin 之前，避免被宽前缀先匹配）
+// 后台「AI 作品接入」管理接口（必须挂在 /api/admin 之前，避免被宽前缀先匹配）
 app.use('/api/admin/scenes', sceneAdminRoutes);
 app.use('/api/admin-auth', adminAuthRoutes);  // 管理员认证路由
 app.use('/api/admin', adminRoutes);  // 管理后台路由（需要管理员认证）
@@ -763,6 +763,7 @@ async function start() {
       setupWebSocketServer(server);                       // 创建人类 wss（noServer）
       server.on('upgrade', require('./websocket/upgradeRouter'));  // 路由分发
       require('./websocket/agentWsServer').start();        // 启动 Agent WS（推送/心跳/CHAT 旁路）
+      require('./websocket/sceneWsServer').start();        // 启动场景房间 WS（P1.5 同场 /ws/scene）
     } catch (wsError) {
       console.warn('WebSocket server setup failed, continuing without WebSocket:', wsError.message);
     }

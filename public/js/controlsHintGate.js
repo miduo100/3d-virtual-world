@@ -15,7 +15,7 @@
  *   2. 等「世界真的出内容」再移除该 CSS，指南自然出现：
  *        LoadingProgress.completedGens >= 1 / displayPct >= 100 / WorldReadyGate.isReady()
  *      都不满足则最多等 MAX_WAIT_MS（8s）兜底显示（宁可晚一点，也别永远不出现）；
- *   3. 期间用户只要**已经操作过**（点画布 / 按游戏键 / 自己关掉指南），就不再把卡片弹出来
+ *   3. 期间用户只要**已经操作过**（点画布 / 按操作键 / 自己关掉指南），就不再把卡片弹出来
  *      —— 免得玩了半天突然跳一个操作指南挡视线。
  *
  * 为什么用"注入 CSS 再移除"而不是 el.style.display = 'none'：
@@ -109,7 +109,7 @@
     console.log('[ControlsHintGate] 用户已操作（' + where + '）→ 不再显示操作指南');
   }
 
-  /* ---------- 包装 UI.hideControlsHint（用户点"开始游戏"/拖拽视角时会调它） ---------- */
+  /* ---------- 包装 UI.hideControlsHint（用户点"开始体验"/拖拽视角时会调它） ---------- */
   function patchUI() {
     if (uiPatched) return true;
     if (!window.UI || typeof window.UI.hideControlsHint !== 'function') return false;

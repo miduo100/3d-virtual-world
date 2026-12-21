@@ -12,7 +12,7 @@ const { DEFAULT_SEO } = require('../services/seoHtmlInjector');
 const { authenticateAdminToken } = require('../middleware/adminAuth');
 // 鉴权口径（2026-09-22 v7 收口）：
 //   写接口需管理员 token：POST /character-editor、PUT /world-settings、PUT /weather、PUT /language、PUT /seo
-//   读接口保持公开（游戏前端无 token 调用）：GET /world-settings、/lod-enabled、/weather、/language、/seo、/character-editor
+//   读接口保持公开（前端无 token 调用）：GET /world-settings、/lod-enabled、/weather、/language、/seo、/character-editor
 let _getFederationSystem = null;
 let _getCentralConnector = null;
 // 延迟引入，避免循环依赖
@@ -350,9 +350,9 @@ router.put('/world-settings', authenticateAdminToken, async (req, res) => {
   }
 });
 
-// ===== 模型 LOD 分级渲染开关（公开只读，游戏前端使用） =====
+// ===== 模型 LOD 分级渲染开关（公开只读，前端使用） =====
 
-// 游戏前端启动时读取；缺省视为开启，查询失败也不阻断（返回默认 true）
+// 前端启动时读取；缺省视为开启，查询失败也不阻断（返回默认 true）
 router.get('/lod-enabled', async (req, res) => {
   try {
     const result = await query(

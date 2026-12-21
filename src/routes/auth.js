@@ -182,7 +182,7 @@ router.get('/me', async (req, res) => {
     }
 
     const decoded = jwt.verify(token, JWT_SECRET);
-    // 场景令牌（scope='scene'）只认 /api/scene/*，不能当作主世界身份（AI 游戏接入 · 2026-12-15）
+    // 场景令牌（scope='scene'）只认 /api/scene/*，不能当作主世界身份（AI 作品接入 · 2026-12-15）
     if (decoded && decoded.scope === 'scene') {
       return res.status(401).json({ error: 'Invalid token' });
     }

@@ -221,7 +221,7 @@ function renderPortals(portals) {
           <tr>
             <td>${p.id}</td>
             <td>${escapeHtml(p.name)}${p.description && String(p.description).trim() ? '' : ' <span class="badge badge-inactive" title="未填描述：AI 读不到这个传送门的用途（编辑器弹窗里可补）">🤖 未填</span>'}</td>
-            <td><span class="badge badge-${p.portal_type}">${p.portal_type === 'local' ? t('adminFed.fedLocal') : t('adminFed.fedRemote')}</span></td>
+            <td><span class="badge badge-${p.portal_type}">${p.portal_type === 'local' ? t('adminFed.fedLocal') : (p.portal_type === 'scene' ? '场景' : t('adminFed.fedRemote'))}</span></td>
             <td>${formatPosition(p.source_position)}</td>
             <td>${formatPortalTarget(p)}</td>
             <td>${p.required_level}</td>
@@ -255,6 +255,7 @@ function formatPosition(pos) {
  *   跨服门 + NULL   → 「千鹤展厅（出生点）」
  */
 function formatPortalTarget(p) {
+  if (p.portal_type === 'scene') return '场景：' + escapeHtml(p.target_scene_slug || '(未绑定场景)');
   if (p.portal_type !== 'remote') return formatPosition(p.target_position);
   const name = escapeHtml(p.target_world_name || p.target_world_url || '(未配置目标世界)');
   const pos = formatPosition(p.target_position);
@@ -274,6 +275,53 @@ function showCreatePortalModal() {
   togglePortalTypeFields();
   // 预拉已握手世界列表（即使当前选的是本地门，切到跨服时也已经有数据）
   loadPortalTargetWorlds();
+  loadPortalScenes('');
+}
+
+/**
+ * 加载「目标作品」下拉：/api/scene/list 全部列出（2026-12-21 取消作品类型二选一）。
+ * selectedSlug：编辑老门时回填当前值（即使该作品已停用/被删也保留，避免保存即丢）。
+ */
+async function loadPortalScenes(selectedSlug) {
+  const sel = document.getElementById('portal-scene-slug');
+  const hint = document.getElementById('portal-scene-hint');
+  if (!sel) return;
+  sel.innerHTML = '<option value="">加载中…</option>';
+  if (hint) hint.textContent = '';
+  try {
+    const data = await apiRequest('/scene/list');
+    // 2026-12-21：取消作品类型二选一，任何已上传作品都能绑到创世门（后端本就不校验 kind）
+    const scenes = ((data && data.scenes) || []);
+    if (!scenes.length) {
+      sel.innerHTML = '<option value="">（还没有上传 AI 作品）</option>';
+      if (hint) hint.textContent = '先到「AI 作品接入」页把一个 zip 作品接进来，再回来建门。';
+    } else {
+      sel.innerHTML = '<option value="">请选择目标作品…</option>' + scenes.map(s => {
+        const slug = escapeHtml(s.slug || '');
+        const name = escapeHtml(s.name || s.slug || '');
+        return `<option value="${slug}">${name}（${slug}）</option>`;
+      }).join('');
+    }
+    if (selectedSlug) {
+      const has = Array.from(sel.options).some(o => o.value === selectedSlug);
+      if (!has) {
+        const opt = document.createElement('option');
+        opt.value = selectedSlug;
+        opt.textContent = selectedSlug + '（当前绑定，可能已停用或删除）';
+        sel.appendChild(opt);
+      }
+      sel.value = selectedSlug;
+    }
+  } catch (e) {
+    sel.innerHTML = '<option value="">加载失败：' + escapeHtml(e.message || '') + '</option>';
+    if (selectedSlug) {
+      const opt = document.createElement('option');
+      opt.value = selectedSlug;
+      opt.textContent = selectedSlug;
+      sel.appendChild(opt);
+      sel.value = selectedSlug;
+    }
+  }
 }
 
 function closePortalModal() {
@@ -287,13 +335,17 @@ function closePortalModal() {
 function togglePortalTypeFields() {
   const type = document.getElementById('portal-type').value;
   const isRemote = type === 'remote';
+  const isScene = type === 'scene';
 
   // local-fields 已退化成空壳（仅保留 id，防止 admin.html 内联旧代码引用报错）
   document.getElementById('remote-fields').style.display = isRemote ? 'block' : 'none';
+  const sceneBlock = document.getElementById('scene-fields');
+  if (sceneBlock) sceneBlock.style.display = isScene ? 'block' : 'none';
 
   const modeEl = document.getElementById('portal-landing-mode');
   const mode = modeEl ? modeEl.value : 'spawn';
-  const showTargetPos = !isRemote || mode === 'position';
+  // 场景门没有独立落点（退出回主世界原位）；本地门必填坐标；跨服门看落点模式
+  const showTargetPos = !isScene && (!isRemote || mode === 'position');
 
   const block = document.getElementById('target-position-block');
   if (block) block.style.display = showTargetPos ? 'block' : 'none';
@@ -406,7 +458,10 @@ async function editPortal(id) {
     document.getElementById('portal-target-y').value = tp ? tp.y : '';
     document.getElementById('portal-target-z').value = tp ? tp.z : '';
 
-    if (portal.portal_type === 'remote') {
+    if (portal.portal_type === 'scene') {
+      document.getElementById('portal-landing-mode').value = 'spawn';
+      await loadPortalScenes(portal.target_scene_slug || '');
+    } else if (portal.portal_type === 'remote') {
       document.getElementById('portal-landing-mode').value = tp ? 'position' : 'spawn';
 
       await loadPortalTargetWorlds();
@@ -483,10 +538,21 @@ document.getElementById('portalForm').addEventListener('submit', async (e) => {
       cooldown_seconds: parseInt(document.getElementById('portal-cooldown').value),
       description: document.getElementById('portal-description').value,
       is_active: document.getElementById('portal-active').value === '1',
-      show_in_list: document.getElementById('portal-show-in-list').value === '1'
+      show_in_list: document.getElementById('portal-show-in-list').value === '1',
+      target_scene_slug: null
     };
 
-    if (type === 'local') {
+    if (type === 'scene') {
+      const sceneSlug = (document.getElementById('portal-scene-slug').value || '').trim();
+      if (!sceneSlug) {
+        alert('场景传送门必须选择一个目标场景。');
+        return;
+      }
+      data.target_scene_slug = sceneSlug;
+      data.target_position = null;
+      data.target_world_url = null;
+      data.target_world_name = null;
+    } else if (type === 'local') {
       const tp = {
         x: num('portal-target-x'),
         y: num('portal-target-y'),

@@ -304,15 +304,15 @@
       <span class="icon">🏠</span><span>控制台</span>
     </div>
     <div class="nav-divider"></div>
-    <div class="nav-section-label">游戏管理</div>
+    <div class="nav-section-label">世界管理</div>
     <div class="nav-item" onclick="showPage('users')">
       <span class="icon">👥</span><span>用户与角色</span>
     </div>
     <div class="nav-item" onclick="showPage('world')">
       <span class="icon">🌍</span><span>世界与场景</span>
     </div>
-    <div class="nav-item" onclick="showPage('ai-games')">
-      <span class="icon">🕹️</span><span>AI游戏接入</span>
+    <div class="nav-item" onclick="showPage('ai-scenes-games')">
+      <span class="icon">🕹️</span><span>AI 作品接入</span>
     </div>
     <div class="nav-item" onclick="showPage('economy')">
       <span class="icon">💰</span><span>Economy</span>
@@ -954,7 +954,7 @@
               <button class="btn btn-sm btn-secondary" onclick="loadCustomNPCList()" data-i18n="adminWorld.refresh">🔄 刷新</button>
             </div>
           </div>
-          <div style="font-size:12px;color:var(--muted);margin-bottom:14px" data-i18n="adminWorld.customNPCHint">定制NPC拥有独立AI接口、专属外形与训练设置，可放置到游戏世界中</div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:14px" data-i18n="adminWorld.customNPCHint">定制NPC拥有独立AI接口、专属外形与训练设置，可放置到世界中</div>
           <div id="custom-npc-list" class="loading"><span data-i18n="adminWorld.loading">加载中...</span></div>
         </div>
       </div>
@@ -1401,6 +1401,9 @@
 
       <!-- Rewards Management -->
       <div id="economy-sub-rewards" class="sub-page" style="display:none">
+        <div style="background:rgba(255,217,127,0.06);border-left:3px solid #ffd97f;padding:11px 14px;border-radius:6px;margin-bottom:14px;font-size:12px;color:#ccc;line-height:1.6;">
+          💡 这里的券（兑换码）有两种去向：主世界交互点 / 任务 / 掉落 → 触发即入包；<b>AI 作品 → 玩家在外壳页点「领取」后才入包</b>。给作品绑奖池请到「AI 作品接入 → 已接入的 AI 作品 → 🎁 奖励」里配规则。
+        </div>
         <!-- Reward Pools -->
         <div class="card">
           <div class="card-header">
@@ -2768,7 +2771,7 @@
           </div>
           <div class="form-group">
             <label data-i18n="adminSystem.seoKeywordsLabel">网站关键词（Keywords）</label>
-            <input type="text" id="seo-keywords" data-i18n-placeholder="adminSystem.seoKeywordsPlaceholder" placeholder="如：虚拟世界,3D游戏,CRM系统">
+            <input type="text" id="seo-keywords" data-i18n-placeholder="adminSystem.seoKeywordsPlaceholder" placeholder="如：虚拟世界,3D场景,CRM系统">
             <div style="font-size:11px;color:var(--muted);margin-top:4px" data-i18n="adminSystem.seoKeywordsHint">多个关键词用逗号分隔</div>
           </div>
           <div id="seo-save-msg" style="display:none;margin-bottom:12px;padding:9px 13px;border-radius:6px;font-size:13px"></div>
@@ -2956,6 +2959,7 @@
           <select id="portal-type" onchange="togglePortalTypeFields()">
             <option value="local" data-i18n="adminFed.fedPortalTypeLocal">本地传送</option>
             <option value="remote" data-i18n="adminFed.fedPortalTypeRemote">跨服传送</option>
+            <option value="scene">AI 场景（页内进入）</option>
           </select>
         </div>
         <div class="form-group">
@@ -3014,6 +3018,16 @@
             <option value="spawn">对方世界出生点（默认）</option>
             <option value="position">指定坐标</option>
           </select>
+        </div>
+      </div>
+      <!-- 场景门：指向本世界已上传的 AI 场景（kind=scene），玩家点门页内进入、退出回原位 -->
+      <div id="scene-fields" style="display:none">
+        <div class="form-group">
+          <label>目标作品（列出所有已上传作品）*</label>
+          <select id="portal-scene-slug">
+            <option value="">加载中…</option>
+          </select>
+          <div id="portal-scene-hint" style="font-size:12px;color:#888;margin-top:4px;"></div>
         </div>
       </div>
       <!-- 目标坐标：本地门必填；跨服门选「指定坐标」时才显示。
@@ -3925,8 +3939,8 @@
 </style>
 
 <script src="js/adminConfig.js" defer></script>
-<script src="js/admin.js?v=4" defer></script>
-<script src="js/adminGameAccess.js?v=3" defer></script><!-- 🕹️ AI游戏接入：上传 zip / 设首页 / 切回创世 -->
+<script src="js/admin.js?v=6" defer></script>
+<script src="js/adminScenesGames.js?v=8" defer></script><!-- 🕹️ AI 作品接入：上传 zip（统一入口，作品既能设首页也能挂创世门） -->
 <script src="js/adminPortalPaste.js" defer></script>
 <script src="js/adminAIProviders.js" defer></script>
 <script src="js/adminMaintenance.js" defer></script>
@@ -3943,7 +3957,7 @@
 <script src="js/adminMissionPanel.js?v=2" defer></script><!-- AI World Brain Phase 7b：🎯 长期使命卡（自注入世界规划页签置顶） -->
 <script src="js/awb-lite-core.js?v=2" defer></script><!-- 双入口简化 · 逻辑层 -->
 <script src="js/adminWorldBrainLite.js?v=2" defer></script><!-- 双入口简化 · 界面（最后加载，CSS 折叠旧界面） -->
-<script src="js/adminTerrain.js?v=3" defer></script><!-- 🗺️ 地形（=地块）：列表/新建/位置面积/启用 -->
+<script src="js/adminTerrain.js?v=4" defer></script><!-- 🗺️ 地形（=地块）：列表/新建/位置面积/启用 -->
 <script src="js/adminTerrainForm.js?v=9" defer></script><!-- 🗺️ 地形表单：位置与范围 + 参数 + 俯视预览 -->
 <!-- AI World Brain Phase 7 运行状态面板【暂时下线 2026-12-16】：与 MCP 重叠，持续搭建世界未在推进。
        前台功能开放后取消下一行注释即可恢复浮动按钮「运行状态」。
@@ -3995,7 +4009,7 @@
     dashboard:  { title: '控制台', subtitle: '系统总览与实时状态' },
     users:      { title: '用户与角色', subtitle: '管理所有用户账号' },
     world:      { title: '世界与场景', subtitle: '怪物、地块管理、世界规则' },
-    'ai-games': { title: 'AI游戏接入', subtitle: '上传游戏压缩包（zip），一键设为首页运行' },
+    'ai-scenes-games': { title: 'AI 作品接入', subtitle: '把 AI 生成的 3D 场景或互动作品（zip）接进创世：接入后可设为首页，也可挂到创世门上带人一起逛' },
     assets:     { title: '3D资产', subtitle: 'AI建筑、几何体、上传模型、标签管理' },
     'part-library': { title: '零件库', subtitle: '扫描/上传的模块化零件库（与 3D资产 隔离）' },
     characters: { title: '角色管理', subtitle: '角色模板、技能管理' },
@@ -4075,7 +4089,7 @@
     else if (name === 'security-questions') { loadSecurityQuestionsPage(); }
     else if (name === 'maintenance') { loadMaintenancePage(); }
     else if (name === 'gallery') { loadGalleryPage(); }
-    else if (name === 'ai-games') { window.GameAccess && window.GameAccess.load(); }
+    else if (name === 'ai-scenes-games') { window.GameAccess && window.GameAccess.load(); }
   }
 
   // ===== 子标签 =====
@@ -11370,7 +11384,7 @@ async function initBoneEditor() {
         // ⚠ 新增 nav-item 时必须在本数组的对应位置插入 key，否则后续全部错位一位
         const navItems = document.querySelectorAll('.nav-item span:last-child');
         const navKeys = [
-          'dashboard', 'users', 'world', 'aiGames', 'economy',
+          'dashboard', 'users', 'world', 'aiScenesGames', 'economy',
           'assets', 'partLibrary', '3dgsScenes', 'threejsCodeLibrary', 'characters', 'animations', 'weapons',
           'federation', 'config', 'security-questions', 'maintenance', 'gallery',
           'uiControls', 'worldEditor', 'aiMotionFactory',

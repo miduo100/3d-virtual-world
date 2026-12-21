@@ -3,11 +3,11 @@
  * 如需获取软件授权请联系：888@miduo100.com / 15660440944
  */
 /**
- * routes/sceneAdmin.js — 后台「AI 游戏接入」管理接口（挂在 /api/admin/scenes）
+ * routes/sceneAdmin.js — 后台「AI 作品接入」管理接口（挂在 /api/admin/scenes）
  *
  * 全部要管理员令牌（authenticateAdminToken）。
  *   GET    /                 场景列表（含存档/榜单/共享条数）+ 当前首页运行项
- *   POST   /                 上传游戏 zip（multipart: file + slug + name + authMode [+ overwrite=1]）
+ *   POST   /                 上传作品 zip（multipart: file + slug + name + authMode + kind [+ overwrite=1]）
  *                            解压到 public/scenes/<slug>/，自动找入口 index.html、自动插 SDK 一行
  *   PUT    /active           设置首页运行项 { scene: 'genesis' | <slug> }
  *   PUT    /:slug            改名 / 改 authMode / 启停
@@ -29,13 +29,15 @@ const AdmZip = require('adm-zip');
 const { query } = require('../database/db');
 const { authenticateAdminToken } = require('../middleware/adminAuth');
 const sceneStore = require('../services/sceneStore');
+const sceneWs = require('../websocket/sceneWsServer');   // P2.5：运行时在场人数（内存值）
+const { spawn } = require('child_process');              // P2.5：无头体检子进程
 
 const PUBLIC_DIR = path.join(__dirname, '..', '..', 'public');
 const SCENES_DIR = path.join(PUBLIC_DIR, 'scenes');
 const TMP_UPLOAD_DIR = path.join(__dirname, '..', '..', 'uploads', '_tmp_scene_zip');
 const TMP_EXTRACT_DIR = path.join(__dirname, '..', '..', 'uploads', '_tmp_scene_extract');
 
-const MAX_ZIP_BYTES = 300 * 1024 * 1024;      // 上传 zip 上限 300MB
+const MAX_ZIP_BYTES = 200 * 1024 * 1024;      // 上传 zip 上限 200MB（与生产 Nginx client_max_body_size 200m 对齐；旧值 300MB 会在生产 413）
 const MAX_TOTAL_UNZIPPED = 500 * 1024 * 1024; // 解压后总大小上限 500MB
 const MAX_ENTRY_BYTES = 200 * 1024 * 1024;    // 单文件上限 200MB
 const MAX_FILES = 5000;
@@ -97,7 +99,7 @@ async function findEntryRoot(dir) {
     if (await existsFile(path.join(dir, d, 'index.html'))) candidates.push(path.join(dir, d));
   }
   if (candidates.length === 1) return { root: candidates[0] };
-  if (candidates.length > 1) return { error: '压缩包里找到多个 index.html 入口，无法确定哪个是游戏；请只打包一个游戏（把它的 index.html 放在 zip 根目录或第一层文件夹）' };
+  if (candidates.length > 1) return { error: '压缩包里找到多个 index.html 入口，无法确定要哪个作品；请只打包一个作品（把它的 index.html 放在 zip 根目录或第一层文件夹）' };
 
   // 再往下一层找（如 a/b/index.html）
   const deep = [];
@@ -111,11 +113,11 @@ async function findEntryRoot(dir) {
     }
   }
   if (deep.length === 1) return { root: deep[0] };
-  if (deep.length > 1) return { error: '压缩包里找到多个 index.html 入口，无法确定哪个是游戏；请把游戏的 index.html 放到 zip 根目录' };
+  if (deep.length > 1) return { error: '压缩包里找到多个 index.html 入口，无法确定要哪个作品；请把作品的 index.html 放到 zip 根目录' };
   return { error: '压缩包里没有找到入口 index.html。请确认：① 传的是构建好的静态成品（不是源码包）；② index.html 在压缩包根目录或第一层文件夹里' };
 }
 
-/** 在 index.html 里插入 SDK 引用（已存在则不动）；插在 <head> 之后，保证早于游戏脚本执行 */
+/** 在 index.html 里插入 SDK 引用（已存在则不动）；插在 <head> 之后，保证早于作品脚本执行 */
 async function injectSdkTag(indexHtmlPath) {
   let html = await fsp.readFile(indexHtmlPath, 'utf8');
   if (/genesis-sdk\.js/i.test(html)) return false;
@@ -151,7 +153,10 @@ function sourceEntryHints(html) {
   const hints = [];
   try {
     if (/from\s+['"]three['"]/.test(html) || /from\s+['"]three\//.test(html)) hints.push('引用了未打包的 three 模块');
-    if (/<script[^>]+type=["']module["'][^>]+src=/i.test(html)) hints.push('入口用 <script type="module" src> 引外部模块');
+    // module 脚本 src：Vite 构建产物是 `<script type="module" crossorigin src="./assets/xxx.js">`，
+    // 带 crossorigin 属性；不带 crossorigin 的 module src 才是「源码入口」（如 vite dev 的 /src/main.js）。
+    const moduleSrc = html.match(/<script[^>]+type=["']module["'][^>]+src=["']([^"']+)["']/i);
+    if (moduleSrc && !/crossorigin/i.test(moduleSrc[0])) hints.push('入口用 <script type="module" src> 引外部模块（未打包）');
     if (/type=["']importmap["']/i.test(html)) hints.push('使用 importmap');
   } catch (e) { /* ignore */ }
   return hints;
@@ -172,11 +177,29 @@ router.get('/', async (req, res) => {
       SELECT s.*,
         (SELECT COUNT(*)::int FROM scene_saves  v WHERE v.app_id = s.app_id) AS saves_count,
         (SELECT COUNT(*)::int FROM scene_scores v WHERE v.app_id = s.app_id) AS scores_count,
-        (SELECT COUNT(*)::int FROM scene_shared v WHERE v.app_id = s.app_id) AS shared_count
+        (SELECT COUNT(*)::int FROM scene_shared v WHERE v.app_id = s.app_id) AS shared_count,
+        (SELECT COUNT(*)::int FROM scene_reward_rules rr WHERE rr.app_id = s.app_id) AS rewards_count
       FROM scene_apps s
       ORDER BY s.created_at DESC
     `);
     const active = await sceneStore.getActiveScene();
+
+    // 绑门数：一次性聚合（portal_type='scene' → target_scene_slug）
+    const boundR = await query(
+      `SELECT target_scene_slug, COUNT(*)::int AS n FROM portals WHERE portal_type = 'scene' GROUP BY target_scene_slug`
+    );
+    const boundMap = {};
+    for (const b of boundR.rows) boundMap[b.target_scene_slug] = b.n;
+
+    // 在线人数：场景房间 WS 内存值（重启即失真，UI 标注「实时」）
+    const onlineMap = {};
+    try {
+      for (const s of r.rows) {
+        const rooms = sceneWs.getRoomsBySlug(s.slug);
+        onlineMap[s.slug] = rooms.reduce((acc, rm) => acc + rm.count, 0);
+      }
+    } catch (e) { /* sceneWs 未初始化：全 0 */ }
+
     res.json({
       success: true,
       active,
@@ -187,10 +210,17 @@ router.get('/', async (req, res) => {
         authMode: row.auth_mode,
         enabled: row.enabled === true,
         entry: row.entry,
+        kind: (row.meta && row.meta.kind) || 'game',
         meta: row.meta || {},
+        manifest: row.manifest || null,
+        health: row.health || null,
+        status: row.status || 'draft',
         savesCount: row.saves_count,
         scoresCount: row.scores_count,
         sharedCount: row.shared_count,
+        rewardsCount: row.rewards_count,
+        boundPortals: boundMap[row.slug] || 0,
+        onlinePlayers: onlineMap[row.slug] || 0,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
         url: `/play/${row.slug}`,
@@ -202,7 +232,184 @@ router.get('/', async (req, res) => {
   }
 });
 
-// ==================== 上传游戏 zip ====================
+// ==================== 运行时 / 流水 / 指标（P2.5，必须定义在 GET /:slug 之前） ====================
+
+/** 实时在场人数 + 房间列表（内存值，重启即失真） */
+router.get('/runtime', async (req, res) => {
+  try {
+    const scenes = await sceneStore.listScenes();
+    const rooms = [];
+    for (const s of scenes) rooms.push(...sceneWs.getRoomsBySlug(s.slug));
+    res.json({ success: true, rooms });
+  } catch (e) {
+    console.error('[sceneAdmin] runtime 失败:', e.message);
+    res.status(500).json({ success: false, error: '读取运行时失败' });
+  }
+});
+
+/** 进出流水（最近 N 条） */
+router.get('/arrivals', async (req, res) => {
+  try {
+    let limit = parseInt(req.query.limit, 10);
+    if (!Number.isFinite(limit)) limit = 50;
+    limit = Math.max(1, Math.min(200, limit));
+    const r = await query(
+      'SELECT * FROM scene_arrivals ORDER BY entered_at DESC LIMIT $1',
+      [limit]
+    );
+    res.json({ success: true, arrivals: r.rows });
+  } catch (e) {
+    console.error('[sceneAdmin] arrivals 失败:', e.message);
+    res.status(500).json({ success: false, error: '读取流水失败' });
+  }
+});
+
+/** 指标趋势（从 scene_arrivals 实时聚合，按 slug+day） */
+router.get('/metrics', async (req, res) => {
+  try {
+    let days = parseInt(req.query.days, 10);
+    if (!Number.isFinite(days)) days = 14;
+    days = Math.max(1, Math.min(90, days));
+    const r = await query(
+      `SELECT slug, to_char((entered_at AT TIME ZONE 'Asia/Shanghai')::date, 'YYYY-MM-DD') AS day,
+              COUNT(*)::int AS entries,
+              COUNT(DISTINCT user_id)::int AS unique_users,
+              COUNT(*) FILTER (WHERE peak_players >= 2)::int AS multiplayer_sessions,
+              COUNT(*) FILTER (WHERE returned_to_world)::int AS returns
+       FROM scene_arrivals
+       WHERE entered_at >= NOW() - ($1::int * INTERVAL '1 day')
+       GROUP BY slug, day
+       ORDER BY day DESC, entries DESC`,
+      [days]
+    );
+    res.json({ success: true, metrics: r.rows });
+  } catch (e) {
+    console.error('[sceneAdmin] metrics 失败:', e.message);
+    res.status(500).json({ success: false, error: '读取指标失败' });
+  }
+});
+
+/** 场景详情：manifest 全字段 + 文件清单 + 体检历史 + 绑的门 */
+router.get('/:slug', async (req, res) => {
+  try {
+    const slug = String(req.params.slug || '');
+    const scene = await sceneStore.getSceneBySlug(slug);
+    if (!scene) return res.status(404).json({ success: false, error: '场景不存在' });
+
+    // 文件清单
+    let files = [];
+    const dir = path.join(SCENES_DIR, slug);
+    if (fs.existsSync(dir)) {
+      const stats = await dirStats(dir);
+      files = await listFiles(dir, '');
+    }
+
+    // 体检历史
+    const healthR = await query(
+      'SELECT * FROM scene_health_reports WHERE slug = $1 ORDER BY created_at DESC LIMIT 10',
+      [slug]
+    );
+
+    // 绑的门
+    const portalR = await query(
+      `SELECT id, name, source_position, is_active FROM portals WHERE portal_type = 'scene' AND target_scene_slug = $1 ORDER BY created_at DESC`,
+      [slug]
+    );
+
+    res.json({
+      success: true,
+      scene,
+      files,
+      health: healthR.rows,
+      portals: portalR.rows,
+    });
+  } catch (e) {
+    console.error('[sceneAdmin] 详情失败:', e.message);
+    res.status(500).json({ success: false, error: '读取场景详情失败' });
+  }
+});
+
+/** 跑一次体检（无头浏览器，异步落表） */
+router.post('/:slug/health', async (req, res) => {
+  const slug = String(req.params.slug || '');
+  const scene = await sceneStore.getSceneBySlug(slug);
+  if (!scene) return res.status(404).json({ success: false, error: '场景不存在' });
+
+  res.json({ success: true, running: true, message: '体检已启动，稍后刷新查看结果' });
+
+  runHealthCheck(slug).then((report) => {
+    const manifest = scene.manifest || null;
+    return query(
+      'INSERT INTO scene_health_reports (slug, hard_pass, checks, metrics) VALUES ($1, $2, $3, $4)',
+      [slug, report.hardPass, JSON.stringify(report.checks || []), JSON.stringify(report.metrics || {})]
+    ).then(() => query(
+      'UPDATE scene_apps SET health = $1, updated_at = NOW() WHERE slug = $2',
+      [JSON.stringify({ hardPass: report.hardPass, at: new Date(), checks: report.checks, metrics: report.metrics }), slug]
+    ));
+  }).catch((e) => {
+    console.error('[sceneAdmin] 体检失败:', slug, e.message);
+  });
+});
+
+/**
+ * 无头体检：spawn tools/scene_health_check.js，返回 { hardPass, checks, metrics }。
+ * 脚本依赖 playwright（项目 node_modules 已有）；缺浏览器/脚本时硬过=false、带可读说明。
+ */
+function runHealthCheck(slug) {
+  return new Promise((resolve) => {
+    const script = path.join(__dirname, '..', '..', 'tools', 'scene_health_check.js');
+    if (!fs.existsSync(script)) {
+      resolve({ hardPass: false, checks: [{ name: 'headless', pass: false, detail: '体检脚本缺失（tools/scene_health_check.js）' }], metrics: {} });
+      return;
+    }
+    let out = '';
+    let err = '';
+    let child;
+    try {
+      child = spawn(process.execPath, [script, slug], { cwd: path.join(__dirname, '..', '..') });
+    } catch (e) {
+      resolve({ hardPass: false, checks: [{ name: 'headless', pass: false, detail: '无法启动体检：' + e.message }], metrics: {} });
+      return;
+    }
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch (e) {}
+      resolve({ hardPass: false, checks: [{ name: 'headless', pass: false, detail: '体检超时（60s）' }], metrics: {} });
+    }, 60000);
+    child.stdout.on('data', (d) => { out += d.toString(); });
+    child.stderr.on('data', (d) => { err += d.toString(); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      try {
+        const parsed = JSON.parse(out.trim());
+        resolve({ hardPass: !!parsed.hardPass, checks: parsed.checks || [], metrics: parsed.metrics || {} });
+      } catch (e) {
+        resolve({ hardPass: false, checks: [{ name: 'headless', pass: false, detail: '体检输出无法解析（exit ' + code + '）：' + (err || out).slice(0, 200) }], metrics: {} });
+      }
+    });
+  });
+}
+
+/** 递归列文件（相对路径，限制数量防爆） */
+async function listFiles(dir, prefix) {
+  const out = [];
+  const items = await fsp.readdir(dir, { withFileTypes: true }).catch(() => []);
+  for (const it of items) {
+    const rel = prefix ? prefix + '/' + it.name : it.name;
+    const full = path.join(dir, it.name);
+    if (it.isDirectory()) {
+      const sub = await listFiles(full, rel);
+      out.push(...sub);
+    } else {
+      let size = 0;
+      try { size = (await fsp.stat(full)).size; } catch (e) { /* ignore */ }
+      out.push({ name: rel, bytes: size });
+    }
+    if (out.length > 3000) break;
+  }
+  return out;
+}
+
+// ==================== 上传作品 zip ====================
 
 router.post('/', (req, res, next) => {
   upload.single('file')(req, res, (err) => {
@@ -223,6 +430,8 @@ router.post('/', (req, res, next) => {
     const slug = String((req.body && req.body.slug) || '').trim().toLowerCase();
     const name = String((req.body && req.body.name) || '').trim().slice(0, 100) || slug;
     const authMode = ['required', 'guestAllowed', 'none'].includes(req.body && req.body.authMode) ? req.body.authMode : 'guestAllowed';
+    // kind：'game' = 整站首页替换项；'scene' = 挂在创世门上的场景（包根需带 genesis.scene.json）
+    const kind = (req.body && req.body.kind) === 'scene' ? 'scene' : 'game';
     const overwrite = String((req.body && req.body.overwrite) || '') === '1';
     const origName = String((req.file && req.file.originalname) || '').toLowerCase();
 
@@ -281,6 +490,21 @@ router.post('/', (req, res, next) => {
     const found = await findEntryRoot(extractDir);
     if (found.error) return res.status(400).json({ success: false, error: found.error });
 
+    // 3.5) L0 manifest：genesis.scene.json（存在则解析入库；非合法 JSON 直接拒收）
+    let manifest = null;
+    const manifestPath = path.join(found.root, 'genesis.scene.json');
+    if (await existsFile(manifestPath)) {
+      try {
+        const parsed = JSON.parse(await fsp.readFile(manifestPath, 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return res.status(400).json({ success: false, error: 'genesis.scene.json 必须是一个 JSON 对象' });
+        }
+        manifest = parsed;
+      } catch (e) {
+        return res.status(400).json({ success: false, error: 'genesis.scene.json 不是合法 JSON：' + (e.message || '解析失败') });
+      }
+    }
+
     // 4) 搬到 public/scenes/<slug>/
     targetDir = path.join(SCENES_DIR, slug);
     await fsp.mkdir(SCENES_DIR, { recursive: true });
@@ -308,21 +532,21 @@ router.post('/', (req, res, next) => {
     } catch (e) { /* 提醒失败不影响上传 */ }
 
     // 6) 登记（已存在则更新 meta/name/authMode，视作覆盖上传）
+    const meta = { files: stats.files, bytes: stats.bytes, sdkInjected: injected, kind: kind };
     let scene;
     if (existing) {
       await query(
-        'UPDATE scene_apps SET name = $1, auth_mode = $2, entry = $3, meta = $4, updated_at = NOW() WHERE slug = $5',
-        [name, authMode, 'index.html', JSON.stringify({ files: stats.files, bytes: stats.bytes, sdkInjected: injected }), slug]
+        'UPDATE scene_apps SET name = $1, auth_mode = $2, entry = $3, meta = $4, manifest = $5, updated_at = NOW() WHERE slug = $6',
+        [name, authMode, 'index.html', JSON.stringify(meta), manifest ? JSON.stringify(manifest) : null, slug]
       );
       scene = await sceneStore.getSceneBySlug(slug);
     } else {
       scene = await sceneStore.insertScene({
-        slug, name, authMode, entry: 'index.html',
-        meta: { files: stats.files, bytes: stats.bytes, sdkInjected: injected },
+        slug, name, authMode, entry: 'index.html', meta: meta, manifest: manifest,
       });
     }
 
-    res.json({ success: true, scene, sdkInjected: injected, files: stats.files, bytes: stats.bytes, warnings });
+    res.json({ success: true, scene, sdkInjected: injected, files: stats.files, bytes: stats.bytes, manifest: manifest || null, warnings });
   } catch (e) {
     console.error('[sceneAdmin] 上传处理失败:', e && e.stack || e);
     if (createdTarget && targetDir) {
@@ -332,6 +556,191 @@ router.post('/', (req, res, next) => {
   } finally {
     if (tmpZip) { try { await fsp.unlink(tmpZip); } catch (e) { /* ignore */ } }
     if (extractDir) { try { await fsp.rm(extractDir, { recursive: true, force: true }); } catch (e) { /* ignore */ } }
+  }
+});
+
+// ==================== 场景奖励规则（作品内券类奖励 · 外壳页点领取才入包） ====================
+// ruleKey → 奖池 / 每人次数 / 待领取有效期；作品只能传 ruleKey，发什么由这里决定。
+
+const RULE_KEY_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+
+function mapRule(row) {
+  return {
+    id: row.id,
+    ruleKey: row.rule_key,
+    title: row.title,
+    desc: row.desc_text || '',
+    poolId: row.pool_id,
+    poolName: row.pool_name || '',
+    maxClaims: row.max_claims,
+    ttlHours: row.ttl_hours,
+    enabled: row.enabled === true,
+    availableCodes: row.available_codes == null ? null : Number(row.available_codes),
+    claimedCount: row.claimed_count == null ? null : Number(row.claimed_count),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function parseRuleBody(body, { partial = false } = {}) {
+  const b = body || {};
+  const out = {};
+  if (!partial || b.ruleKey !== undefined) {
+    const rk = String(b.ruleKey || '').trim().toLowerCase();
+    if (!RULE_KEY_RE.test(rk)) return { error: 'ruleKey 只能用小写字母、数字、下划线、连字符，1-48 位' };
+    out.ruleKey = rk;
+  }
+  if (!partial || b.title !== undefined) {
+    const t = String(b.title || '').trim().slice(0, 100);
+    if (!t) return { error: '奖励名称不能为空' };
+    out.title = t;
+  }
+  if (b.desc !== undefined) out.descText = String(b.desc || '').trim().slice(0, 500) || null;
+  if (!partial || b.poolId !== undefined) {
+    const pid = String(b.poolId || '').trim();
+    if (!pid) return { error: '请选择奖池' };
+    out.poolId = pid;
+  }
+  if (!partial || b.maxClaims !== undefined) {
+    const n = Number(b.maxClaims);
+    if (!Number.isInteger(n) || n < 1 || n > 100) return { error: '每人次数必须是 1-100 的整数' };
+    out.maxClaims = n;
+  }
+  if (!partial || b.ttlHours !== undefined) {
+    const n = Number(b.ttlHours);
+    if (!Number.isInteger(n) || n < 1 || n > 8760) return { error: '待领取有效期必须是 1-8760 小时' };
+    out.ttlHours = n;
+  }
+  if (b.enabled !== undefined) out.enabled = b.enabled === true || b.enabled === 'true' || b.enabled === 1;
+  return { patch: out };
+}
+
+// 某场景的奖励规则 + 可选奖池列表（后台规则面板用）
+router.get('/:slug/rewards', async (req, res) => {
+  try {
+    const scene = await sceneStore.getSceneBySlug(String(req.params.slug || ''));
+    if (!scene) return res.status(404).json({ success: false, error: '场景不存在' });
+    const rulesR = await query(
+      `SELECT r.*, rp.pool_name,
+              (SELECT COUNT(*)::int FROM reward_codes rc
+                WHERE rc.pool_id = r.pool_id AND rc.is_claimed = FALSE
+                  AND (rc.expires_at IS NULL OR rc.expires_at > NOW())) AS available_codes,
+              (SELECT COUNT(*)::int FROM scene_reward_claims c
+                WHERE c.rule_id = r.id AND c.status = 'claimed') AS claimed_count
+         FROM scene_reward_rules r
+         JOIN reward_pools rp ON rp.id = r.pool_id
+        WHERE r.app_id = $1
+        ORDER BY r.created_at ASC`,
+      [scene.appId]
+    );
+    const poolsR = await query(
+      `SELECT rp.id, rp.pool_name,
+              (SELECT COUNT(*)::int FROM reward_codes rc WHERE rc.pool_id = rp.id) AS total_codes,
+              (SELECT COUNT(*)::int FROM reward_codes rc
+                WHERE rc.pool_id = rp.id AND rc.is_claimed = FALSE
+                  AND (rc.expires_at IS NULL OR rc.expires_at > NOW())) AS available_codes
+         FROM reward_pools rp
+        ORDER BY rp.created_at DESC
+        LIMIT 200`
+    );
+    res.json({
+      success: true,
+      scene: { slug: scene.slug, name: scene.name, appId: scene.appId },
+      rules: rulesR.rows.map(mapRule),
+      pools: poolsR.rows.map((p) => ({
+        id: p.id, poolName: p.pool_name, totalCodes: p.total_codes, availableCodes: p.available_codes,
+      })),
+    });
+  } catch (e) {
+    console.error('[sceneAdmin] 读取奖励规则失败:', e.message);
+    res.status(500).json({ success: false, error: '读取奖励规则失败' });
+  }
+});
+
+// 新建奖励规则
+router.post('/:slug/rewards', async (req, res) => {
+  try {
+    const scene = await sceneStore.getSceneBySlug(String(req.params.slug || ''));
+    if (!scene) return res.status(404).json({ success: false, error: '场景不存在' });
+    const parsed = parseRuleBody(req.body);
+    if (parsed.error) return res.status(400).json({ success: false, error: parsed.error });
+    const p = parsed.patch;
+    const pool = await query('SELECT id FROM reward_pools WHERE id=$1', [p.poolId]);
+    if (!pool.rows.length) return res.status(400).json({ success: false, error: '奖池不存在' });
+
+    const dup = await query('SELECT 1 FROM scene_reward_rules WHERE app_id=$1 AND rule_key=$2', [scene.appId, p.ruleKey]);
+    if (dup.rows.length) return res.status(409).json({ success: false, error: '该场景下 ruleKey 已存在：' + p.ruleKey });
+
+    const r = await query(
+      `INSERT INTO scene_reward_rules (app_id, rule_key, title, desc_text, pool_id, max_claims, ttl_hours, enabled)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      [scene.appId, p.ruleKey, p.title, p.descText || null, p.poolId, p.maxClaims, p.ttlHours, p.enabled !== false]
+    );
+    const pr = await query('SELECT pool_name FROM reward_pools WHERE id=$1', [p.poolId]);
+    const row = Object.assign({}, r.rows[0], { pool_name: pr.rows[0] && pr.rows[0].pool_name });
+    res.json({ success: true, rule: mapRule(row) });
+  } catch (e) {
+    console.error('[sceneAdmin] 新建奖励规则失败:', e.message);
+    res.status(500).json({ success: false, error: '新建奖励规则失败' });
+  }
+});
+
+// 修改奖励规则（ruleKey 不可改；要换就删了重建）
+router.put('/:slug/rewards/:ruleKey', async (req, res) => {
+  try {
+    const scene = await sceneStore.getSceneBySlug(String(req.params.slug || ''));
+    if (!scene) return res.status(404).json({ success: false, error: '场景不存在' });
+    const ruleKey = String(req.params.ruleKey || '');
+    const cur = await query('SELECT * FROM scene_reward_rules WHERE app_id=$1 AND rule_key=$2', [scene.appId, ruleKey]);
+    if (!cur.rows.length) return res.status(404).json({ success: false, error: '规则不存在' });
+    const parsed = parseRuleBody(req.body, { partial: true });
+    if (parsed.error) return res.status(400).json({ success: false, error: parsed.error });
+    const p = parsed.patch;
+    if (p.poolId) {
+      const pool = await query('SELECT id FROM reward_pools WHERE id=$1', [p.poolId]);
+      if (!pool.rows.length) return res.status(400).json({ success: false, error: '奖池不存在' });
+    }
+
+    const sets = [];
+    const vals = [];
+    let i = 1;
+    const add = (col, v) => { sets.push(`${col} = $${i++}`); vals.push(v); };
+    if (p.title !== undefined) add('title', p.title);
+    if (p.descText !== undefined) add('desc_text', p.descText);
+    if (p.poolId !== undefined) add('pool_id', p.poolId);
+    if (p.maxClaims !== undefined) add('max_claims', p.maxClaims);
+    if (p.ttlHours !== undefined) add('ttl_hours', p.ttlHours);
+    if (p.enabled !== undefined) add('enabled', p.enabled);
+    if (!sets.length) return res.status(400).json({ success: false, error: '没有要修改的字段' });
+    vals.push(scene.appId, ruleKey);
+    const r = await query(
+      `UPDATE scene_reward_rules SET ${sets.join(', ')}, updated_at = NOW()
+        WHERE app_id = $${i++} AND rule_key = $${i} RETURNING *`,
+      vals
+    );
+    const pr = await query('SELECT pool_name FROM reward_pools WHERE id=$1', [r.rows[0].pool_id]);
+    const row = Object.assign({}, r.rows[0], { pool_name: pr.rows[0] && pr.rows[0].pool_name });
+    res.json({ success: true, rule: mapRule(row) });
+  } catch (e) {
+    console.error('[sceneAdmin] 修改奖励规则失败:', e.message);
+    res.status(500).json({ success: false, error: '修改奖励规则失败' });
+  }
+});
+
+// 删除奖励规则（连带删除其待领取/领取记录；已发进背包的券不受影响）
+router.delete('/:slug/rewards/:ruleKey', async (req, res) => {
+  try {
+    const scene = await sceneStore.getSceneBySlug(String(req.params.slug || ''));
+    if (!scene) return res.status(404).json({ success: false, error: '场景不存在' });
+    const r = await query(
+      'DELETE FROM scene_reward_rules WHERE app_id=$1 AND rule_key=$2 RETURNING rule_key',
+      [scene.appId, String(req.params.ruleKey || '')]
+    );
+    if (!r.rows.length) return res.status(404).json({ success: false, error: '规则不存在' });
+    res.json({ success: true, deleted: r.rows[0].rule_key });
+  } catch (e) {
+    console.error('[sceneAdmin] 删除奖励规则失败:', e.message);
+    res.status(500).json({ success: false, error: '删除奖励规则失败' });
   }
 });
 
@@ -364,6 +773,7 @@ router.put('/:slug', async (req, res) => {
       patch.authMode = req.body.authMode;
     }
     if (typeof req.body.enabled === 'boolean') patch.enabled = req.body.enabled;
+    if (typeof req.body.status === 'string' && ['draft', 'published', 'offline'].includes(req.body.status)) patch.status = req.body.status;
     const updated = await sceneStore.updateScene(slug, patch);
 
     // 停用的是当前首页 → 自动切回创世，避免首页打开一个已停用的场景

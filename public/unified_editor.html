@@ -1137,7 +1137,7 @@
                             <input type="radio" name="decimate-mode" value="off" onchange="onDecimateModeChange(this.value)"> 不减面（保留全部细节）
                         </label>
                         <div style="margin-top: 8px; line-height: 1.9; color: #666;">
-                            💡 <b>为什么减面</b>：模型面数越高（超过5万面），大量复制摆放后 GPU 每帧渲染负担成倍增加，会导致游戏卡顿。<br>
+                            💡 <b>为什么减面</b>：模型面数越高（超过5万面），大量复制摆放后 GPU 每帧渲染负担成倍增加，会导致运行卡顿。<br>
                             📌 <b>什么时候该减</b>：要批量复制的模型（建筑、树木、军事单位、场景道具）——远看无差别，性能提升数倍。<br>
                             ⚠️ <b>减面的代价</b>：贴脸细看时小部件细节略减（面数约降85%）；不减面则保留全部细节，但复制多了会卡。上传后可在模型列表中随时切换。
                         </div>
@@ -6136,7 +6136,7 @@
             if (!model) return;
 
             if (action === 'restore') {
-                if (!confirm('还原后该模型将恢复为完整细节版（高面数）。\n如果该模型在场景中复制了很多份，游戏可能会变卡。\n\n确定要还原吗？')) return;
+                if (!confirm('还原后该模型将恢复为完整细节版（高面数）。\n如果该模型在场景中复制了很多份，运行可能会变卡。\n\n确定要还原吗？')) return;
             } else if (action === 'decimate') {
                 if (!confirm('将对模型执行减面（面数约降85%），场景中所有已放置的该模型会同步切换。\n确定要减面吗？')) return;
             }

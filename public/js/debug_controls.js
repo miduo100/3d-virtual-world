@@ -32,9 +32,9 @@ function debugControls() {
     console.log('   - 动画状态:', window.player.worldObject?.userData?.animActions || '❌ 无动画');
   }
   
-  // 检查游戏世界方法
+  // 检查世界方法
   if (window.gameWorld) {
-    console.log('\n5. 游戏世界方法检查:');
+    console.log('\n5. 世界方法检查:');
     console.log('   - triggerAttackAnimation:', typeof window.gameWorld.triggerAttackAnimation);
     console.log('   - _switchPlayerAnim:', typeof window.gameWorld._switchPlayerAnim);
     console.log('   - players集合大小:', window.gameWorld.players.size);
@@ -78,7 +78,7 @@ function debugControls() {
   
   // 添加右键攻击测试
   console.log('\n9. 右键攻击测试:');
-  console.log('   - 请右键点击游戏窗口，观察控制台输出');
+  console.log('   - 请右键点击世界窗口，观察控制台输出');
   
   // 添加右键事件监听
   const canvas = document.querySelector('canvas');

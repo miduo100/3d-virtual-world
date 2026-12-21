@@ -2372,7 +2372,7 @@
                         <input type="radio" name="decimate-mode" value="off" onchange="onDecimateModeChange(this.value)"> <span data-i18n="worldEditor.panelModels.decimateOff">不减面（保留全部细节）</span>
                     </label>
                     <div id="decimate-info" style="display: none; margin-top: 8px; line-height: 1.9; color: #666;">
-                        <div>💡 <b data-i18n="worldEditor.panelModels.decimateWhyTitle">为什么减面</b><span data-i18n="worldEditor.panelModels.decimateWhyBody">：模型面数越高（超过5万面），大量复制摆放后 GPU 每帧渲染负担成倍增加，会导致游戏卡顿。</span></div>
+                        <div>💡 <b data-i18n="worldEditor.panelModels.decimateWhyTitle">为什么减面</b><span data-i18n="worldEditor.panelModels.decimateWhyBody">：模型面数越高（超过5万面），大量复制摆放后 GPU 每帧渲染负担成倍增加，会导致运行卡顿。</span></div>
                         <div>📌 <b data-i18n="worldEditor.panelModels.decimateWhenTitle">什么时候该减</b><span data-i18n="worldEditor.panelModels.decimateWhenBody">：要批量复制的模型（建筑、树木、军事单位、场景道具）——远看无差别，性能提升数倍。</span></div>
                         <div>⚠️ <b data-i18n="worldEditor.panelModels.decimateCostTitle">减面的代价</b><span data-i18n="worldEditor.panelModels.decimateCostBody">：贴脸细看时小部件细节略减（面数约降85%）；不减面则保留全部细节，但复制多了会卡。上传后可在模型列表中随时切换。</span></div>
                     </div>
@@ -3474,7 +3474,7 @@
     <!-- 对象列表虚拟化（会话3 P2-1）：只渲染视口内行，DOM 8.6 万 → 约 1 千 -->
     <script src="js/editorListVirtual.js?v=1"></script>
     <script src="js/worldRegionOverlay.js?v=1"></script>
-    <!-- 地形高度函数 + 瓦片几何：编辑器里按真实起伏生成网格（与游戏内同一套函数） -->
+    <!-- 地形高度函数 + 瓦片几何：编辑器里按真实起伏生成网格（与世界内同一套函数） -->
     <script src="js/terrain/terrainNoise.js?v=2"></script>
     <script src="js/terrain/terrainHeight.js?v=7"></script>
     <script src="js/terrain/terrainChunk.js?v=2"></script>
@@ -4247,7 +4247,7 @@
         }
 
         /**
-         * 画一块地形：有起伏参数时用真实高度场生成网格（与游戏内一致），
+         * 画一块地形：有起伏参数时用真实高度场生成网格（与世界内一致），
          * 纯平 / 非正方边 / 地形库未加载 → 退回平面
          */
         function addTerrainSurface(group, t, selected, a) {
@@ -7658,7 +7658,7 @@
             if (!model) return;
 
             if (action === 'restore') {
-                if (!confirm(weT('uploadedModels.restoreConfirm', '还原后该模型将恢复为完整细节版（高面数）。\n如果该模型在场景中复制了很多份，游戏可能会变卡。\n\n确定要还原吗？'))) return;
+                if (!confirm(weT('uploadedModels.restoreConfirm', '还原后该模型将恢复为完整细节版（高面数）。\n如果该模型在场景中复制了很多份，运行可能会变卡。\n\n确定要还原吗？'))) return;
             } else if (action === 'decimate') {
                 if (!confirm(weT('uploadedModels.decimateConfirm', '将对模型执行减面（面数约降85%），场景中所有已放置的该模型会同步切换。\n确定要减面吗？'))) return;
             }

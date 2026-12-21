@@ -3,7 +3,7 @@
  * 如需获取软件授权请联系：888@miduo100.com / 15660440944
  *
  * 主场景地块同步：读取 /api/world/ground-config 配置，
- * 将游戏世界（world.js 中 setupTerrain 创建的主地面）调整到与编辑器一致的大小。
+ * 将主世界（world.js 中 setupTerrain 创建的主地面）调整到与编辑器一致的大小。
  * 注意：world.js 为黑名单大文件，此处不改动它，仅通过场景对象动态调整。
  */
 (function () {

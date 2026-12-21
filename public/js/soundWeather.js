@@ -285,7 +285,7 @@
       '<div style="grid-column:1/-1" class="sw-acts">' +
         '<button class="btn btn-sm" id="sw-save">保存全部</button>' +
         '<span class="sw-busy" id="sw-busy"></span>' +
-        '<span style="font-size:11px;color:var(--muted)">试听按「最大音量」播放；游戏里由风速/雨强实时压低，所以实际会更轻</span>' +
+        '<span style="font-size:11px;color:var(--muted)">试听按「最大音量」播放；世界里由风速/雨强实时压低，所以实际会更轻</span>' +
       '</div>';
 
     bind();

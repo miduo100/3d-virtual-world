@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>场景模板</title>
+<!-- 平台 SDK：上传时平台会自动插一行；这里显式写上，方便本地双击 index.html 也能降级成单机运行 -->
+<script src="/sdk/genesis-sdk.js"></script>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0d1117;color:#e6edf3;font-family:system-ui,sans-serif}
+  canvas{position:fixed;inset:0;display:block}
+  #hud{position:fixed;left:12px;top:12px;font-size:12px;line-height:1.7}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="hud"></div>
+<script>
+/* =====================================================================
+ * 创世 Genesis 场景模板（starter）
+ * 照着改：把「你的玩法」替换成自己的作品逻辑即可。
+ *
+ * 平台白给的能力（全部 Promise，可 catch 降级单机）：
+ *   身份：const ctx = await Genesis.ready;  ctx.user.nickname
+ *   存档：await Genesis.load('main') / await Genesis.save('main', data)
+ *   排行：await Genesis.leaderboard.submit(score)
+ *   共享：await Genesis.shared.put/get('k', v)
+ *   同场：const room = await Genesis.sync.join('default');  room.on/send/chat
+ *   画质事实：Genesis.quality.get()  /  Genesis.quality.changed(cb)   —— 只报事实，降不降档你定
+ * 规矩：别自己写登录/存档/WebSocket/fetch('/api/...')/localStorage；出错用 Genesis.error 原文上报。
+ * ===================================================================== */
+(async function () {
+  const hud = document.getElementById('hud');
+  const say = (t) => { hud.innerHTML += t + '<br>'; };
+
+  // 1) 加载阶段协议：分阶段报进度，平台会显示「已等待 X 秒」+ 进度条
+  Genesis.loading({ stage: '初始化', progress: 0.1 });
+
+  // 2) 等平台完成登录/角色/场景配置（SDK 不可用时会降级单机，ctx 仍可用）
+  const ctx = await Genesis.ready;
+  const name = (ctx.user && (ctx.user.nickname || ctx.user.username)) || '玩家';
+  say('你好，' + name + (Genesis.isGuest ? '（游客）' : ''));
+
+  // 3) 画质事实（示例）：平台只告诉你「这是手机/切后台了」，降不降档你自己决定
+  const q = Genesis.quality.get();
+  say('平台事实：' + q.platform + ' · 触屏=' + q.isTouch + ' · 在线=' + q.online);
+  Genesis.quality.changed((facts) => { /* 例：facts.hidden 为真时暂停渲染循环 */ });
+
+  // 4) 读存档（示例）
+  let saved = null;
+  try { saved = await Genesis.load('main') || {}; } catch (e) {}
+  if (saved && saved.x) say('上次进度已恢复');
+
+  Genesis.loading({ stage: '加载资源', progress: 0.5 });
+
+  // ===== 你的玩法开始（下面是 2D 移动替身的最小示范，换成 three.js 即可）=====
+  const cv = document.getElementById('cv');
+  const g = cv.getContext('2d');
+  function resize() { cv.width = innerWidth; cv.height = innerHeight; }
+  resize(); addEventListener('resize', resize);
+
+  const me = { x: (saved && saved.x) || cv.width / 2, y: (saved && saved.y) || cv.height / 2 };
+  const keys = {};
+  addEventListener('keydown', e => keys[e.key] = true);
+  addEventListener('keyup', e => keys[e.key] = false);
+
+  // 同场（可选，network.mode 写 sdk-realtime 才接）：别人在房间里，替他画个胶囊点
+  let room = null;
+  const others = [];
+  try {
+    room = await Genesis.sync.join('default', { maxPlayers: 8 });
+    room.on('joined', d => { others.length = 0; (d.players || []).forEach(p => others.push({ id: p.playerId, name: p.name, x: 0, y: 0 })); });
+    room.on('player_joined', p => others.push({ id: p.playerId, name: p.name, x: 0, y: 0 }));
+    room.on('player_left', d => { const i = others.findIndex(o => o.id === d.playerId); if (i >= 0) others.splice(i, 1); });
+    room.on('state', d => { const o = others.find(o => o.id === d.playerId); if (o) { o.x = d.state.x; o.y = d.state.y; } });
+    room.on('chat', d => say('【' + d.name + '】' + d.text));
+  } catch (e) { /* 单机继续 */ }
+
+  Genesis.loading({ stage: '就绪', progress: 1 });
+
+  function loop() {
+    const spd = 5;
+    if (keys['ArrowLeft'] || keys['a']) me.x -= spd;
+    if (keys['ArrowRight'] || keys['d']) me.x += spd;
+    if (keys['ArrowUp'] || keys['w']) me.y -= spd;
+    if (keys['ArrowDown'] || keys['s']) me.y += spd;
+    me.x = Math.max(0, Math.min(cv.width, me.x)); me.y = Math.max(0, Math.min(cv.height, me.y));
+
+    g.fillStyle = '#0d1117'; g.fillRect(0, 0, cv.width, cv.height);
+    others.forEach(o => { g.fillStyle = '#f0883e'; g.beginPath(); g.arc(o.x || cv.width/2, o.y || cv.height/2, 12, 0, Math.PI*2); g.fill(); });
+    g.fillStyle = '#58a6ff'; g.beginPath(); g.arc(me.x, me.y, 12, 0, Math.PI*2); g.fill();
+
+    if (room && (keys['ArrowLeft'] || keys['ArrowRight'] || keys['ArrowUp'] || keys['ArrowDown'] || keys['a'] || keys['d'] || keys['w'] || keys['s'])) {
+      room.send({ x: me.x, y: me.y });
+    }
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+
+  // 离开前自动存档（示例）
+  addEventListener('beforeunload', () => { try { Genesis.save('main', { x: me.x, y: me.y }); } catch (e) {} });
+})();
+</script>
+</body>
+</html>

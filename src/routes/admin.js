@@ -156,6 +156,7 @@ router.post('/portals', async (req, res) => {
       target_position,
       target_world_url,
       target_world_name,
+      target_scene_slug,
       required_level,
       cooldown_seconds,
       description,
@@ -168,8 +169,8 @@ router.post('/portals', async (req, res) => {
       return res.status(400).json({ error: '缺少必填字段' });
     }
 
-    // 验证传送门类型
-    if (!['local', 'remote'].includes(portal_type)) {
+    // 验证传送门类型：scene = 指向本世界已上传的 AI 场景（页内覆盖进入）
+    if (!['local', 'remote', 'scene'].includes(portal_type)) {
       return res.status(400).json({ error: '无效的传送门类型' });
     }
 
@@ -183,29 +184,36 @@ router.post('/portals', async (req, res) => {
       return res.status(400).json({ error: '远程传送门需要目标服务器URL' });
     }
 
+    // 场景门必须指向一个场景 slug
+    const sceneSlug = portal_type === 'scene' ? String(target_scene_slug || '').trim() : null;
+    if (portal_type === 'scene' && !/^[a-z0-9][a-z0-9-]{0,30}$/.test(sceneSlug || '')) {
+      return res.status(400).json({ error: '场景传送门需要选择目标场景（合法 slug）' });
+    }
+
     await ensureShowInListColumn();
 
     const result = await query(`
       INSERT INTO portals (
         name, description, source_position, target_position, target_world_url, target_world_name,
-        portal_type, is_bidirectional, cooldown_seconds, required_level, show_in_list, is_active
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        portal_type, is_bidirectional, cooldown_seconds, required_level, show_in_list, is_active, target_scene_slug
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
       RETURNING id
     `, [
       name,
       description || '',
       JSON.stringify(position),
-      // 跨服门的「出生点模式」= NULL；「指定坐标」= 对象。本地门必有值（上面已校验）
-      target_position ? JSON.stringify(target_position) : null,
-      target_world_url || null,
-      target_world_name || null,
+      // 跨服门/场景门的「出生点模式」= NULL；「指定坐标」= 对象。本地门必有值（上面已校验）
+      portal_type === 'scene' ? null : (target_position ? JSON.stringify(target_position) : null),
+      portal_type === 'scene' ? null : (target_world_url || null),
+      portal_type === 'scene' ? null : (target_world_name || null),
       portal_type,
-      // 跨服门是单向的（传过去就传过去了，不会在对方世界自动生成返程门）
+      // 跨服门/场景门是单向的（传过去就传过去了，不会在对方世界自动生成返程门）
       portal_type === 'local',
       cooldown_seconds || 0,
       required_level || 1,
       show_in_list !== false,
-      is_active !== false
+      is_active !== false,
+      sceneSlug
     ]);
 
     res.json({
@@ -231,6 +239,7 @@ router.put('/portals/:portalId', async (req, res) => {
       target_position,
       target_world_url,
       target_world_name,
+      target_scene_slug,
       required_level,
       cooldown_seconds,
       description,
@@ -239,6 +248,12 @@ router.put('/portals/:portalId', async (req, res) => {
     } = req.body;
 
     await ensureShowInListColumn();
+
+    const isScene = portal_type === 'scene';
+    const sceneSlug = isScene ? String(target_scene_slug || '').trim() : null;
+    if (isScene && !/^[a-z0-9][a-z0-9-]{0,30}$/.test(sceneSlug || '')) {
+      return res.status(400).json({ error: '场景传送门需要选择目标场景（合法 slug）' });
+    }
 
     await query(`
       UPDATE portals SET
@@ -253,21 +268,23 @@ router.put('/portals/:portalId', async (req, res) => {
         required_level = $9,
         show_in_list = $10,
         target_world_name = $11,
-        is_active = $12
-      WHERE id = $13
+        is_active = $12,
+        target_scene_slug = $13
+      WHERE id = $14
     `, [
       name,
       description || '',
       JSON.stringify(position),
-      target_position ? JSON.stringify(target_position) : null,
-      target_world_url || null,
+      isScene ? null : (target_position ? JSON.stringify(target_position) : null),
+      isScene ? null : (target_world_url || null),
       portal_type,
       portal_type === 'local',
       cooldown_seconds || 0,
       required_level || 1,
       show_in_list !== false,
-      target_world_name || null,
+      isScene ? null : (target_world_name || null),
       is_active !== false,
+      sceneSlug,
       portalId
     ]);
 

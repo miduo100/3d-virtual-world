@@ -43,7 +43,7 @@ const SEO_CACHE_TTL_MS = 10 * 1000;
 const DEFAULT_SEO = {
   title: '创世虚拟世界 · 让 AI Agent 走进的 3D 世界',
   description: '创世虚拟世界是一个把 AI Agent 当作一等公民的 3D 在线世界：任何 AI 仅凭域名即可零凭证进入，获得身份与 Avatar，在世界里行走、说话、互动，并被真人玩家实时看见。世界由玩家与 AI 共同建造的场景与建筑组成，配有聊天、传送门与跨世界联邦传送，AI 与真人共用同一个世界。Node.js 18+ 零依赖，二十行代码即可接入（WebSocket 动作 + HTTP 观察接口）。技术栈：Three.js、Express、PostgreSQL、WebSocket。',
-  keywords: 'AI Agent,虚拟世界,3D世界,在线游戏,Three.js,WebSocket,MCP,PostgreSQL,联邦传送'
+  keywords: 'AI Agent,虚拟世界,3D世界,在线场景,Three.js,WebSocket,MCP,PostgreSQL,联邦传送'
 };
 
 let _htmlCache = null;
@@ -127,14 +127,14 @@ function loadTemplate() {
  *   后台改一次 → head 的 meta 与正文区块同时变（10s TTL 内生效）。
  *
  * 【位置】首屏「🎮 操作指南」弹窗（#controls-hint）内的最后一个分组，
- *   点「开始游戏」后随弹窗一起消失（UI.hideControlsHint()）。
+ *   点「开始体验」后随弹窗一起消失（UI.hideControlsHint()）。
  *   为什么选这里：该弹窗本来就是首屏可见的 —— 对真人只是顺带看一眼的介绍，
  *   对爬虫则是货真价实的静态正文，而且**不是隐藏文本**（初始可见，
- *   用户点「开始游戏」才收起，等同于常见的欢迎遮罩）。
+ *   用户点「开始体验」才收起，等同于常见的欢迎遮罩）。
  *
  * 【为什么不做成"完全不可见"】display:none、或挪到滚不到的页面底部
- *   （body 是 overflow:hidden 的全屏游戏）都会让内容对真人不可见 → 被判隐藏文本（SEO 作弊）。
- *   公开可见 + 用户主动关闭，才是"不影响游戏体验"与"合规"的交叉点。
+ *   （body 是 overflow:hidden 的全屏页面）都会让内容对真人不可见 → 被判隐藏文本（SEO 作弊）。
+ *   公开可见 + 用户主动关闭，才是"不影响体验"与"合规"的交叉点。
  *
  * 【只替换不新增】public/index.html 里已预置同构的兜底区块（section#world-intro），
  *   与 head 的兜底策略一致：模板里存在则整段替换；模板里没有就**不插入**

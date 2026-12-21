@@ -997,7 +997,7 @@ const AdminUIControls = {
       box-sizing: border-box;
     `;
 
-    // 坐标调试面板：使用共用预览渲染，保证与真实游戏结构一致（宽高自适应）
+    // 坐标调试面板：使用共用预览渲染，保证与真实世界结构一致（宽高自适应）
     if (control.control_id === 'debug_panel' && window.DebugPanelPreview) {
       if (!width) width = '240px';
       if (!height) height = '34px';

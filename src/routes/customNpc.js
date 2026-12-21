@@ -96,7 +96,7 @@ router.get('/', verifyAdminToken, async (req, res) => {
   }
 });
 
-// ===== GET /api/custom-npc/active - 已启用（供前端游戏场景用）=====
+// ===== GET /api/custom-npc/active - 已启用（供前端场景用）=====
 router.get('/active', async (req, res) => {
   try {
     const result = await query(

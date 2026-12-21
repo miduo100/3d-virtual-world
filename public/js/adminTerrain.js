@@ -170,7 +170,7 @@
       if (act === 'activate') {
         await jreq('POST', API + '/' + id + '/activate');
         await load(false);
-        msg('地形已生效：「' + t.name + '」——游戏内 60 秒内自动跟上，刷新页面立即生效', true);
+        msg('地形已生效：「' + t.name + '」——世界内 60 秒内自动跟上，刷新页面立即生效', true);
       } else if (act === 'deactivate') {
         await jreq('POST', API + '/' + id + '/deactivate');
         await load(false);
