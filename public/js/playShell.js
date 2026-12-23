@@ -40,7 +40,10 @@
     rewardDismissed: {},
     currentRewardId: null
   };
-  var host = { loadTimer: null, watchTimer: null, noProgressHide: null, loadStartedAt: 0 };
+  var host = { loadTimer: null, watchTimer: null, noProgressHide: null, loadStartedAt: 0, progTimer: null };
+  // 加载进度条：场景的真实进度（Genesis.loading 上报）与估算进度取大者，只前进不后退。
+  // 没上报进度的场景也一直有动静；等待期间最高只爬到 95%，100% 留给真正的「已就绪」。
+  var prog = { val: 0, real: null, realAt: 0, bound: 0.55, stage: '等待场景启动…' };
   var tokenKey = null;
   var guestIdKey = null;
   var iframe = null;
@@ -135,24 +138,45 @@
     return perms.join(' ');
   }
 
-  function updateLoadingUi(stage, progress) {
-    var s = $('loadStage');
-    if (s) {
-      var txt = stage || '';
-      if (progress !== null && progress !== undefined && Number.isFinite(Number(progress))) {
-        txt = (txt ? txt + ' · ' : '') + Math.round(Number(progress) * 100) + '%';
-      }
-      s.textContent = txt;
-    }
+  function renderProgress() {
     var bar = $('loadBar');
-    if (bar) {
-      if (progress !== null && progress !== undefined && Number.isFinite(Number(progress))) {
-        bar.style.display = 'block';
-        bar.style.width = Math.round(Math.max(0, Math.min(1, Number(progress))) * 100) + '%';
-      } else {
-        bar.style.display = 'none';
-      }
+    var s = $('loadStage');
+    var v = Math.max(0, Math.min(1, prog.val));
+    var pct = Math.round(v * 100);
+    if (bar) { bar.style.display = 'block'; bar.style.width = pct + '%'; }
+    if (s) s.textContent = (prog.stage ? prog.stage + ' · ' : '') + pct + '%';
+  }
+
+  // 只抬高估算上限，不直接改当前值 —— 让进度条平滑爬过去，不跳变
+  function bumpProgress(bound, stage) {
+    if (!state.loading) return;
+    if (bound > prog.bound) prog.bound = Math.min(0.95, bound);
+    if (stage) prog.stage = stage;
+    renderProgress();
+  }
+
+  function progressTick() {
+    if (!state.loading || state.readyShown) return;
+    var freshReal = prog.real !== null && (Date.now() - prog.realAt) < 4000;
+    if (freshReal) {
+      prog.val = Math.max(prog.val, prog.real);
+    } else if (prog.val < prog.bound) {
+      // 没有真实进度（或已停更 4 秒）：向当前阶段上限渐进逼近，一直动、永不越界
+      prog.val += (prog.bound - prog.val) * 0.055;
     }
+    renderProgress();
+  }
+
+  function updateLoadingUi(stage, progress) {
+    if (stage) prog.stage = stage;
+    if (progress !== null && progress !== undefined && Number.isFinite(Number(progress))) {
+      var p = Math.max(0, Math.min(1, Number(progress)));
+      prog.real = p;
+      prog.realAt = Date.now();
+      prog.val = Math.max(prog.val, p);
+      prog.bound = Math.max(prog.bound, Math.min(0.95, p));
+    }
+    renderProgress();
   }
 
   function startLoadingUi() {
@@ -168,9 +192,15 @@
     hideRuntimeWarn();
     host.noProgressHide = null;
     host.loadStartedAt = Date.now();
+    prog.val = 0.03;
+    prog.real = null;
+    prog.realAt = 0;
+    prog.bound = 0.55;
+    prog.stage = '等待场景启动…';
     showView('viewLoading');
     showOverlay();
-    updateLoadingUi('等待场景启动…', null);
+    renderProgress();
+    if (!host.progTimer) host.progTimer = setInterval(progressTick, 120);
     var el = $('loadElapsed');
     if (el) el.textContent = '已等待 0 秒';
     if (!host.loadTimer) host.loadTimer = setInterval(function () {
@@ -186,7 +216,6 @@
     if (state.dead || state.errorShown) return;
     if (!state.loading && !state.running) return; // 既不在加载也不在运行（登录层/空闲），不检查
     if (document.hidden) return; // 切后台时两个定时器都被节流，不能按墙钟误判
-    var now = Date.now();
     if (state.loading) {
       // 加载态：还没 ready，心跳断了是硬故障 → 全屏错误页
       if (state.heartbeatAt) {
@@ -256,7 +285,15 @@
     state.loading = false;
     state.running = true;        // 进入运行态：看门狗继续查心跳，但失联改为非阻断提示
     state.runtimeGoneAt = 0;
-    hideOverlay();
+    // 进度条先走到 100% 再收起加载层，让「已就绪」看得见
+    prog.real = 1;
+    prog.realAt = Date.now();
+    prog.val = 1;
+    prog.stage = '场景已就绪';
+    renderProgress();
+    setTimeout(function () {
+      if (state.readyShown && !state.errorShown && !state.dead) hideOverlay();
+    }, 280);
     updateHud();
   }
 
@@ -565,7 +602,17 @@
     $('hud').style.display = 'flex';
   }
 
-  function enterGame() {
+  async function enterGame() {
+    // WebGPU 硬门槛作品：进 iframe 前先检测浏览器能力，避免玩家看到作品自己弹的英文报错
+    if (state.cfg && state.cfg.requiresWebgpu) {
+      let gpuOk = false;
+      try {
+        gpuOk = !!(navigator.gpu && await navigator.gpu.requestAdapter());
+      } catch (e) { gpuOk = false; }
+      if (!gpuOk) {
+        return showFatal('这个作品需要 WebGPU 支持\n请使用最新版 Chrome 或 Edge（113+）桌面浏览器打开\n手机、Safari、Firefox 及旧版浏览器暂不支持');
+      }
+    }
     // 先盖加载层再装 iframe：场景资源再多、再慢也先看到「已等待 X 秒 + 放弃」，
     // 而不是白屏/主世界画面 —— 加载层收起由场景进度（progress=1）或首心跳兜底决定。
     startLoadingUi();
@@ -576,6 +623,9 @@
     iframe.setAttribute('sandbox', sandboxForScene());
     iframe.setAttribute('allow', 'fullscreen; pointer-lock');
     iframe.style.display = 'block';
+    iframe.onload = function () {
+      if (state.loading && !state.readyShown) bumpProgress(0.82, '场景页面已载入，正在启动…');
+    };
     iframe.src = '/scenes/' + enc(state.slug) + '/index.html' + (state.retryCount ? '?retry=' + state.retryCount : '');
   }
 
@@ -631,6 +681,7 @@
       state.heartbeatAt = Date.now();
       if (state.runtimeGoneAt || state.runtimeWarned) clearRuntimeWarn(); // 心跳恢复，撤销运行态失联提示
       state.gotProgress = true;
+      bumpProgress(0.95);
       var prog = d.progress === null || d.progress === undefined ? null : Number(d.progress);
       updateLoadingUi(String(d.stage || ''), prog);
       if ((prog !== null && Number.isFinite(prog) && prog >= 1) || /^(ready|done|完成|就绪)$/i.test(String(d.stage || ''))) {
@@ -642,6 +693,7 @@
     if (d.kind === 'heartbeat') {
       state.heartbeatAt = Date.now();
       if (state.runtimeGoneAt || state.runtimeWarned) clearRuntimeWarn(); // 心跳恢复，撤销运行态失联提示
+      bumpProgress(0.95);
       // 场景压根没报 loading 进度：SDK 握手完成后给 3 秒宽限，仍无进度就收起加载层
       // （不判死、不催；真卡住会由后续心跳丢失触发看门狗）
       if (d.state === 'ready' && !state.readyShown && !state.gotProgress && !state.errorShown) {
@@ -674,6 +726,7 @@
     try {
       switch (method) {
         case 'init':
+          bumpProgress(0.9);
           reply(source, id, true, buildInitPayload());
           return;
 
@@ -1053,23 +1106,37 @@
     $('panelBody').innerHTML = '<div class="panel-empty">加载中…</div>';
     try {
       var opt = await apiFetch('/api/scene/teleport/options');
-      var html = '<div class="panel-sub">本地 / 站内（' + (1 + (opt.scenes || []).length) + '）</div>';
-      html += '<div class="panel-item"><div><b>' + esc((opt.genesis && opt.genesis.name) || '创世主世界') + '</b><small>回到原 3D 创世世界</small></div>' +
-        '<button class="panel-btn" type="button" data-tp-genesis="1">传送</button></div>';
-      (opt.scenes || []).forEach(function (sc) {
-        html += '<div class="panel-item"><div><b>' + esc(sc.name) + '</b><small>' + esc(sc.slug) + '</small></div>' +
-          '<button class="panel-btn" type="button" data-tp-scene="' + esc(sc.slug) + '">传送</button></div>';
-      });
-      if (!(opt.scenes || []).length) html += '<div class="panel-empty">本世界暂无其它已上传的作品</div>';
-
-      html += '<div class="panel-sub">跨世界（联邦）（' + (opt.worlds || []).length + '）</div>';
-      if (!(opt.worlds || []).length) {
-        html += '<div class="panel-empty">还没有已握手的世界：去创世后台「联邦与传送」和对方世界建立信任后，这里就会出现。</div>';
-      } else {
-        (opt.worlds || []).forEach(function (w) {
-          html += '<div class="panel-item"><div><b>' + esc(w.worldName || w.worldId) + '</b><small>' + esc(w.worldUrl || '') + '</small></div>' +
-            '<button class="panel-btn" type="button" data-tp-world="' + esc(w.worldId) + '">传送</button></div>';
+      var scenes = opt.scenes || [];
+      var worlds = opt.worlds || [];
+      var html = '<div class="tp-sub">本地 / 站内（' + (1 + scenes.length) + '）</div>';
+      // 主世界：整行金色突出卡片（主要去处，优先级最高）
+      html += '<div class="tp-main">' +
+        '<span class="tp-main-ico"><svg viewBox="0 0 24 24" fill="none" stroke="#ffd97f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7"/><path d="M5 10v9h14v-9"/><path d="M10 19v-5h4v5"/></svg></span>' +
+        '<div class="tp-main-tx"><b>' + esc((opt.genesis && opt.genesis.name) || '创世主世界') + '</b><span class="tp-badge">主世界</span>' +
+        '<small>回到原 3D 创世世界 · 主场景</small></div>' +
+        '<button class="tp-btn tp-btn-gold" type="button" data-tp-genesis="1">传送</button></div>';
+      // 其余小世界：两列紧凑网格，不突出
+      if (scenes.length) {
+        html += '<div class="tp-grid">';
+        scenes.forEach(function (sc) {
+          html += '<div class="tp-cell"><div class="tx"><b>' + esc(sc.name) + '</b><small>' + esc(sc.slug) + '</small></div>' +
+            '<button class="tp-btn" type="button" data-tp-scene="' + esc(sc.slug) + '">传送</button></div>';
         });
+        html += '</div>';
+      } else {
+        html += '<div class="tp-empty">本世界暂无其它已上传的作品</div>';
+      }
+
+      html += '<div class="tp-div"></div><div class="tp-sub">跨世界（联邦）（' + worlds.length + '）</div>';
+      if (!worlds.length) {
+        html += '<div class="tp-empty">还没有已握手的世界：去创世后台「联邦与传送」和对方世界建立信任后，这里就会出现。</div>';
+      } else {
+        html += '<div class="tp-grid">';
+        worlds.forEach(function (w) {
+          html += '<div class="tp-cell"><div class="tx"><b>' + esc(w.worldName || w.worldId) + '</b><small>' + esc(w.worldUrl || '') + '</small></div>' +
+            '<button class="tp-btn" type="button" data-tp-world="' + esc(w.worldId) + '">传送</button></div>';
+        });
+        html += '</div>';
       }
       $('panelBody').innerHTML = html;
     } catch (e) {
