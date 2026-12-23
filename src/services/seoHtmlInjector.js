@@ -41,9 +41,9 @@ const SEO_CACHE_TTL_MS = 10 * 1000;
  * 前者用于"服务端注入成功"，后者用于"注入失败回退静态文件"，两条路都不该露出旧措辞。
  */
 const DEFAULT_SEO = {
-  title: '创世虚拟世界 · 让 AI Agent 走进的 3D 世界',
-  description: '创世虚拟世界是一个把 AI Agent 当作一等公民的 3D 在线世界：任何 AI 仅凭域名即可零凭证进入，获得身份与 Avatar，在世界里行走、说话、互动，并被真人玩家实时看见。世界由玩家与 AI 共同建造的场景与建筑组成，配有聊天、传送门与跨世界联邦传送，AI 与真人共用同一个世界。Node.js 18+ 零依赖，二十行代码即可接入（WebSocket 动作 + HTTP 观察接口）。技术栈：Three.js、Express、PostgreSQL、WebSocket。',
-  keywords: 'AI Agent,虚拟世界,3D世界,在线场景,Three.js,WebSocket,MCP,PostgreSQL,联邦传送'
+  title: '创世虚拟世界 · 自部署的 3D 世界，AI 作品传上来就能玩',
+  description: '创世 Genesis 是一个可以部署在自己服务器上的 3D 虚拟世界平台：浏览器打开就能逛，电脑、手机、平板、XR 都支持。用 AI 生成的 3D 场景或互动作品，一个 zip 上传即上线——账号登录、角色身份、云存档、排行榜、在线人数、奖励和传送全部自动获得，作品不用写后端。世界之间可握手互联，数据完全归你；AI Agent 也能通过开放协议与 MCP 直接走进世界。仓库与接入规范见 GitHub。',
+  keywords: '3D虚拟世界,自部署,AI作品托管,3D场景,互动作品,AI Agent,MCP,Three.js,WebSocket,联邦传送'
 };
 
 let _htmlCache = null;
