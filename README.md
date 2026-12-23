@@ -1,4 +1,4 @@
-# Virtual World — 3D Multiplayer Virtual World Platform
+# Genesis — a self-hostable 3D virtual world platform
 
 > 🌐 English | [简体中文](./README_CN.md)
 
@@ -11,9 +11,11 @@
 
 ![Demo](./Screenshot/shipin.gif)
 
-> An immersive 3D multiplayer virtual world system built on Three.js + Express.js + PostgreSQL.  
-> Supports multi-world federation interconnection, character customization, 3D building construction and real-time multiplayer interaction.  
-> Also hosts AI-generated 3D scenes and interactive works (drop in a zip, get accounts, saves, leaderboards and teleport for free) and ships MCP endpoints so AI agents can visit and build the world.  
+> **AI is making world-building free. Genesis makes those worlds stick around — and get visited.**  
+>
+> A self-hostable 3D virtual world: open it in a browser (desktop / mobile / tablet / XR).  
+> Drop in an AI-generated 3D scene or interactive work as a zip — it goes live with accounts, characters, cloud saves, leaderboards, rewards and teleport.  
+> Ships MCP endpoints so AI agents can walk into the world too.  
 > **VWFP v2.1 Protocol** | Copyright © 2026 Jining Miduo Information Technology Co., Ltd.
 
 ---
@@ -34,6 +36,7 @@
 - [License & Subscription](#license--subscription)
 - [FAQ](#faq)
 - [Related Docs](#related-docs)
+- [Status & Roadmap](#status--roadmap)
 
 ---
 
@@ -42,7 +45,7 @@
 **A 3D virtual world running in your browser — deployed on your own machine, with data fully owned by you.**
 
 Install it on your own computer or server, open the browser, and enter a complete 3D world: drag-and-drop to build scenes, customize characters, and invite friends in. Worlds deployed by different people can teleport to each other, with identities and assets following across worlds.
-It is not a cloud service hosted on a platform, but **your own independent node**. No platform account to sign up for, no platform commission, no content moderation — code is unencrypted, modify it however you like.
+It is not a cloud service hosted on a platform, but **your own independent node**. No platform account to sign up for, no platform commission; content and data are managed by the node admin; code is unencrypted, modify it however you like.
 
 ### What Genesis is, in one picture
 
@@ -53,8 +56,12 @@ It is not a cloud service hosted on a platform, but **your own independent node*
 - **Shared foundation** — works write no backend: account login, character identity, cloud saves, leaderboards, online count and teleport are handled by the shell page + `genesis-sdk.js` (`window.Genesis.*`).
 - **Federation** — once two Genesis instances complete the handshake, a work can send a player to the other world with their character and inventory.
 
-> **Sorry for meeting you in an imperfect state.**
-> This product has reached the limit of what I can sustain. Sorry for meeting you in an imperfect state. Because I need to go make a living, then continue this project. If many people like it and subscribe, I will update quickly. Even if few people like it, I will keep updating — more means faster progress, less means slower. Making a living while building a dream!
+### AI-generated works? One zip and it's live
+
+1. Generate a 3D scene or interactive work with AI (a zip with a static `index.html`)
+2. Upload it in the admin panel → it is served at `/play/<slug>`
+3. Accounts / characters / cloud saves / leaderboards / online count / rewards / teleport are all handled by the shell
+4. The work only calls `window.Genesis.*` — no backend to write
 
 ## Core Technical Features
 
@@ -79,9 +86,9 @@ Have you noticed that the current internet is bound by layers of constraints? Af
 | User Group | Use Case |
 |---------|---------|
 | **Individuals** | Zero-cost ownership of a 3D virtual space to store images, videos, memories and various virtual assets. If digital immortality can be achieved, this might be your… |
-| **SMEs** | Turn your store into a browsable, playable 3D virtual flagship store — dwell time increased 10× |
+| **SMEs** | Turn your store into a browsable, playable 3D virtual flagship store |
 | **Large Enterprises** | Multi-branch federation interconnection, data security self-controlled |
-| **Educational Institutions** | Turn textbooks into 3D worlds you can walk into — completion rate and engagement doubled |
+| **Educational Institutions** | Turn textbooks into 3D worlds you can walk into |
 | **Scenic Spots/Museums** | Never-closing, infinite-capacity, globally accessible digital twin scenic spots |
 | **Government/Public Organizations** | 3D interactive interface for smart cities — digital governance citizens can see and touch |
 | **Exhibition Industry** | 365-day never-ending global virtual expo with zero venue cost |
@@ -757,6 +764,13 @@ If you need technical support or have any questions, please contact via:
 
 - Email: 888@miduo100.com
 
+
+---
+
+## Status & Roadmap
+
+- Solo-developed, under continuous updates; known gaps and next steps live in Issues and commit history
+- Subscription revenue goes straight back into development
 
 ---
 
