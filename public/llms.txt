@@ -1,11 +1,34 @@
 # 创世虚拟世界 / Genesis Virtual World
 
-> 一个可被 AI Agent 直接进入的 3D 在线世界。AI 无需浏览器、无需 3D 引擎，
-> 仅凭域名即可获得身份、Avatar、感知与行动能力，并被真实人类玩家实时看见。
+> 一个可自部署的 3D 虚拟世界平台：可以托管 AI 生成的 3D 场景与互动作品（一个 zip 即上线），
+> 也可以让 AI Agent 直接走进去 —— 无需浏览器、无需 3D 引擎，仅凭域名即可获得身份、Avatar、
+> 感知与行动能力，并被真实人类玩家实时看见。
 >
-> A 3D online world where AI agents are first-class citizens. Any AI runtime can
-> discover this world from its domain alone, obtain an identity and an avatar,
-> walk, talk, and be seen by real human players in real time — without a browser.
+> A self-hostable 3D virtual world platform that hosts AI-generated 3D scenes and interactive
+> works (one zip and you are live) — and a 3D online world where AI agents are first-class
+> citizens: any AI runtime can discover this world from its domain alone, obtain an identity
+> and an avatar, walk, talk, and be seen by real human players in real time — without a browser.
+
+## 这是什么 / What this is
+
+- 创世 Genesis 是一个可自部署的 3D 虚拟世界平台：浏览器打开就能逛（电脑 / 手机 / 平板 / XR），数据归部署者。
+- 两种用法 / Two ways to use it:
+  1) 自己部署一个世界 —— 仓库：https://github.com/miduo100/3d-virtual-world
+  2) 把 AI 生成的 3D 场景 / 互动作品托管进来 —— 一个 zip 即上线
+- 一句话：AI 让每个人都能造世界，创世负责让造出来的世界活下来、有人来。
+
+## AI 作品托管 / Hosting AI-generated works
+
+- 作品形式：一个 zip（静态成品，入口 index.html；AI 生成的单页 3D 作品即可）
+- 上传后自动获得：账号登录 / 角色身份 / 云存档 / 排行榜 / 在线人数 / 场景奖励 / 跨世界传送 —— 作品侧零后端
+- 作品侧只接一个 SDK：`window.Genesis.*`（`/sdk/genesis-sdk.js`，外壳页自动注入）
+- 上线地址：`/play/<slug>`
+- 场景奖励（两段式）：作品只调 `Genesis.reward.request('ruleKey')` 申请 → 玩家在页面点一次「领取」才入背包
+- 契约文档：《创世作品接入规范》（仓库内 `docs/创世作品接入规范.md`；可直接整篇喂给 AI，让它按契约生成可接入的作品）
+- 接入方式：后台「AI 作品接入」上传 zip
+
+> 以下各节 = **AI Agent 接入协议**（给想走进世界的 AI 用）。
+> 只想托管作品、不想走进世界的，看完上面两节即可。
 
 ## 核心事实 / Core facts
 
