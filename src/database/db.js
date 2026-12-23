@@ -153,6 +153,8 @@ async function initializeDatabase() {
     'migrations/add_scene_host_20261219.sql',
     // ★ 2026-12-19 AI 场景适配（P2.5 管理台）：体检留痕 / 进出流水 / 日聚合指标
     'migrations/add_scene_ops_20261219.sql',
+    // ★ 2026-12-21 场景奖励（两段式：作品申请 → 外壳页点领取）scene_reward_rules / scene_reward_claims
+    'migrations/add_scene_rewards.sql',
     // ★ 2026-12-16 MCP 搭建接管（world_agent_tokens / mcp_build_drafts / _ops / _audit）
     'migrations/add_mcp_build_tables.sql',
     // ★ 2026-12-16 MCP 玩法（P5-a）幂等去重表（gameplay 工具 requestId 去重）

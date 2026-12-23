@@ -4,7 +4,7 @@
 -- 用法：psql -U postgres -d virtual_world -f 00_init_all.sql
 --
 -- 内容：
---   第一部分  105 张表结构 + 索引 + 序列 + pgcrypto 扩展
+--   第一部分  114 张表结构 + 索引 + 序列 + pgcrypto 扩展
 --   第二部分  管理员 1 个 / 98 条配置 / 3 个角色模板 / 部署修正
 --
 -- 已剔除：用户、角色、场景对象、上传模型记录、聊天、日志、订阅、
@@ -7129,11 +7129,15 @@ VALUES
 ON CONFLICT (id) DO NOTHING;
 
 -- ============================================================
--- AI 场景接入（2026-12-19 P0 补齐）：
--- 原先只存在于 database/migrations/add_scene_apps.sql，新建库会缺这 4 张表；
--- 这里并入模板（IF NOT EXISTS，可重复执行）。
+-- AI 作品接入（2026-12-21 并入模板，新装库一次到位）
+--   场景注册表 / 存档 / 排行榜 / 共享数据（4 表）
+--   场景管理台：体检留痕 / 进出流水 / 日聚合指标（3 表）
+--   场景奖励：规则 / 待领取记录（2 表）
+--   附带：scene_apps 的 manifest/health/status 列、portals.target_scene_slug 列
+-- 幂等写法（IF NOT EXISTS），与 database/migrations/ 下同名迁移保持一致。
 -- ============================================================
-CREATE TABLE IF NOT EXISTS scene_apps (
+
+CREATE TABLE IF NOT EXISTS public.scene_apps (
   app_id     text PRIMARY KEY,
   slug       text UNIQUE NOT NULL,
   name       text NOT NULL,
@@ -7142,10 +7146,15 @@ CREATE TABLE IF NOT EXISTS scene_apps (
   enabled    boolean NOT NULL DEFAULT true,
   entry      text NOT NULL DEFAULT 'index.html',
   meta       jsonb NOT NULL DEFAULT '{}',
+  manifest   jsonb,
+  health     jsonb,
+  status     text NOT NULL DEFAULT 'draft'
+             CHECK (status IN ('draft', 'published', 'offline')),
   created_at timestamptz NOT NULL DEFAULT NOW(),
   updated_at timestamptz NOT NULL DEFAULT NOW()
 );
-CREATE TABLE IF NOT EXISTS scene_saves (
+
+CREATE TABLE IF NOT EXISTS public.scene_saves (
   app_id     text NOT NULL,
   user_id    text NOT NULL,
   slot       text NOT NULL,
@@ -7155,7 +7164,8 @@ CREATE TABLE IF NOT EXISTS scene_saves (
   updated_at timestamptz NOT NULL DEFAULT NOW(),
   PRIMARY KEY (app_id, user_id, slot)
 );
-CREATE TABLE IF NOT EXISTS scene_scores (
+
+CREATE TABLE IF NOT EXISTS public.scene_scores (
   id         bigserial PRIMARY KEY,
   app_id     text NOT NULL,
   board      text NOT NULL DEFAULT 'default',
@@ -7167,8 +7177,9 @@ CREATE TABLE IF NOT EXISTS scene_scores (
   created_at timestamptz NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_scene_scores_top
-  ON scene_scores (app_id, board, period_day, score DESC);
-CREATE TABLE IF NOT EXISTS scene_shared (
+  ON public.scene_scores (app_id, board, period_day, score DESC);
+
+CREATE TABLE IF NOT EXISTS public.scene_shared (
   app_id     text NOT NULL,
   key        text NOT NULL,
   value      jsonb NOT NULL,
@@ -7176,3 +7187,82 @@ CREATE TABLE IF NOT EXISTS scene_shared (
   updated_at timestamptz NOT NULL DEFAULT NOW(),
   PRIMARY KEY (app_id, key)
 );
+
+ALTER TABLE public.scene_apps ADD COLUMN IF NOT EXISTS manifest jsonb;
+ALTER TABLE public.scene_apps ADD COLUMN IF NOT EXISTS health jsonb;
+ALTER TABLE public.scene_apps ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'draft'
+  CHECK (status IN ('draft', 'published', 'offline'));
+ALTER TABLE public.portals ADD COLUMN IF NOT EXISTS target_scene_slug text;
+
+CREATE TABLE IF NOT EXISTS public.scene_health_reports (
+  id         bigserial PRIMARY KEY,
+  slug       text NOT NULL,
+  hard_pass  boolean NOT NULL,
+  checks     jsonb NOT NULL DEFAULT '[]',
+  metrics    jsonb NOT NULL DEFAULT '{}',
+  created_at timestamptz NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_scene_health_slug ON public.scene_health_reports (slug, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.scene_arrivals (
+  id                bigserial PRIMARY KEY,
+  slug              text NOT NULL,
+  user_id           text,
+  portal_id         uuid,
+  entered_at        timestamptz NOT NULL DEFAULT NOW(),
+  left_at           timestamptz,
+  returned_to_world boolean NOT NULL DEFAULT false,
+  peak_players      int NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_scene_arrivals_slug ON public.scene_arrivals (slug, entered_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.scene_metrics_daily (
+  slug                 text NOT NULL,
+  day                  date NOT NULL,
+  entries              int NOT NULL DEFAULT 0,
+  returns              int NOT NULL DEFAULT 0,
+  multiplayer_sessions int NOT NULL DEFAULT 0,
+  unique_users         int NOT NULL DEFAULT 0,
+  PRIMARY KEY (slug, day)
+);
+
+CREATE TABLE IF NOT EXISTS public.scene_reward_rules (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  app_id      TEXT NOT NULL REFERENCES public.scene_apps(app_id) ON DELETE CASCADE,
+  rule_key    TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  desc_text   TEXT,
+  pool_id     UUID NOT NULL REFERENCES public.reward_pools(id) ON DELETE CASCADE,
+  max_claims  INTEGER NOT NULL DEFAULT 1 CHECK (max_claims >= 1 AND max_claims <= 100),
+  ttl_hours   INTEGER NOT NULL DEFAULT 24 CHECK (ttl_hours >= 1 AND ttl_hours <= 8760),
+  enabled     BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT uq_scene_reward_rules_key UNIQUE (app_id, rule_key),
+  CONSTRAINT chk_scene_reward_rules_key CHECK (rule_key ~ '^[a-z0-9][a-z0-9_-]{0,47}$')
+);
+
+CREATE TABLE IF NOT EXISTS public.scene_reward_claims (
+  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  app_id        TEXT NOT NULL REFERENCES public.scene_apps(app_id) ON DELETE CASCADE,
+  rule_id       UUID NOT NULL REFERENCES public.scene_reward_rules(id) ON DELETE CASCADE,
+  rule_key      TEXT NOT NULL,
+  user_id       UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  claim_no      INTEGER NOT NULL DEFAULT 1,
+  status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','claimed','expired','dismissed')),
+  code_id       UUID REFERENCES public.reward_codes(id) ON DELETE SET NULL,
+  inventory_id  UUID,
+  expires_at    TIMESTAMPTZ NOT NULL,
+  claimed_at    TIMESTAMPTZ,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT uq_scene_reward_claims UNIQUE (app_id, user_id, rule_key, claim_no)
+);
+CREATE INDEX IF NOT EXISTS idx_scene_reward_claims_pending ON public.scene_reward_claims (app_id, user_id, status);
+CREATE INDEX IF NOT EXISTS idx_scene_reward_claims_rule ON public.scene_reward_claims (rule_id, user_id);
+
+COMMENT ON TABLE public.scene_apps  IS 'AI 作品接入：已登记的场景/作品（slug 唯一，enabled 控制可用）';
+COMMENT ON TABLE public.scene_saves IS 'AI 作品接入：云存档（按 app_id + user_id + slot 隔离）';
+COMMENT ON TABLE public.scene_scores IS 'AI 作品接入：排行榜提交记录（period_day 供日榜聚合）';
+COMMENT ON TABLE public.scene_shared IS 'AI 作品接入：世界级共享数据（留言板/共享物件/幽灵）';
+COMMENT ON TABLE public.scene_reward_rules  IS 'AI 作品接入：场景奖励规则（ruleKey → 奖池 / 每人次数 / 待领取有效期；作品只能传 ruleKey）';
+COMMENT ON TABLE public.scene_reward_claims IS 'AI 作品接入：场景奖励待领取/已领取记录（pending 不锁码，claim 时才认领 reward_codes 写 player_inventory）';

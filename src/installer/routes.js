@@ -210,7 +210,7 @@ async function applyWorld(dbCfg, world, reuse) {
  * 执行安装（异步串行）
  *
  * 两种模式：
- *   full   空库完整安装：建 105 表 + 写配置 + 生成世界身份 + 写 .env
+ *   full   空库完整安装：建 114 表 + 写配置 + 生成世界身份 + 写 .env
  *   quick  复用已初始化的库：跳过建表，只写配置 / 管理员 / 世界身份 / .env
  */
 async function runInstall(ctx, body) {
