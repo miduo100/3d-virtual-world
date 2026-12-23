@@ -29,6 +29,8 @@ Allow: /api/agent/v1/capabilities
 Allow: /api/agent/v1/openapi.json
 Allow: /api/agent/v1/guest/session
 Allow: /agents/
+Allow: /play/
+Allow: /sdk/genesis-sdk.js
 Allow: /llms.txt
 Allow: /robots.txt
 Allow: /sitemap.xml
@@ -55,6 +57,8 @@ Allow: /api/agent/v1/capabilities
 Allow: /api/agent/v1/openapi.json
 Allow: /api/agent/v1/guest/session
 Allow: /agents/
+Allow: /play/
+Allow: /sdk/genesis-sdk.js
 Allow: /llms.txt
 Allow: /robots.txt
 Allow: /sitemap.xml
@@ -79,6 +83,8 @@ Allow: /api/agent/v1/capabilities
 Allow: /api/agent/v1/openapi.json
 Allow: /api/agent/v1/guest/session
 Allow: /agents/
+Allow: /play/
+Allow: /sdk/genesis-sdk.js
 Allow: /llms.txt
 Allow: /robots.txt
 Allow: /sitemap.xml

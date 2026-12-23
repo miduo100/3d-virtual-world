@@ -145,7 +145,8 @@ function loadTemplate() {
 const INTRO_LINKS_HTML =
   '入口：<a href="/agents/">AI 接入说明</a>' +
   ' · <a href="/llms.txt">llms.txt</a>' +
-  ' · <a href="/.well-known/virtual-world-agent.json">发现文档</a>';
+  ' · <a href="/.well-known/virtual-world-agent.json">发现文档</a>' +
+  ' · <a href="https://github.com/miduo100/3d-virtual-world">GitHub 仓库</a>';
 
 /**
  * 结构里的 class 名（wi-block / wi-title / wi-desc / wi-meta）与 #controls-hint 内的样式
