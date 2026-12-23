@@ -79,7 +79,8 @@ function guestUser(guestId) {
 }
 
 function publicScene(scene) {
-  return { appId: scene.appId, slug: scene.slug, name: scene.name, authMode: scene.authMode, enabled: scene.enabled, manifest: scene.manifest || null };
+  const meta = scene.meta || {};
+  return { appId: scene.appId, slug: scene.slug, name: scene.name, authMode: scene.authMode, enabled: scene.enabled, manifest: scene.manifest || null, requiresWebgpu: meta.webgpu === 'hard' };
 }
 
 async function displayNameOf(sceneUser) {

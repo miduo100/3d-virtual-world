@@ -162,6 +162,16 @@ function sourceEntryHints(html) {
   return hints;
 }
 
+/** 检测作品对 WebGPU 的依赖级别（只用于提醒，不拦上传）：
+ *  'hard' = 显式调用 WebGPU.isAvailable 且禁止 WebGL 回退（旧浏览器打不开）
+ *  'soft' = 用了 WebGPURenderer 但无显式拦截（可能自动回退 WebGL2）
+ *  null   = 与 WebGPU 无关 */
+function detectWebgpuRequirement(html) {
+  const s = String(html || '');
+  if (!/WebGPURenderer|three\/webgpu|navigator\.gpu|WebGPU\.isAvailable/.test(s)) return null;
+  return (/WebGPU\.isAvailable|WebGPU\.getErrorMessage|No WebGPU support/i.test(s)) ? 'hard' : 'soft';
+}
+
 function isSkippable(rel) {
   const segs = rel.split('/');
   if (segs.some((s) => s === '__MACOSX')) return true;
@@ -522,6 +532,7 @@ router.post('/', (req, res, next) => {
 
     // 疑似源码包/源码入口 → 不拦，但明确提醒管理员（避免“传上来白屏以为程序坏了”）
     const warnings = [];
+    let webgpuReq = null;
     try {
       const htmlForCheck = await fsp.readFile(indexHtmlPath, 'utf8');
       const hints = sourceEntryHints(htmlForCheck);
@@ -529,10 +540,13 @@ router.post('/', (req, res, next) => {
       if (fs.existsSync(path.join(targetDir, 'package.json'))) warnings.push('压缩包里带 package.json，像是源码包；如果打开白屏，请改成构建后的 dist 目录再上传');
       const absRefs = htmlForCheck.match(/(?:src|href)=["']\/(?!\/|sdk\/genesis-sdk\.js)[^"']+["']/g);
       if (absRefs && absRefs.length) warnings.push('页面里有以 / 开头的绝对路径资源（如 ' + absRefs[0].slice(0, 80) + '），挂到 /scenes/<slug>/ 下可能 404；建议改成相对路径再上传');
+      webgpuReq = detectWebgpuRequirement(htmlForCheck);
+      if (webgpuReq === 'hard') warnings.push('这个作品强制要求 WebGPU（源码显式检测且未做 WebGL 回退）：只有最新版 Chrome / Edge（113+）桌面版能打开，手机、Safari 及旧浏览器会显示「不支持 WebGPU」；若希望更多玩家能玩，请提供 WebGL 版本或去掉显式检测让其回退');
+      else if (webgpuReq === 'soft') warnings.push('这个作品使用了 WebGPU 渲染器：建议用最新版 Chrome / Edge 桌面版打开；若作者未做 WebGL 回退，其他浏览器可能打不开');
     } catch (e) { /* 提醒失败不影响上传 */ }
 
     // 6) 登记（已存在则更新 meta/name/authMode，视作覆盖上传）
-    const meta = { files: stats.files, bytes: stats.bytes, sdkInjected: injected, kind: kind };
+    const meta = { files: stats.files, bytes: stats.bytes, sdkInjected: injected, kind: kind, webgpu: webgpuReq };
     let scene;
     if (existing) {
       await query(

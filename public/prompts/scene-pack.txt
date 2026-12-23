@@ -36,6 +36,14 @@ zip 里绝对不要有：node_modules/、.git/、src/、package.json、tsconfig�
 - 不自己写登录 / 注册 / 存档 / 联机 / WebSocket；不读 localStorage；不直接 fetch('/api/...')
   平台能力全部走 window.Genesis（见第 5 节）
 
+════ 3.6 WebGPU 作品（浏览器门槛）════
+- 如果作品用了 WebGPURenderer / three/webgpu / navigator.gpu，务必说明浏览器要求：
+  WebGPU 目前仅最新版 Chrome / Edge（113+）桌面版稳定支持，手机、Safari、旧版浏览器打不开。
+- 在回复里明确告知玩家需用什么浏览器。平台会扫描作品源码自动识别 WebGPU 依赖：
+  若作品显式调用了 WebGPU.isAvailable() 并因此拒绝 WebGL 回退（如 three.js 官方部分 WebGPU 示例），
+  上传时会给出黄色提醒、并在玩家打开前拦截显示中文提示，避免玩家只看到一句英文报错。
+- 想让更多设备（含手机）能玩，请改用 WebGL 版本，或不要显式拦截、让 WebGPURenderer 自动回退 WebGL2。
+
 ════ 4. genesis.scene.json（照抄改值，别改字段名）════
 
 {
