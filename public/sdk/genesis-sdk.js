@@ -199,6 +199,7 @@
       user: ctx.user || null,
       character: ctx.character || null,
       arrival: ctx.arrival || null,
+      claimedRewardKeys: ctx.claimedRewardKeys || [],
       standalone: false
     };
     return context;
@@ -449,17 +450,24 @@
     // 作品只传 ruleKey（后台配好的奖励规则名）；奖池/次数/有效期全由服务端规则决定，作品不能指定。
     // 返回 { pending:true, claimId, ruleKey, title, desc, expiresAt }；
     // 这里只生成「待领取」，玩家在外壳页点一次「领取」才真正入包（游客/超次数会被拒）。
-    reward: {
-      request: function (ruleKey) {
-        if (!ruleKey || typeof ruleKey !== 'string') {
-          return Promise.reject(makeErr('BAD_REQUEST', 'reward.request 需要 ruleKey（字符串）'));
-        }
-        return rpc('reward.request', { ruleKey: String(ruleKey) }).then(function (res) {
-          emit('reward', res);
-          return res;
-        });
+  reward: {
+    request: function (ruleKey) {
+      if (!ruleKey || typeof ruleKey !== 'string') {
+        return Promise.reject(makeErr('BAD_REQUEST', 'reward.request 需要 ruleKey（字符串）'));
       }
+      return rpc('reward.request', { ruleKey: String(ruleKey) }).then(function (res) {
+        emit('reward', res);
+        return res;
+      });
     },
+    mine: function () {
+      return rpc('reward.mine', {});
+    },
+    // 请求外壳页认领当前待领取奖励（等价用户点「领取」按钮，供无鼠标 / PointerLock 场景按键触发）
+    claim: function (ruleKey) {
+      return rpc('reward.claim', { ruleKey: ruleKey ? String(ruleKey) : null });
+    }
+  },
 
     // -------- 可选能力（v1 占位，作品接不接都不影响） --------
     presence: {

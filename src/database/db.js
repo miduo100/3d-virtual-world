@@ -159,8 +159,12 @@ async function initializeDatabase() {
     'migrations/add_mcp_build_tables.sql',
     // ★ 2026-12-16 MCP 玩法（P5-a）幂等去重表（gameplay 工具 requestId 去重）
     'migrations/add_mcp_build_idempotency.sql',
+    // ★ 2026-12-23 主世界定时定点发放拾取物（规则 + 拾取物实例）
+    'migrations/add_world_pickups.sql',
     // ★ 2026-12-18 附近聊天框接入 UI 控件管理（ui_controls 注册 nearby_chat，幂等 ON CONFLICT DO NOTHING）
     'migrations/add_nearby_chat_control.sql',
+    // ★ 2026-12-24 场景奖励规则：场景总上限 total_cap
+    'migrations/add_scene_reward_total_cap.sql',
   ];
   for (const migFile of migrations) {
     const migrationPath = path.join(__dirname, '..', '..', 'database', migFile);

@@ -198,6 +198,7 @@
           '🔒 只收静态文件（.php/.exe/.sh 等会被拒），作品放进沙箱 iframe 运行、拿不到登录态；传错了（像源码入口 / 带 package.json / 资源是 <code>/</code> 绝对路径）上传后会有<b>黄色提醒</b>，照提示重打即可。<br>' +
           '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)">' +
             '📋 <b>不会打包？把下面这段提示词整段发给 AI</b>，它会按标准做完并交回一个能上传的 zip：' +
+            '<div style="font-size:11px;color:var(--muted);margin-top:4px">「📋 复制打包提示词」＝ 从零让 AI 做一个新作品　｜　「📋 复制给 AI 的提示词」＝ 给已上传作品加 / 改奖励（在作品行的「🎁 奖励」里）</div>' +
             '<div style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">' +
               '<button class="btn btn-sm btn-secondary" id="ga-copy-prompt" type="button">📋 复制打包提示词</button>' +
               '<button class="btn btn-sm btn-secondary" id="ga-toggle-prompt" type="button">查看全文</button>' +
@@ -658,7 +659,7 @@
 
   // ==================== 奖励规则面板（作品内券类奖励 · 外壳页点「领取」才入包） ====================
 
-  var rwState = { slug: null, sceneName: '', rules: [], pools: [], editingKey: null };
+  var rwState = { slug: null, sceneName: '', rules: [], pools: [], detectedRuleKeys: [], editingKey: null };
 
   function ensureRewardModal() {
     if (document.getElementById('ga-reward-modal')) return;
@@ -672,21 +673,32 @@
           '<button type="button" class="btn btn-sm" id="ga-rw-close">✕ 关闭</button>' +
         '</div>' +
         '<div style="font-size:12px;line-height:1.9;color:var(--muted);background:rgba(255,255,255,.03);border:1px solid var(--border,#2a3448);border-radius:8px;padding:10px 12px;margin-bottom:12px">' +
-          '<b style="color:#e8e6e0">奖励怎么发：</b>玩家在作品里达成条件（点宝箱还是走过去，由作品自己判断）→ 作品调 <code>Genesis.reward.request(\'ruleKey\')</code> → 玩家在<b>外壳页点一次「领取」</b> → 券才进背包。<br>' +
-          '玩家不点不会入包；每个 <code>ruleKey</code> 每人限领 N 次；游客不能领；待领取超过 X 小时作废。' +
+          '<b style="color:#e8e6e0">🎯 给作品加地面奖励 · 按 4 步操作</b><br>' +
+          '① <b>建规则</b>：下方 ruleKey 直接从下拉选（已自动读出作品里的调用名，不必手填对齐）、填奖励名称、选奖池、每人次数、场景总上限（0=不限，填 N 则全场景最多发 N 份）→ 点「保存规则」。（还没有奖池，先去「经济 → 奖励管理」建池导码）<br>' +
+          '② <b>复制提示词发 AI</b>：点「📋 复制给 AI 的提示词」，整段粘给写/改这个作品的 AI，再补一句位置，例如「奖励放在喷泉右边那棵大树下，走近点击领取」。<br>' +
+          '③ <b>AI 改源码并打包</b>：AI 会查作品源码里那棵树的坐标，摆好发光宝箱、写好走近点击领取，并按平台规范重新打包成 zip（index.html 在根目录、资源用相对路径、不要传源码包）。下载来的现成作品本地有源码，AI 直接改即可。<br>' +
+          '④ <b>同名覆盖上传、验收</b>：回到本页上传这个 zip、勾「同名覆盖」→ 进作品走到奖励点，点宝箱 → 外壳页点「领取」→ 券进背包即成功。每人独立，A 领过 B 还能领。<br>' +
+          '<span style="color:#9fe1cb">发奖原理：</span>两段式——玩家走近宝箱按 E / 点「领取」是「申请」，再按一次 E / 点「领取」（或点外壳页顶部「领取」）才入包；无鼠标、PointerLock、手机都能完成；玩家不确认不会入包。游客不能领，每人限 N 次，待领取超过 X 小时作废。' +
         '</div>' +
         '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:-4px 0 12px">' +
           '<button class="btn btn-sm btn-blue" id="ga-rw-copy-prompt" type="button">📋 复制给 AI 的提示词</button>' +
-          '<span id="ga-rw-prompt-hint" style="font-size:12px;color:var(--muted)">作品里还没接发奖？复制这段提示词发给写作品的 AI，让它按规则加上 <code>Genesis.reward.request(\'ruleKey\')</code></span>' +
+          '<span id="ga-rw-prompt-hint" style="font-size:12px;color:var(--muted)">作品里还没接地面奖励点？复制这段提示词发给写作品的 AI，并告诉它奖励放在作品哪个位置</span>' +
         '</div>' +
         '<div id="ga-rw-list" style="font-size:13px;margin-bottom:14px">加载中…</div>' +
         '<div style="border-top:1px solid var(--border,#2a3448);padding-top:12px">' +
           '<div style="font-size:13px;font-weight:600;margin-bottom:8px" id="ga-rw-form-title">➕ 新建规则</div>' +
-          '<div class="ga-field"><label>ruleKey（作品里调用的名字）</label><input id="ga-rw-key" type="text" placeholder="例如 clear-level-1"></div>' +
+          '<div class="ga-field"><label>ruleKey（作品里调用的名字，直接选）</label>' +
+            '<div id="ga-rw-key-wrap" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">' +
+              '<select id="ga-rw-key-select" style="min-width:180px"></select>' +
+              '<input id="ga-rw-key" type="text" placeholder="或手动填，例如 clear-level-1" style="display:none">' +
+            '</div>' +
+            '<div id="ga-rw-key-hint" style="font-size:11px;color:var(--muted);margin-top:3px"></div>' +
+          '</div>' +
           '<div class="ga-field"><label>奖励名称（外壳页显示）</label><input id="ga-rw-name" type="text" placeholder="例如 通关奖励"></div>' +
           '<div class="ga-field"><label>说明（可选）</label><input id="ga-rw-desc" type="text" placeholder="例如 冷信号第 1 关通关"></div>' +
           '<div class="ga-field"><label>奖池</label><select id="ga-rw-pool"></select></div>' +
           '<div class="ga-field"><label>每人次数</label><input id="ga-rw-max" type="number" min="1" max="100" value="1" style="min-width:80px;width:90px"></div>' +
+          '<div class="ga-field"><label>场景总上限（0/空=不限）</label><input id="ga-rw-cap" type="number" min="0" max="1000000" value="0" placeholder="不限" title="整个场景总共最多发多少份，领满即止；0 或留空表示不限" style="min-width:90px;width:100px"></div>' +
           '<div class="ga-field"><label>待领取有效期（小时）</label><input id="ga-rw-ttl" type="number" min="1" max="8760" value="24" style="min-width:80px;width:90px"></div>' +
           '<div class="ga-field"><label>&nbsp;</label>' +
             '<label style="display:inline-block;margin-right:10px"><input id="ga-rw-enabled" type="checkbox" checked>启用</label>' +
@@ -702,6 +714,19 @@
     document.getElementById('ga-rw-close').addEventListener('click', function () { m.style.display = 'none'; });
     document.getElementById('ga-rw-save').addEventListener('click', saveRule);
     document.getElementById('ga-rw-cancel').addEventListener('click', resetRuleForm);
+    var keySel = document.getElementById('ga-rw-key-select');
+    if (keySel) keySel.addEventListener('change', function () {
+      var inp = document.getElementById('ga-rw-key');
+      if (!inp) return;
+      if (keySel.value === '__manual__') {
+        inp.style.display = 'inline-block';
+        inp.value = '';
+        inp.focus();
+      } else {
+        inp.value = keySel.value || '';
+        inp.style.display = 'none';
+      }
+    });
     document.getElementById('ga-rw-copy-prompt').addEventListener('click', copyRewardPrompt);
     document.getElementById('ga-rw-list').addEventListener('click', function (ev) {
       var b = ev.target && ev.target.closest ? ev.target.closest('button[data-rw-act]') : null;
@@ -720,11 +745,12 @@
   }
 
   function buildRewardPrompt() {
+    var firstKey = (rwState.rules[0] && rwState.rules[0].ruleKey) || '<ruleKey>';
     var lines = [];
-    lines.push('我在「创世 Genesis」平台接入了一个 AI 作品（静态 HTML，已自动引入 /sdk/genesis-sdk.js，window.Genesis 可用）。');
-    lines.push('请在作品里加「奖励触发」：玩家达成指定条件时，调用平台 SDK 申请奖励。');
+    lines.push('我在「创世 Genesis」平台接入了一个 AI 作品（下载的现成作品源码在你本地，或已上传的作品；已引入 /sdk/genesis-sdk.js，window.Genesis 可用）。');
+    lines.push('请给这个作品加「地面奖励点」：在地上某个位置放一个可领取的奖励，玩家走近点击后向平台申请奖励。');
     lines.push('');
-    lines.push('平台发奖规则（管理员已在后台配好，你只需要传 ruleKey，不要自己写奖池/券码/数量）：');
+    lines.push('平台发奖规则（管理员已在后台配好，你只需要传 ruleKey，不要自己写奖池/券码/数量/用户）：');
     if (rwState.rules.length) {
       rwState.rules.forEach(function (r) {
         lines.push('- ruleKey: ' + r.ruleKey + ' —— ' + (r.title || '') + (r.desc ? '（' + r.desc + '）' : '') + '；每人限领 ' + r.maxClaims + ' 次');
@@ -734,20 +760,23 @@
       lines.push('- ruleKey: <填后台配的 ruleKey>');
     }
     lines.push('');
-    lines.push('接入方式（照抄即可）：');
-    lines.push('1. 确认作品页 <head> 里已有 <script src="/sdk/genesis-sdk.js"></script>（没有就加上，必须早于其它脚本）。');
-    lines.push('2. 在「玩家达成条件」的那一刻调用一次：');
-    lines.push('   await Genesis.ready;');
-    lines.push('   if (!Genesis.standalone) await Genesis.reward.request(\'' + ((rwState.rules[0] && rwState.rules[0].ruleKey) || '<ruleKey>') + '\');');
-    lines.push('3. 要求：');
-    lines.push('   - 触发条件由你按作品玩法决定（例如：点中宝箱、走进光圈、通关/得分达标），只在达成那一刻调一次；');
-    lines.push('   - 不要在页面加载时调用，不要用 setInterval 循环调用；重复调用虽然幂等，但别刷；');
-    lines.push('   - 不要在作品里画「领取」UI：平台外壳页会自动弹出「🎁 xxx 待领取 [领取] [稍后]」，玩家点「领取」后券才进背包；');
-    lines.push('   - 作品单独打开（Genesis.standalone === true）时不要调用；');
-    lines.push('   - 只传 ruleKey 字符串，不要传奖池、数量、券码、用户 ID；');
-    lines.push('   - 调用失败（游客、次数领完、规则停用等）用 try/catch 吞掉即可，不要阻断作品流程。');
+    lines.push('【位置】如果我还指定了奖励放在作品里的哪个位置（例如「喷泉右边那棵大树下」「桥头石碑旁」），就按我说的放；如果没指定，请先问我「这个奖励要放在作品哪个位置」，等我用大白话描述后再动手，不要自己假设位置。');
+    lines.push('坐标不用问我：请查本作品源码里对应物体的坐标自行确定，并把所有奖励点集中写成常量，例如：');
+    lines.push('  const REWARD_POINTS = { \'' + firstKey + '\': { x: 0, y: 0, z: 0, radius: 2.5 } };');
+    lines.push('这样以后一句话就能挪位置，不用满项目找坐标。');
     lines.push('');
-    lines.push('改完告诉我改了哪个文件、哪一行、触发条件是什么。');
+    lines.push('接入方式（推荐直接用平台通用脚本，只查坐标、不用自己写发光标记和距离判定；别自己写登录/存档/联机/WebSocket/直接 fetch /api/...）：');
+    lines.push('1. 确认 <head> 里已有 <script src="/sdk/genesis-sdk.js"></script>（没有就加上，必须早于其它脚本），紧跟其后加一行 <script src="/sdk/genesis-pickup.js"></script>。');
+    lines.push('2. 作品初始化、拿到 THREE / scene / camera / 玩家位置后调一次：');
+    lines.push('   await Genesis.ready;');
+    lines.push('   GenesisPickup.start({ THREE, scene, getPlayerPos: () => camera.position, points: REWARD_POINTS });');
+    lines.push('   （第三人称作品把 getPlayerPos 换成角色位置；通用脚本已负责发光宝箱 + 走近 radius 内显示提示 + 两段式按键/点击领取：第一次按 E/点「领取」调 Genesis.reward.request 申请，第二次按 E/点「领取」调 Genesis.reward.claim 确认入包，无鼠标/PointerLock/手机都能完成 + ALREADY_CLAIMED 隐藏标记 + 游客提示登录 + 启动时读 Genesis.context.claimedRewardKeys 隐藏已领宝箱。）');
+    lines.push('3. 只传 ruleKey 字符串，不要传奖池、数量、券码、用户 ID；不要在作品里画「确认领取 / 入包」UI，平台外壳页会自动弹出「🎁 xxx 待领取 [领取] [稍后]」，玩家点「领取」后券才进背包。');
+    lines.push('4. 若作品结构特殊不便引通用脚本，也可自己实现：在 REWARD_POINTS 坐标放发光标记，走近 radius 内点击/按 E 调一次 Genesis.reward.request(\'' + firstKey + '\')，并自行处理 ALREADY_CLAIMED 隐藏标记、游客 403 提示登录；不要在页面加载时或 setInterval 里刷调用，Genesis.standalone === true 时不调用。');
+    lines.push('');
+    lines.push('改完按平台规范重新打包成 zip：index.html 在根目录（或第一层文件夹）、资源全用相对路径（不要以 / 开头、不要指外链 CDN）、不要打进 node_modules/.git/src/package.json、不要传需要 npm run build 的源码包。打包后自己解压双击 index.html 确认能跑，再把 zip 交回给我上传。');
+    lines.push('');
+    lines.push('最后告诉我：改了哪个文件、哪一行、宝箱放在哪个坐标、触发条件是什么。');
     return lines.join('\n');
   }
 
@@ -778,11 +807,48 @@
     var text = buildRewardPrompt();
     copyText(text).then(function () {
       if (btn) { btn.textContent = '✅ 已复制，去粘给写作品的 AI'; setTimeout(function () { btn.textContent = '📋 复制给 AI 的提示词'; }, 2500); }
-      if (hint) { hint.textContent = '已复制（' + text.length + ' 字）—— 粘到写这个作品的 AI 对话框里，让它按规则加上 reward.request'; hint.style.color = '#5DCAA5'; }
+      if (hint) { hint.textContent = '已复制（' + text.length + ' 字）—— 粘到写这个作品的 AI 对话框里，再补一句奖励放在作品的哪个位置'; hint.style.color = '#5DCAA5'; }
     }).catch(function () {
       if (hint) { hint.textContent = '复制失败：请手动复制（浏览器不允许写剪贴板）'; hint.style.color = '#f09595'; }
       window.prompt('复制下面的提示词发给 AI：', text);
     });
+  }
+
+  function renderKeySelect(preselect) {
+    var sel = document.getElementById('ga-rw-key-select');
+    var inp = document.getElementById('ga-rw-key');
+    var hint = document.getElementById('ga-rw-key-hint');
+    var keys = rwState.detectedRuleKeys || [];
+    if (!sel || !inp) return;
+    var usedKeys = (rwState.rules || []).map(function (r) { return r.ruleKey; });
+    var html = '';
+    if (keys.length) {
+      html += '<option value="">— 选作品里检测到的 ruleKey —</option>';
+      keys.forEach(function (k) {
+        html += '<option value="' + esc(k) + '">' + esc(k) + (usedKeys.indexOf(k) >= 0 ? '（已配置）' : '') + '</option>';
+      });
+      html += '<option value="__manual__">✏️ 手动输入其它</option>';
+    } else {
+      html += '<option value="__manual__">（作品里没检测到，请手动填）</option>';
+    }
+    sel.innerHTML = html;
+    sel.disabled = false;
+    sel.style.display = 'inline-block';
+    var chosen = preselect && keys.indexOf(preselect) >= 0 ? preselect : '';
+    if (chosen) {
+      sel.value = chosen;
+      inp.value = chosen;
+      inp.style.display = 'none';
+    } else {
+      sel.value = '__manual__';
+      inp.value = preselect || '';
+      inp.style.display = 'inline-block';
+    }
+    if (hint) {
+      hint.textContent = keys.length
+        ? '已从作品源码自动读出 ' + keys.length + ' 个调用名，选中即自动填入，无需手填对齐。'
+        : '作品源码里没检测到奖励调用名；如需手填，请务必与作品代码里的 ruleKey 一字不差。';
+    }
   }
 
   function resetRuleForm() {
@@ -790,8 +856,9 @@
     var set = function (id, v) { var el = document.getElementById(id); if (el) el.value = v; };
     var keyEl = document.getElementById('ga-rw-key');
     if (keyEl) { keyEl.disabled = false; keyEl.value = ''; }
+    renderKeySelect('');
     set('ga-rw-name', ''); set('ga-rw-desc', '');
-    set('ga-rw-max', '1'); set('ga-rw-ttl', '24');
+    set('ga-rw-max', '1'); set('ga-rw-cap', '0'); set('ga-rw-ttl', '24');
     var en = document.getElementById('ga-rw-enabled'); if (en) en.checked = true;
     var sel = document.getElementById('ga-rw-pool'); if (sel) sel.selectedIndex = 0;
     var ft = document.getElementById('ga-rw-form-title'); if (ft) ft.textContent = '➕ 新建规则';
@@ -824,6 +891,7 @@
         '<td>' + esc(r.title) + (r.desc ? '<div style="font-size:11px;color:var(--muted)">' + esc(r.desc) + '</div>' : '') + '</td>' +
         '<td>' + esc(r.poolName) + '<div style="font-size:11px;color:var(--muted)">可用 ' + (r.availableCodes == null ? '-' : r.availableCodes) + ' 张</div></td>' +
         '<td>' + r.maxClaims + ' 次</td>' +
+        '<td>' + (r.totalCap == null ? '不限' : r.totalCap + ' 份') + '</td>' +
         '<td>' + r.ttlHours + ' 小时</td>' +
         '<td>' + (r.claimedCount || 0) + ' 次已领</td>' +
         '<td>' + (r.enabled ? '启用' : '<span style="color:var(--muted)">停用</span>') + '</td>' +
@@ -834,7 +902,7 @@
       '</tr>';
     }).join('');
     box.innerHTML = '<div class="table-wrap"><table><thead><tr>' +
-      '<th>ruleKey</th><th>奖励名称</th><th>奖池</th><th>每人次数</th><th>有效期</th><th>领取</th><th>状态</th><th>操作</th>' +
+      '<th>ruleKey</th><th>奖励名称</th><th>奖池</th><th>每人次数</th><th>场景总上限</th><th>有效期</th><th>领取</th><th>状态</th><th>操作</th>' +
       '</tr></thead><tbody>' + rows + '</tbody></table></div>';
   }
 
@@ -843,8 +911,10 @@
       var data = await api(API + '/' + encodeURIComponent(rwState.slug) + '/rewards');
       rwState.rules = data.rules || [];
       rwState.pools = data.pools || [];
+      rwState.detectedRuleKeys = data.detectedRuleKeys || [];
       renderRewardRules();
       renderPoolOptions();
+      renderKeySelect(rwState.editingKey ? null : '');
     } catch (e) {
       var box = document.getElementById('ga-rw-list');
       if (box) box.textContent = '加载失败：' + (e.message || e);
@@ -874,10 +944,12 @@
     rwState.editingKey = ruleKey;
     var set = function (id, v) { var el = document.getElementById(id); if (el) el.value = v; };
     var keyEl = document.getElementById('ga-rw-key');
-    if (keyEl) { keyEl.value = rule.ruleKey; keyEl.disabled = true; }
+    if (keyEl) { keyEl.value = rule.ruleKey; keyEl.disabled = true; keyEl.style.display = 'inline-block'; }
+    var keySel = document.getElementById('ga-rw-key-select'); if (keySel) keySel.style.display = 'none';
     set('ga-rw-name', rule.title || '');
     set('ga-rw-desc', rule.desc || '');
     set('ga-rw-max', String(rule.maxClaims || 1));
+    set('ga-rw-cap', rule.totalCap == null ? '0' : String(rule.totalCap));
     set('ga-rw-ttl', String(rule.ttlHours || 24));
     var en = document.getElementById('ga-rw-enabled'); if (en) en.checked = rule.enabled !== false;
     renderPoolOptions(rule.poolId);
@@ -895,13 +967,15 @@
       desc: val('ga-rw-desc').trim(),
       poolId: val('ga-rw-pool'),
       maxClaims: Number(val('ga-rw-max')),
+      totalCap: val('ga-rw-cap').trim(),
       ttlHours: Number(val('ga-rw-ttl')),
       enabled: !!(document.getElementById('ga-rw-enabled') || {}).checked
     };
-    if (!rwState.editingKey && !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(key)) { rwMsg('ruleKey 只能用小写字母、数字、下划线、连字符，1-48 位', '#f09595'); return; }
+    if (!rwState.editingKey && !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(key)) { rwMsg('ruleKey 只能用小写字母、数字、下划线、连字符，1-48 位，请从上方下拉选或手动填作品里的名字', '#f09595'); return; }
     if (!body.title) { rwMsg('请填写奖励名称', '#f09595'); return; }
     if (!body.poolId) { rwMsg('请选择奖池（没有奖池请先去「经济 → 奖励管理」新建）', '#f09595'); return; }
     if (!Number.isInteger(body.maxClaims) || body.maxClaims < 1 || body.maxClaims > 100) { rwMsg('每人次数必须是 1-100 的整数', '#f09595'); return; }
+    if (body.totalCap !== '' && body.totalCap !== '0' && (!Number.isInteger(Number(body.totalCap)) || Number(body.totalCap) < 1 || Number(body.totalCap) > 1000000)) { rwMsg('场景总上限必须是不超过 1000000 的正整数，或填 0/留空表示不限', '#f09595'); return; }
     if (!Number.isInteger(body.ttlHours) || body.ttlHours < 1 || body.ttlHours > 8760) { rwMsg('有效期必须是 1-8760 小时', '#f09595'); return; }
 
     var btn = document.getElementById('ga-rw-save');
@@ -915,7 +989,7 @@
         await api(API + '/' + encodeURIComponent(rwState.slug) + '/rewards', { method: 'POST', body: body });
       }
       resetRuleForm();
-      rwMsg('已保存：玩家在外壳页点「领取」后入包', '#5DCAA5');
+      rwMsg('已保存。下一步：点上方「📋 复制给 AI 的提示词」发给 AI，并告诉它奖励放在作品哪个位置', '#5DCAA5');
       await loadRewardRules();
       await load(true);
     } catch (e) {

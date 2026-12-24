@@ -200,6 +200,7 @@ const tagsRoutes = require('./routes/tags');
 const configRoutes = require('./routes/config');
 const characterTemplatesRoutes = require('./routes/characterTemplates');
 const inventoryRoutes = require('./routes/inventory');
+const worldPickupRoutes = require('./routes/worldPickups');  // 📍 主世界定时定点发放（奖励管理→拾取物）
 const npcRoutes = require('./routes/npc');
 const customNpcRoutes = require('./routes/customNpc');
 const { router: uiControlsRouter, ensureDefaultControls } = require('./routes/uiControls');
@@ -226,6 +227,9 @@ const { federationSyncGuard } = require('./middleware/federationSyncGuard');
 
 app.use('/api/auth', authRoutes);
 app.use('/api/admin/view-context', require('./routes/admin/viewContext'));  // 👁 MCP 搭建：视角信标上报（世界页管理员 = 玩家 JWT role=admin；必须挂在所有 /api/admin 宽前缀之前，否则被 securityQuestions/adminRoutes 的 admin JWT 拦截）
+// 📍 主世界定时定点发放：玩家端（公开读 + 路由内玩家 JWT 拾取）；后台管理端必须挂在 /api/admin 之前
+app.use('/api/world-pickups', worldPickupRoutes.playerRouter);
+app.use('/api/admin/world-pickups', worldPickupRoutes.adminRouter);
 app.use('/api/admin', securityQuestionsRoutes);  // 安全问题管理（需管理员认证）
 app.use('/api/users', apiWriteGuard.forMount('/api/users'), userRoutes);
 app.use('/api/world/spatial', worldSpatialRoutes);
@@ -780,6 +784,13 @@ async function start() {
       require('./services/weatherCycleService').startWeatherCycleLoop();
     } catch (e) {
       console.warn('[Server] 自动天气循环启动失败（不影响主服务）:', e.message);
+    }
+
+    // 2026-12-23：主世界定时定点发放拾取物（奖励管理 → 定时发放）
+    try {
+      require('./services/worldPickupService').startWorldPickupLoop();
+    } catch (e) {
+      console.warn('[Server] 主世界发放循环启动失败（不影响主服务）:', e.message);
     }
 
     // 2026-09-23：AI 接入数据维护循环（agent_sessions / agent_transient_sessions / token_usage）

@@ -1412,6 +1412,17 @@
           </div>
           <div id="pools-content" class="loading"><span data-i18n="adminEco.loading">加载中...</span></div>
         </div>
+        <!-- 主世界定时发放（定点拾取物） -->
+        <div class="card" style="margin-top:16px">
+          <div class="card-header">
+            <div class="card-title">📍 主世界定时发放</div>
+            <button class="btn btn-sm btn-blue" onclick="showPickupRuleModal()">➕ 新建发放规则</button>
+          </div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6">
+            每轮在主世界指定地点生成若干发光拾取物，玩家<b>走近自动拾取</b>并入背包（领取时才从奖池扣一条码，未拾取过期/换轮消失不消耗库存）。多个奖池可按顺序轮换；仅本世界有效，与 AI 作品奖励互不影响。
+          </div>
+          <div id="pickup-rules-content" class="loading">加载中...</div>
+        </div>
         <!-- Batch Import Redemption Codes -->
         <div class="card" style="margin-top:16px">
           <div class="card-header">
@@ -3269,6 +3280,70 @@
   </div>
 </div>
 
+<!-- 主世界定时发放规则弹窗 -->
+<div id="pickup-rule-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9000;align-items:center;justify-content:center">
+  <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:24px 28px;width:660px;max-width:94vw;max-height:90vh;overflow-y:auto;box-shadow:0 8px 32px rgba(0,0,0,.5)">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
+      <div style="font-size:16px;font-weight:600" id="pickup-rule-modal-title">📍 新建发放规则</div>
+      <button onclick="closePickupRuleModal()" style="background:none;border:none;color:var(--muted);font-size:20px;cursor:pointer">✕</button>
+    </div>
+    <div class="form-group">
+      <label>规则名称 *</label>
+      <input type="text" id="pr-name" placeholder="如：主城广场每日福利">
+    </div>
+    <div class="form-group">
+      <label>轮换奖池 *（按顺序每轮换下一个池；当前池没可用码会自动跳到下一个）</label>
+      <div style="display:flex;gap:8px">
+        <select id="pr-pool-add" style="flex:1"></select>
+        <button class="btn btn-sm btn-blue" onclick="prAddPool()">➕ 添加</button>
+      </div>
+      <div id="pr-pool-list" style="margin-top:8px;display:flex;flex-direction:column;gap:4px"></div>
+    </div>
+    <div class="form-group">
+      <label>发放地点 *</label>
+      <select id="pr-location-mode" onchange="prUpdateLocationFields()">
+        <option value="fixed">固定坐标点（每轮随机选 N 个不重复的点）</option>
+        <option value="circle">随机圆形区域（圆心 + 半径内随机）</option>
+        <option value="rect">随机矩形区域（四至范围内随机）</option>
+      </select>
+    </div>
+    <div id="pr-loc-fixed" class="form-group">
+      <label>固定坐标（每行一个，支持粘贴顶部复制栏的 X:-5.6 Y:1.5 Z:68.9，Y 作为高度生效；只写 x,z 则自动贴地 —— 高度较高的平台点请务必带 Y）</label>
+      <textarea id="pr-fixed-points" rows="4" placeholder="X:-5.6 Y:1.5 Z:68.9&#10;x,z 也可以：10,20" style="width:100%;background:var(--bg-dark);border:1px solid var(--border);border-radius:6px;color:var(--text);padding:8px;font-family:monospace;font-size:12px;resize:vertical"></textarea>
+    </div>
+    <div id="pr-loc-circle" class="form-group" style="display:none">
+      <div style="display:flex;gap:8px">
+        <div style="flex:1"><label>圆心 X</label><input type="number" step="0.1" id="pr-center-x" value="0"></div>
+        <div style="flex:1"><label>圆心 Z</label><input type="number" step="0.1" id="pr-center-z" value="0"></div>
+        <div style="flex:1"><label>半径（米）</label><input type="number" step="0.1" id="pr-radius" value="10" min="1"></div>
+      </div>
+    </div>
+    <div id="pr-loc-rect" class="form-group" style="display:none">
+      <div style="display:flex;gap:8px">
+        <div style="flex:1"><label>minX</label><input type="number" step="0.1" id="pr-min-x" value="-10"></div>
+        <div style="flex:1"><label>maxX</label><input type="number" step="0.1" id="pr-max-x" value="10"></div>
+        <div style="flex:1"><label>minZ</label><input type="number" step="0.1" id="pr-min-z" value="-10"></div>
+        <div style="flex:1"><label>maxZ</label><input type="number" step="0.1" id="pr-max-z" value="10"></div>
+      </div>
+    </div>
+    <div style="display:flex;gap:10px">
+      <div class="form-group" style="flex:1"><label>每轮发放数量 *</label><input type="number" id="pr-count" min="1" max="50" value="1"></div>
+      <div class="form-group" style="flex:1"><label>刷新间隔（秒）*</label><input type="number" id="pr-interval" min="30" value="600"></div>
+      <div class="form-group" style="flex:1"><label>存活时间（秒，留空=刷新间隔）</label><input type="number" id="pr-ttl" min="10" placeholder="同刷新间隔"></div>
+    </div>
+    <div style="display:flex;gap:10px">
+      <div class="form-group" style="flex:1"><label>每人每轮限领（0=不限）</label><input type="number" id="pr-limit-round" min="0" value="1"></div>
+      <div class="form-group" style="flex:1"><label>每人总限领（0=不限）</label><input type="number" id="pr-limit-total" min="0" value="0"></div>
+      <div class="form-group" style="flex:1"><label>状态</label><select id="pr-enabled"><option value="1">启用</option><option value="0">停用（不下发且清空场上）</option></select></div>
+    </div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6">💡 生成拾取物不占库存；玩家走近自动拾取时才从奖池认领一条码写背包。新一轮开始时上一轮没被领的自动消失。保存后启用状态下会马上开第一轮（≤10 秒内出现在世界）。</div>
+    <div style="display:flex;gap:10px">
+      <button class="btn btn-blue" style="flex:1" onclick="savePickupRule()">💾 保存</button>
+      <button class="btn" style="flex:0 0 80px" onclick="closePickupRuleModal()">取消</button>
+    </div>
+  </div>
+</div>
+
 <!-- 角色详情模态框 -->
 <div id="characterModal" class="modal">
   <div class="modal-box" style="max-width:720px">
@@ -3940,7 +4015,7 @@
 
 <script src="js/adminConfig.js" defer></script>
 <script src="js/admin.js?v=6" defer></script>
-<script src="js/adminScenesGames.js?v=8" defer></script><!-- 🕹️ AI 作品接入：上传 zip（统一入口，作品既能设首页也能挂创世门） -->
+<script src="js/adminScenesGames.js?v=9" defer></script><!-- 🕹️ AI 作品接入：上传 zip（统一入口，作品既能设首页也能挂创世门） -->
 <script src="js/adminPortalPaste.js" defer></script>
 <script src="js/adminAIProviders.js" defer></script>
 <script src="js/adminMaintenance.js" defer></script>
@@ -4929,6 +5004,7 @@
   async function loadRewards() {
     await loadPools();
     await refreshPoolSelect('import-pool-select', null);
+    await loadPickupRules();
   }
 
   async function loadPools() {
@@ -4961,6 +5037,7 @@
             <td style="white-space:nowrap">
               <button class="btn btn-sm btn-blue" onclick="viewPoolCodes('${p.id}','${p.pool_name}')">${tView}</button>
               <button class="btn btn-sm" style="color:var(--red)" onclick="deletePool('${p.id}','${p.pool_name}')">${tDelete}</button>
+              <button class="btn btn-sm" onclick="showPickupRuleModal('${p.id}')">📍 去发放</button>
             </td>
           </tr>`).join('')}</tbody>
         </table></div>`;
@@ -5081,6 +5158,336 @@
     } catch(e) {
       document.getElementById('issued-content').innerHTML = `<div class="empty">${window.i18n?.t('adminEco.loadFailed')||'加载失败'}: ${e.message}</div>`;
     }
+  }
+
+  // ===== 主世界定时发放（定点拾取物）=====
+  let _pickupRules = [];
+  let _prEditId = null;
+  let _prPoolIds = [];
+
+  function prEsc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  function prAdminApi(path, method, body) {
+    const opt = {
+      method: method || 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + (localStorage.getItem('adminToken') || ''),
+      },
+    };
+    if (body !== undefined) opt.body = JSON.stringify(body);
+    return fetch(path, opt).then(async (r) => {
+      let j = {};
+      try { j = await r.json(); } catch (e) { /* 空 body */ }
+      if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+      return j;
+    });
+  }
+  function prFmtSec(s) {
+    if (s % 86400 === 0 && s >= 86400) return (s / 86400) + ' 天';
+    if (s % 3600 === 0 && s >= 3600) return (s / 3600) + ' 小时';
+    if (s % 60 === 0 && s >= 60) return (s / 60) + ' 分钟';
+    return s + ' 秒';
+  }
+
+  async function loadPickupRules() {
+    const box = document.getElementById('pickup-rules-content');
+    if (!box) return;
+    box.innerHTML = '<div class="loading">加载中...</div>';
+    try {
+      const data = await prAdminApi('/api/admin/world-pickups/rules');
+      _pickupRules = data.rules || [];
+      if (!_pickupRules.length) {
+        box.innerHTML = '<div class="empty">暂无发放规则，点右上角「➕ 新建发放规则」或奖励池行的「📍 去发放」</div>';
+        return;
+      }
+      const poolName = (id) => { const p = (_allPools || []).find(x => x.id === id); return p ? p.pool_name : (String(id).slice(0, 8) + '…'); };
+      box.innerHTML = `
+        <div class="table-wrap"><table>
+          <thead><tr><th>规则名称</th><th>轮换奖池</th><th>发放地点</th><th>每轮</th><th>刷新间隔</th><th>每人限领</th><th>场上/已领</th><th>下次刷新</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody>${_pickupRules.map(r => {
+            const pools = (r.pool_ids || []).map(poolName).join(' → ') || '-';
+            const loc = r.location_mode === 'fixed'
+              ? `固定点×${(r.fixed_points || []).length}`
+              : (r.location_mode === 'circle' ? `随机圆 r=${r.radius}` : '随机矩形');
+            const next = r.enabled && r.next_round_at ? new Date(r.next_round_at).toLocaleString('zh-CN') : '-';
+            const limit = `每轮${r.per_user_per_round > 0 ? r.per_user_per_round : '不限'}${r.per_user_total > 0 ? ' / 总' + r.per_user_total : ''}`;
+            return `<tr>
+              <td style="font-weight:500">${prEsc(r.name)}<br><span style="font-size:11px;color:var(--muted)">第 ${r.current_round || 0} 轮 · 存活 ${prFmtSec(r.pickup_ttl_sec)}</span></td>
+              <td style="font-size:12px">${prEsc(pools)}</td>
+              <td style="font-size:12px">${prEsc(loc)}</td>
+              <td>${r.per_round_count}</td>
+              <td>${prFmtSec(r.refresh_interval_sec)}</td>
+              <td style="font-size:12px">${limit}</td>
+              <td><span style="color:var(--green)">${r.active_count || 0}</span> / ${r.picked_count || 0}</td>
+              <td style="font-size:12px;color:var(--muted)">${next}</td>
+              <td>${r.enabled ? '<span class="badge badge-green">启用</span>' : '<span class="badge badge-yellow">停用</span>'}</td>
+              <td style="white-space:nowrap">
+                <button class="btn btn-sm btn-blue" onclick="pickupRuleRunNow('${r.id}')">▶ 立即发</button>
+                <button class="btn btn-sm" onclick="pickupRuleEdit('${r.id}')">编辑</button>
+                <button class="btn btn-sm" onclick="pickupRuleToggle('${r.id}')">${r.enabled ? '停用' : '启用'}</button>
+                <button class="btn btn-sm" onclick="pickupRuleView('${r.id}')">记录</button>
+                <button class="btn btn-sm" onclick="pickupRuleClear('${r.id}')">清空场上</button>
+                <button class="btn btn-sm" style="color:var(--red)" onclick="pickupRuleDelete('${r.id}')">删除</button>
+              </td>
+            </tr>`;
+          }).join('')}</tbody>
+        </table></div>`;
+    } catch (e) {
+      box.innerHTML = `<div class="empty">加载失败: ${prEsc(e.message)}</div>`;
+    }
+  }
+
+  function prFillPoolSelect() {
+    const sel = document.getElementById('pr-pool-add');
+    const pools = _allPools || [];
+    sel.innerHTML = pools.length
+      ? pools.map(p => `<option value="${p.id}">${prEsc(p.pool_name)}（余${p.available_codes || 0}张）</option>`).join('')
+      : '<option value="">-- 暂无奖励池，请先创建 --</option>';
+  }
+
+  function prRenderPools() {
+    const box = document.getElementById('pr-pool-list');
+    if (!_prPoolIds.length) {
+      box.innerHTML = '<div style="font-size:12px;color:var(--muted)">还没选奖池</div>';
+      return;
+    }
+    box.innerHTML = _prPoolIds.map((id, i) => {
+      const p = (_allPools || []).find(x => x.id === id);
+      const nm = p ? `${p.pool_name}（余${p.available_codes || 0}张）` : id;
+      return `<div style="display:flex;align-items:center;gap:6px;background:var(--bg-dark);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:12px">
+        <span style="color:var(--muted)">${i + 1}.</span>
+        <span style="flex:1">${prEsc(nm)}</span>
+        <button class="btn btn-sm" style="padding:1px 6px" onclick="prMovePool(${i},-1)" ${i === 0 ? 'disabled' : ''}>↑</button>
+        <button class="btn btn-sm" style="padding:1px 6px" onclick="prMovePool(${i},1)" ${i === _prPoolIds.length - 1 ? 'disabled' : ''}>↓</button>
+        <button class="btn btn-sm" style="padding:1px 6px;color:var(--red)" onclick="prRemovePool(${i})">✕</button>
+      </div>`;
+    }).join('');
+  }
+
+  function prAddPool() {
+    const sel = document.getElementById('pr-pool-add');
+    const id = sel.value;
+    if (!id) return;
+    if (_prPoolIds.includes(id)) { showToast('该奖池已在轮换列表里', 'error'); return; }
+    _prPoolIds.push(id);
+    prRenderPools();
+  }
+  function prMovePool(i, d) {
+    const j = i + d;
+    if (j < 0 || j >= _prPoolIds.length) return;
+    const t = _prPoolIds[i]; _prPoolIds[i] = _prPoolIds[j]; _prPoolIds[j] = t;
+    prRenderPools();
+  }
+  function prRemovePool(i) { _prPoolIds.splice(i, 1); prRenderPools(); }
+
+  function prUpdateLocationFields() {
+    const m = document.getElementById('pr-location-mode').value;
+    document.getElementById('pr-loc-fixed').style.display = m === 'fixed' ? '' : 'none';
+    document.getElementById('pr-loc-circle').style.display = m === 'circle' ? '' : 'none';
+    document.getElementById('pr-loc-rect').style.display = m === 'rect' ? '' : 'none';
+  }
+
+  function prResetForm() {
+    document.getElementById('pr-name').value = '';
+    document.getElementById('pr-location-mode').value = 'fixed';
+    document.getElementById('pr-fixed-points').value = '';
+    document.getElementById('pr-center-x').value = '0';
+    document.getElementById('pr-center-z').value = '0';
+    document.getElementById('pr-radius').value = '10';
+    document.getElementById('pr-min-x').value = '-10';
+    document.getElementById('pr-max-x').value = '10';
+    document.getElementById('pr-min-z').value = '-10';
+    document.getElementById('pr-max-z').value = '10';
+    document.getElementById('pr-count').value = '1';
+    document.getElementById('pr-interval').value = '600';
+    document.getElementById('pr-ttl').value = '';
+    document.getElementById('pr-limit-round').value = '1';
+    document.getElementById('pr-limit-total').value = '0';
+    document.getElementById('pr-enabled').value = '1';
+    prUpdateLocationFields();
+  }
+
+  async function showPickupRuleModal(poolId) {
+    try { await refreshPoolSelect('import-pool-select', null); } catch (e) { /* 忽略 */ }
+    _prEditId = null;
+    _prPoolIds = poolId ? [poolId] : [];
+    document.getElementById('pickup-rule-modal-title').textContent = '📍 新建发放规则';
+    prResetForm();
+    prFillPoolSelect();
+    prRenderPools();
+    document.getElementById('pickup-rule-modal').style.display = 'flex';
+  }
+
+  async function pickupRuleEdit(id) {
+    const r = _pickupRules.find(x => x.id === id);
+    if (!r) { showToast('规则不存在，请刷新列表', 'error'); return; }
+    try { await refreshPoolSelect('import-pool-select', null); } catch (e) { /* 忽略 */ }
+    _prEditId = id;
+    _prPoolIds = (r.pool_ids || []).slice();
+    document.getElementById('pickup-rule-modal-title').textContent = '📍 编辑发放规则';
+    prResetForm();
+    document.getElementById('pr-name').value = r.name || '';
+    document.getElementById('pr-location-mode').value = r.location_mode || 'fixed';
+    document.getElementById('pr-fixed-points').value = (r.fixed_points || []).map(p => (p.y === null || p.y === undefined || p.y === '')
+      ? `${p.x},${p.z}` : `X:${p.x} Y:${p.y} Z:${p.z}`).join('\n');
+    if (r.center) {
+      document.getElementById('pr-center-x').value = r.center.x;
+      document.getElementById('pr-center-z').value = r.center.z;
+    }
+    if (r.radius) document.getElementById('pr-radius').value = r.radius;
+    if (r.bounds) {
+      document.getElementById('pr-min-x').value = r.bounds.minX;
+      document.getElementById('pr-max-x').value = r.bounds.maxX;
+      document.getElementById('pr-min-z').value = r.bounds.minZ;
+      document.getElementById('pr-max-z').value = r.bounds.maxZ;
+    }
+    document.getElementById('pr-count').value = r.per_round_count;
+    document.getElementById('pr-interval').value = r.refresh_interval_sec;
+    document.getElementById('pr-ttl').value = r.pickup_ttl_sec;
+    document.getElementById('pr-limit-round').value = r.per_user_per_round;
+    document.getElementById('pr-limit-total').value = r.per_user_total;
+    document.getElementById('pr-enabled').value = r.enabled ? '1' : '0';
+    prUpdateLocationFields();
+    prFillPoolSelect();
+    prRenderPools();
+    document.getElementById('pickup-rule-modal').style.display = 'flex';
+  }
+
+  function closePickupRuleModal() {
+    document.getElementById('pickup-rule-modal').style.display = 'none';
+  }
+
+  function prParseFixedPoints(text) {
+    const pts = [];
+    String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean).forEach((line, idx) => {
+      let x = NaN, y = null, z = NaN;
+      // 顶部复制栏格式：X:-5.6 Y:1.5 Z:68.9（标签大小写、中英文冒号都兼容；Y 作为高度生效，缺省 Y 时客户端自动贴地）
+      const mx = /X\s*[:：]\s*(-?\d+(?:\.\d+)?)/i.exec(line);
+      const my = /Y\s*[:：]\s*(-?\d+(?:\.\d+)?)/i.exec(line);
+      const mz = /Z\s*[:：]\s*(-?\d+(?:\.\d+)?)/i.exec(line);
+      if (mx && mz) {
+        x = Number(mx[1]); z = Number(mz[1]);
+        if (my) y = Number(my[1]);
+      } else {
+        const parts = line.split(/[,，\s]+/).filter(Boolean);
+        if (parts.length >= 2) { x = Number(parts[0]); z = Number(parts[1]); }
+      }
+      if (!Number.isFinite(x) || !Number.isFinite(z)) {
+        throw new Error(`第 ${idx + 1} 行坐标无法识别（支持 X:-5.6 Y:1.5 Z:68.9 或 x,z）`);
+      }
+      pts.push({ x, y, z });
+    });
+    return pts;
+  }
+
+  async function savePickupRule() {
+    const name = document.getElementById('pr-name').value.trim();
+    if (!name) { showToast('请填写规则名称', 'error'); return; }
+    if (!_prPoolIds.length) { showToast('请至少添加一个奖池', 'error'); return; }
+    const mode = document.getElementById('pr-location-mode').value;
+    const payload = {
+      name,
+      pool_ids: _prPoolIds.slice(),
+      location_mode: mode,
+      per_round_count: Number(document.getElementById('pr-count').value) || 1,
+      refresh_interval_sec: Number(document.getElementById('pr-interval').value) || 600,
+      pickup_ttl_sec: document.getElementById('pr-ttl').value === '' ? null : Number(document.getElementById('pr-ttl').value),
+      per_user_per_round: Number(document.getElementById('pr-limit-round').value) || 0,
+      per_user_total: Number(document.getElementById('pr-limit-total').value) || 0,
+      enabled: document.getElementById('pr-enabled').value === '1',
+    };
+    try {
+      if (mode === 'fixed') payload.fixed_points = prParseFixedPoints(document.getElementById('pr-fixed-points').value);
+      else if (mode === 'circle') {
+        payload.center = { x: Number(document.getElementById('pr-center-x').value), z: Number(document.getElementById('pr-center-z').value) };
+        payload.radius = Number(document.getElementById('pr-radius').value);
+      } else {
+        payload.bounds = {
+          minX: Number(document.getElementById('pr-min-x').value), maxX: Number(document.getElementById('pr-max-x').value),
+          minZ: Number(document.getElementById('pr-min-z').value), maxZ: Number(document.getElementById('pr-max-z').value),
+        };
+      }
+      if (_prEditId) {
+        await prAdminApi('/api/admin/world-pickups/rules/' + _prEditId, 'PUT', payload);
+        showToast('发放规则已保存', 'success');
+      } else {
+        await prAdminApi('/api/admin/world-pickups/rules', 'POST', payload);
+        showToast(payload.enabled ? '发放规则已创建，10 秒内开第一轮' : '发放规则已创建（停用中）', 'success');
+      }
+      closePickupRuleModal();
+      await loadPickupRules();
+    } catch (e) {
+      showToast(e.message || '保存失败', 'error');
+    }
+  }
+
+  function pickupRulePayload(r, over) {
+    return Object.assign({
+      name: r.name, pool_ids: r.pool_ids || [], location_mode: r.location_mode,
+      fixed_points: r.fixed_points || [], center: r.center, radius: r.radius, bounds: r.bounds,
+      per_round_count: r.per_round_count, refresh_interval_sec: r.refresh_interval_sec,
+      pickup_ttl_sec: r.pickup_ttl_sec, per_user_per_round: r.per_user_per_round,
+      per_user_total: r.per_user_total, enabled: !!r.enabled,
+    }, over || {});
+  }
+
+  async function pickupRuleRunNow(id) {
+    try {
+      const r = await prAdminApi('/api/admin/world-pickups/rules/' + id + '/run-now', 'POST', {});
+      showToast(`已发放一轮：第 ${r.roundNo} 轮 · ${r.count} 个拾取物`, 'success');
+      await loadPickupRules();
+    } catch (e) { showToast(e.message || '发放失败', 'error'); }
+  }
+
+  async function pickupRuleToggle(id) {
+    const r = _pickupRules.find(x => x.id === id);
+    if (!r) return;
+    const toEnabled = !r.enabled;
+    if (!toEnabled && !confirm(`停用「${r.name}」？当前场上未拾取的拾取物会被清空。`)) return;
+    try {
+      await prAdminApi('/api/admin/world-pickups/rules/' + id, 'PUT', pickupRulePayload(r, { enabled: toEnabled }));
+      showToast(toEnabled ? '已启用，10 秒内开一轮' : '已停用并清空场上', 'success');
+      await loadPickupRules();
+    } catch (e) { showToast(e.message || '操作失败', 'error'); }
+  }
+
+  async function pickupRuleClear(id) {
+    if (!confirm('确定清空该规则当前场上所有未拾取的拾取物？')) return;
+    try {
+      const r = await prAdminApi('/api/admin/world-pickups/rules/' + id + '/clear', 'POST', {});
+      showToast(`已清空 ${r.cleared || 0} 个拾取物`, 'success');
+      await loadPickupRules();
+    } catch (e) { showToast(e.message || '清空失败', 'error'); }
+  }
+
+  async function pickupRuleDelete(id) {
+    const r = _pickupRules.find(x => x.id === id);
+    if (!confirm(`确定删除发放规则「${r ? r.name : id}」？其下拾取物/领取记录会一并删除（玩家背包里已领到的码不受影响）。`)) return;
+    try {
+      await prAdminApi('/api/admin/world-pickups/rules/' + id, 'DELETE');
+      showToast('发放规则已删除', 'success');
+      await loadPickupRules();
+    } catch (e) { showToast(e.message || '删除失败', 'error'); }
+  }
+
+  async function pickupRuleView(id) {
+    try {
+      const r = _pickupRules.find(x => x.id === id);
+      const data = await prAdminApi('/api/admin/world-pickups/rules/' + id + '/pickups');
+      const rows = data.pickups || [];
+      if (!rows.length) { alert('暂无发放/领取记录'); return; }
+      const st = { active: '⏳场上', picked: '✅已领', expired: '⌛过期', cleared: '🧹清空' };
+      const lines = rows.slice(0, 30).map(p => {
+        const pos = p.position || {};
+        const who = p.picked_by_name ? ` ← ${p.picked_by_name}` : '';
+        const rw = p.reward_name ? ` [${p.reward_name}]` : '';
+        const tm = p.spawned_at ? new Date(p.spawned_at).toLocaleString('zh-CN') : '';
+        return `${st[p.status] || p.status} 第${p.round_no}轮 (${pos.x},${pos.z})${rw}${who} ${tm}`;
+      });
+      alert(`规则【${r ? r.name : ''}】最近 ${Math.min(rows.length, 30)} 条${rows.length > 30 ? '（仅显示前 30 条）' : ''}：\n\n` + lines.join('\n'));
+    } catch (e) { showToast(e.message || '读取记录失败', 'error'); }
   }
 
   // ===== 地块管理 =====

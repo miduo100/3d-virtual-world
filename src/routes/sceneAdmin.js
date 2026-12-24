@@ -172,6 +172,86 @@ function detectWebgpuRequirement(html) {
   return (/WebGPU\.isAvailable|WebGPU\.getErrorMessage|No WebGPU support/i.test(s)) ? 'hard' : 'soft';
 }
 
+// 扫描作品源码是否调用 Genesis.reward.request（支持 SDK 直接调用或解构别名）
+// 只扫文本类源码文件，跳过二进制/资源/大文件，避免读爆内存；找不到返回 false
+const REWARD_SOURCE_EXT = new Set(['.html', '.htm', '.js', '.mjs', '.cjs', '.ts', '.jsx', '.tsx', '.json', '.txt']);
+const REWARD_CALL_RE = /reward\s*\.\s*request\s*\(|GenesisPickup|genesis-pickup/i;
+const RULE_KEY_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+// 从源码里提取实际调用的 ruleKey：reward.request('key') 与 points/REWARD_POINTS 对象里的键
+const RULE_KEY_CALL_RE = /\.reward\s*\.\s*request\s*\(\s*['"]([a-z0-9][a-z0-9_-]{0,47})['"]/g;
+const RULE_KEY_OBJ_RE = /(?:points|REWARD_POINTS)\s*:\s*\{([\s\S]{0,6000}?)\}/g;
+const RULE_KEY_PROP_RE = /['"]([a-z0-9][a-z0-9_-]{0,47})['"]\s*:\s*\{[^}]*\b(?:x|radius)\b/g;
+
+async function extractRuleKeys(dir) {
+  const found = new Set();
+  const MAX_SCAN = 400;
+  const MAX_FILE_BYTES = 12 * 1024 * 1024;
+  let scanned = 0;
+  async function walk(d) {
+    let entries;
+    try { entries = await fsp.readdir(d, { withFileTypes: true }); } catch (e) { return; }
+    for (const ent of entries) {
+      if (scanned >= MAX_SCAN) return;
+      const full = path.join(d, ent.name);
+      if (ent.isDirectory()) {
+        if (ent.name === 'node_modules' || ent.name === '.git') continue;
+        await walk(full);
+      } else if (ent.isFile()) {
+        const ext = path.extname(ent.name).toLowerCase();
+        if (!REWARD_SOURCE_EXT.has(ext)) continue;
+        try {
+          const st = await fsp.stat(full);
+          if (st.size > MAX_FILE_BYTES) continue;
+          const txt = await fsp.readFile(full, 'utf8');
+          scanned++;
+          let m;
+          RULE_KEY_CALL_RE.lastIndex = 0;
+          while ((m = RULE_KEY_CALL_RE.exec(txt))) if (RULE_KEY_RE.test(m[1])) found.add(m[1]);
+          RULE_KEY_OBJ_RE.lastIndex = 0;
+          while ((m = RULE_KEY_OBJ_RE.exec(txt))) {
+            const block = m[1];
+            let p;
+            RULE_KEY_PROP_RE.lastIndex = 0;
+            while ((p = RULE_KEY_PROP_RE.exec(block))) if (RULE_KEY_RE.test(p[1])) found.add(p[1]);
+          }
+        } catch (e) { /* 单文件读失败跳过 */ }
+      }
+    }
+  }
+  await walk(dir);
+  return [...found];
+}
+
+async function dirHasRewardRequest(dir) {
+  const MAX_SCAN = 400;           // 最多扫 400 个源码文件
+  const MAX_FILE_BYTES = 12 * 1024 * 1024; // 单文件超 12MB 跳过（多为内联资源）
+  let scanned = 0;
+  async function walk(d) {
+    let entries;
+    try { entries = await fsp.readdir(d, { withFileTypes: true }); } catch (e) { return false; }
+    for (const ent of entries) {
+      if (scanned >= MAX_SCAN) return false;
+      const full = path.join(d, ent.name);
+      if (ent.isDirectory()) {
+        if (ent.name === 'node_modules' || ent.name === '.git') continue;
+        if (await walk(full)) return true;
+      } else if (ent.isFile()) {
+        const ext = path.extname(ent.name).toLowerCase();
+        if (!REWARD_SOURCE_EXT.has(ext)) continue;
+        try {
+          const st = await fsp.stat(full);
+          if (st.size > MAX_FILE_BYTES) continue;
+          const txt = await fsp.readFile(full, 'utf8');
+          scanned++;
+          if (REWARD_CALL_RE.test(txt)) return true;
+        } catch (e) { /* 单文件读失败跳过 */ }
+      }
+    }
+    return false;
+  }
+  return walk(dir);
+}
+
 function isSkippable(rel) {
   const segs = rel.split('/');
   if (segs.some((s) => s === '__MACOSX')) return true;
@@ -546,7 +626,10 @@ router.post('/', (req, res, next) => {
     } catch (e) { /* 提醒失败不影响上传 */ }
 
     // 6) 登记（已存在则更新 meta/name/authMode，视作覆盖上传）
-    const meta = { files: stats.files, bytes: stats.bytes, sdkInjected: injected, kind: kind, webgpu: webgpuReq };
+    // 提取作品源码里实际调用的 ruleKey，供后台建规则时下拉直接选（不用手填对名字）
+    let detectedRuleKeys = [];
+    try { detectedRuleKeys = await extractRuleKeys(targetDir); } catch (e) { /* 提取失败不影响上传 */ }
+    const meta = { files: stats.files, bytes: stats.bytes, sdkInjected: injected, kind: kind, webgpu: webgpuReq, ruleKeys: detectedRuleKeys };
     let scene;
     if (existing) {
       await query(
@@ -559,6 +642,22 @@ router.post('/', (req, res, next) => {
         slug, name, authMode, entry: 'index.html', meta: meta, manifest: manifest,
       });
     }
+
+    // 奖励接入兜底提醒：配了启用中的奖励规则，但作品源码里没找到 Genesis.reward.request
+    // → 玩家点不到奖励，提醒管理员把「复制给 AI 的提示词」发 AI 补上后重传（不拦上传）
+    try {
+      const rulesR = await query(
+        'SELECT COUNT(*)::int AS n FROM scene_reward_rules WHERE app_id = $1 AND enabled = TRUE',
+        [scene.appId]
+      );
+      const ruleCount = rulesR.rows[0] && rulesR.rows[0].n;
+      if (ruleCount > 0) {
+        const hasRewardCall = await dirHasRewardRequest(targetDir);
+        if (!hasRewardCall) {
+          warnings.push('已为这个作品配置了 ' + ruleCount + ' 条奖励规则，但作品源码里没找到 Genesis.reward.request 调用，玩家无法领取奖励；请到该作品的「🎁 奖励」点「📋 复制给 AI 的提示词」发给 AI 补上地面奖励点，再重新上传');
+        }
+      }
+    } catch (e) { /* 提醒失败不影响上传 */ }
 
     res.json({ success: true, scene, sdkInjected: injected, files: stats.files, bytes: stats.bytes, manifest: manifest || null, warnings });
   } catch (e) {
@@ -576,8 +675,6 @@ router.post('/', (req, res, next) => {
 // ==================== 场景奖励规则（作品内券类奖励 · 外壳页点领取才入包） ====================
 // ruleKey → 奖池 / 每人次数 / 待领取有效期；作品只能传 ruleKey，发什么由这里决定。
 
-const RULE_KEY_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
-
 function mapRule(row) {
   return {
     id: row.id,
@@ -587,6 +684,7 @@ function mapRule(row) {
     poolId: row.pool_id,
     poolName: row.pool_name || '',
     maxClaims: row.max_claims,
+    totalCap: row.total_cap == null ? null : Number(row.total_cap),
     ttlHours: row.ttl_hours,
     enabled: row.enabled === true,
     availableCodes: row.available_codes == null ? null : Number(row.available_codes),
@@ -619,6 +717,16 @@ function parseRuleBody(body, { partial = false } = {}) {
     const n = Number(b.maxClaims);
     if (!Number.isInteger(n) || n < 1 || n > 100) return { error: '每人次数必须是 1-100 的整数' };
     out.maxClaims = n;
+  }
+  if (b.totalCap !== undefined) {
+    // 0 / 空 / null = 不限；正整数 = 该规则全场景最多发放份数
+    const raw = String(b.totalCap === null || b.totalCap === undefined ? '' : b.totalCap).trim();
+    if (raw === '' || raw === '0') out.totalCap = null;
+    else {
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 1 || n > 1000000) return { error: '场景总上限必须是不超过 1000000 的正整数，或留空/0 表示不限' };
+      out.totalCap = n;
+    }
   }
   if (!partial || b.ttlHours !== undefined) {
     const n = Number(b.ttlHours);
@@ -657,9 +765,16 @@ router.get('/:slug/rewards', async (req, res) => {
         ORDER BY rp.created_at DESC
         LIMIT 200`
     );
+    // 作品源码里检测到的 ruleKey（新上传存 meta，旧作品实时扫一次），供后台下拉选
+    let detectedRuleKeys = Array.isArray(scene.meta && scene.meta.ruleKeys) ? scene.meta.ruleKeys : null;
+    if (!detectedRuleKeys) {
+      try { detectedRuleKeys = await extractRuleKeys(path.join(SCENES_DIR, scene.slug)); }
+      catch (e) { detectedRuleKeys = []; }
+    }
     res.json({
       success: true,
       scene: { slug: scene.slug, name: scene.name, appId: scene.appId },
+      detectedRuleKeys: detectedRuleKeys,
       rules: rulesR.rows.map(mapRule),
       pools: poolsR.rows.map((p) => ({
         id: p.id, poolName: p.pool_name, totalCodes: p.total_codes, availableCodes: p.available_codes,
@@ -686,9 +801,9 @@ router.post('/:slug/rewards', async (req, res) => {
     if (dup.rows.length) return res.status(409).json({ success: false, error: '该场景下 ruleKey 已存在：' + p.ruleKey });
 
     const r = await query(
-      `INSERT INTO scene_reward_rules (app_id, rule_key, title, desc_text, pool_id, max_claims, ttl_hours, enabled)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-      [scene.appId, p.ruleKey, p.title, p.descText || null, p.poolId, p.maxClaims, p.ttlHours, p.enabled !== false]
+      `INSERT INTO scene_reward_rules (app_id, rule_key, title, desc_text, pool_id, max_claims, total_cap, ttl_hours, enabled)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+      [scene.appId, p.ruleKey, p.title, p.descText || null, p.poolId, p.maxClaims, p.totalCap === undefined ? null : p.totalCap, p.ttlHours, p.enabled !== false]
     );
     const pr = await query('SELECT pool_name FROM reward_pools WHERE id=$1', [p.poolId]);
     const row = Object.assign({}, r.rows[0], { pool_name: pr.rows[0] && pr.rows[0].pool_name });
@@ -723,6 +838,7 @@ router.put('/:slug/rewards/:ruleKey', async (req, res) => {
     if (p.descText !== undefined) add('desc_text', p.descText);
     if (p.poolId !== undefined) add('pool_id', p.poolId);
     if (p.maxClaims !== undefined) add('max_claims', p.maxClaims);
+    if (p.totalCap !== undefined) add('total_cap', p.totalCap);
     if (p.ttlHours !== undefined) add('ttl_hours', p.ttlHours);
     if (p.enabled !== undefined) add('enabled', p.enabled);
     if (!sets.length) return res.status(400).json({ success: false, error: '没有要修改的字段' });

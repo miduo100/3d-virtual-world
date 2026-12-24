@@ -105,6 +105,7 @@ zip 里绝对不要有：node_modules/、.git/、src/、package.json、tsconfig�
 - 排行榜：await Genesis.leaderboard.submit(score) / await Genesis.leaderboard.top({ limit: 5 })
 - 异步共享：await Genesis.shared.put(key, value) / get(key) / list({ prefix })
 - 实时同场：见下方「同场接入完整示例」—— 这是平台的核心（带人一起玩），单人场景没有价值
+- 地面奖励点：见下方 6.6 —— 平台配了奖励规则时按规则摆可领取标记，玩家走近点击调 Genesis.reward.request(ruleKey)
 - 画质事实：Genesis.quality.get() / Genesis.quality.changed(cb) —— 平台只告诉你「这是手机」
   「切后台了」，降不降档你自己决定
 
@@ -161,6 +162,47 @@ zip 里绝对不要有：node_modules/、.git/、src/、package.json、tsconfig�
 - 收到别人的 state 只做「摆放」，不要每帧重建 mesh（会卡）；进/出用 player_joined / player_left 增删。
 - 聊天 room.chat(text) / room.on('chat') —— 场景里说的话主世界广场也能听到（平台自动合并）。
 
+════ 6.6 奖励（地面奖励点 · 平台两段式发奖）════
+如果平台在这个作品上配了奖励规则，会给你一段「复制给 AI 的提示词」和 ruleKey。做法是「地面奖励点」：
+在地上某个位置放一个可领取的标记，玩家走近点击后向平台申请奖励。
+
+【位置】管理员会告诉你奖励放在哪（例如「喷泉右边那棵大树下」），按他说的放；
+如果没说，先问他「这个奖励要放在作品哪个位置」，等他用大白话描述再动手，不要自己假设。
+坐标不用问他：查你自己写的作品源码里对应物体的坐标确定，并把所有奖励点集中写成常量，方便以后一句话挪位置：
+
+    const REWARD_POINTS = {
+      '<ruleKey>': { x: 0, y: 0, z: 0, radius: 2.5 }   // x/y/z = 世界坐标，radius = 可点击半径（米）
+    };
+
+接入方式（推荐直接用平台通用脚本，只查坐标、不用自己写发光标记和距离判定）：
+
+    <!-- <head> 里，紧跟 genesis-sdk.js 之后 -->
+    <script src="/sdk/genesis-pickup.js"></script>
+
+    // 作品初始化、拿到 THREE / scene / camera / 玩家位置后调一次：
+    await Genesis.ready;
+    GenesisPickup.start({
+      THREE: THREE,                          // 作品自己的 three 命名空间
+      scene: scene,
+      getPlayerPos: () => camera.position,   // 第一人称=相机坐标，第三人称=角色坐标
+      points: REWARD_POINTS                  // 上面查源码定好的坐标表
+    });
+    // 通用脚本已负责：发光宝箱 + 走近提示 + 两段式按键/点击领取（第一次申请、第二次确认入包）
+    //                + 已领宝箱自动隐藏 + 游客提示登录；无鼠标 / PointerLock / 手机都能完成
+
+（若作品结构特殊不便引通用脚本，也可自己实现：在 REWARD_POINTS 坐标放发光标记，主循环算玩家位置到点的距离，
+  <= radius 显示「点击领取」，点击或按 E/F 时 try { if (!Genesis.standalone) await Genesis.reward.request('<ruleKey>'); } catch(e){}
+  并自行处理 ALREADY_CLAIMED 隐藏标记、游客提示登录。）
+
+- 只传 ruleKey 字符串：奖池、每人次数、有效期全由平台后台决定，不要自己写奖池/券码/数量/用户 ID。
+- 若 request 返回 ALREADY_CLAIMED（本人已领过）：把这个标记对此玩家隐藏，其他人仍可见。
+- 游客走近提示「请登录后领取」，不要弹错误框。
+- 两段式，职责分明：作品只负责「摆宝箱 + 走近提示 + 发起申请」；
+  **不要在作品里画「确认领取 / 入包」UI**——平台外壳页会自动弹「🎁 xxx 待领取 [领取] [稍后]」，
+  玩家点「领取」后券才进背包。作品自己直接写背包是不允许的。
+- 不要在页面加载时或 setInterval 里循环刷 request；Genesis.standalone === true 时不调用。
+- 每人一次由平台保证：A 领过 B 还能领，A 再走近标记已隐藏。
+
 ════ 7. 交付前自检（逐条确认并在回复里说明结果）════
 
 □ 解压 zip 后，index.html 在根目录，只有一个 index.html
@@ -170,6 +212,7 @@ zip 里绝对不要有：node_modules/、.git/、src/、package.json、tsconfig�
 □ genesis.scene.json 在包根，字段名和上面模板完全一致，能被 JSON.parse
 □ 加载过程调了 Genesis.loading，能调通 Genesis.ready，出错会调 Genesis.error
 □ 接了同场（network.mode=sdk-realtime）：调了 Genesis.sync.join，每帧上报自己位置，画了别人的替身（胶囊体+名字）
+□ 若配了奖励：位置按管理员描述摆放，奖励点坐标集中成 REWARD_POINTS 常量，引 /sdk/genesis-pickup.js 调 GenesisPickup.start（或自行实现走近点击调 Genesis.reward.request(ruleKey)），已领隐藏、游客提示登录，不在作品里画确认领取/入包 UI
 □ 场景里没有自己写的登录 / 存档 / WebSocket / fetch('/api/...')
 □ 触摸和键鼠都能操作；手机竖屏不溢出
 □ 打包体积与文件数在限制内（zip ≤ 300MB，解压 ≤ 500MB，单文件 ≤ 200MB，文件 ≤ 5000）

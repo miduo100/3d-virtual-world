@@ -400,6 +400,28 @@ const PortalManager = {
         return;
       }
 
+      // 先查门类型：非本地门必须走各自的跳转，不能走 /portal/use 的本地坐标传送
+      //   - remote 跨服门：走联邦 token（/federation/teleport/generate）
+      //   - scene 场景门：跳 /play/<slug>（target_position 恒为 NULL，/portal/use 必报「没有目标位置」）
+      // （/portal/use 会写 portal_logs，再调 generate 会误判冷却；故这两类直接分流，不碰 /portal/use）
+      let portalInfo = null;
+      try {
+        portalInfo = await API.get('/portal/' + encodeURIComponent(String(portalId)));
+      } catch (e) {
+        console.warn('[Portal] 查询门类型失败，按本地门处理:', e && e.message);
+      }
+      if (portalInfo && portalInfo.portal_type === 'remote') {
+        return await this.teleportToRemotePortal(portalId, portalInfo);
+      }
+      if (portalInfo && portalInfo.portal_type === 'scene') {
+        if (!portalInfo.target_scene_slug) {
+          UI.addChatMessage('系统', '⚠️ 这个场景门还没绑定作品');
+          alert('⚠️ 这个场景门还没绑定作品');
+          return;
+        }
+        return this.teleportToScene(portalInfo.target_scene_slug);
+      }
+
       console.log('正在调用传送门API...');
       const response = await API.post('/portal/use', {
         portal_id: portalId,
@@ -436,6 +458,43 @@ const PortalManager = {
       const errorMsg = error.message || error.toString();
       UI.addChatMessage('系统', `传送失败: ${errorMsg}`);
       alert(`传送失败: ${errorMsg}\n\n请检查控制台查看详细信息`);
+    }
+  },
+
+  /**
+   * 跨服传送门（remote）：走联邦 token 跳转，与世界内走近门（player.js）共用同一实现。
+   * 坐标 / 等级 / 冷却全部由服务端按 portalId 从库里取，前端不参与。
+   */
+  async teleportToRemotePortal(portalId, portalInfo) {
+    const targetName = portalInfo.target_world_name || portalInfo.target_world_url || '远程世界';
+    UI.addChatMessage('系统', `正在传送到 ${targetName}…`);
+    let fed = null;
+    try {
+      fed = await API.post('/federation/teleport/generate', {
+        portalId,
+        context: (window.FederationPayload && typeof window.FederationPayload.buildContext === 'function')
+          ? window.FederationPayload.buildContext(null)
+          : undefined
+      });
+    } catch (err) {
+      const msg = err && err.message ? err.message : '无法生成传送凭证';
+      UI.addChatMessage('系统', `⚠️ ${msg}`);
+      alert(`⚠️ ${msg}`);
+      return;
+    }
+    if (!fed || !fed.success || !fed.teleportToken || !fed.targetUrl) {
+      UI.addChatMessage('系统', '⚠️ 传送凭证生成失败，请稍后再试');
+      return;
+    }
+    try {
+      const u = new URL(fed.targetUrl);
+      u.searchParams.set('teleport', 'true');
+      u.searchParams.set('token', fed.teleportToken);
+      UI.addChatMessage('系统', `🌍 正在进入：${fed.targetWorldName || targetName}`);
+      window.location.href = u.toString();
+    } catch (e) {
+      console.error('[Portal] 目标地址非法:', fed.targetUrl, e);
+      UI.addChatMessage('系统', `⚠️ 目标世界地址无效：${fed.targetUrl}`);
     }
   },
 

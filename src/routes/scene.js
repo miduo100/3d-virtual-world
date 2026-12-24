@@ -443,6 +443,17 @@ router.get('/rewards/pending', asyncRoute(async (req, res) => {
   });
 }));
 
+/** 我已领过的 ruleKey 列表（作品启动时据此隐藏已领宝箱，避免刷新后再撞 ALREADY_CLAIMED；游客为空） */
+router.get('/rewards/mine', asyncRoute(async (req, res) => {
+  if (req.sceneUser.guest) return res.json({ success: true, ruleKeys: [] });
+  const r = await query(
+    `SELECT DISTINCT rule_key FROM scene_reward_claims
+      WHERE app_id=$1 AND user_id=$2 AND status='claimed'`,
+    [req.sceneApp.appId, req.sceneUser.id]
+  );
+  res.json({ success: true, ruleKeys: r.rows.map((x) => x.rule_key) });
+}));
+
 /** 作品内触发奖励：只建/复用 pending（幂等），不写背包 */
 router.post('/rewards/request', asyncRoute(async (req, res) => {
   if (req.sceneUser.guest) return fail(res, 403, 'AUTH_REQUIRED', '游客不能领取奖励，请先登录');
@@ -458,6 +469,17 @@ router.post('/rewards/request', asyncRoute(async (req, res) => {
   const rule = ruleR.rows[0];
   if (!rule) return fail(res, 404, 'NOT_FOUND', '奖励规则不存在');
   if (!rule.enabled) return fail(res, 403, 'REWARD_DISABLED', '该奖励已停用');
+
+  // 场景总上限：已入包数达到上限则不再受理新申请（pending 不占名额，真正并发拦截在 claim）
+  if (rule.total_cap != null) {
+    const capR = await query(
+      `SELECT COUNT(*)::int AS c FROM scene_reward_claims WHERE rule_id=$1 AND status='claimed'`,
+      [rule.id]
+    );
+    if (capR.rows[0].c >= rule.total_cap) {
+      return fail(res, 409, 'CAP_REACHED', `本场景奖励已发完（上限 ${rule.total_cap} 份）`);
+    }
+  }
 
   // 过期 pending 先作废
   await query(
@@ -559,9 +581,21 @@ router.post('/rewards/:claimId/claim', asyncRoute(async (req, res) => {
       return fail(res, 410, 'CLAIM_EXPIRED', '待领取已过期，请重新触发');
     }
 
-    const rr = await client.query('SELECT * FROM scene_reward_rules WHERE id=$1', [claim.rule_id]);
+    // 锁规则行，保证同一规则下「数已领份数 → 认领券码」原子，防并发超发
+    const rr = await client.query('SELECT * FROM scene_reward_rules WHERE id=$1 FOR UPDATE', [claim.rule_id]);
     const rule = rr.rows[0];
     if (!rule || !rule.enabled) { await client.query('ROLLBACK'); return fail(res, 403, 'REWARD_DISABLED', '该奖励已停用'); }
+
+    if (rule.total_cap != null) {
+      const capR = await client.query(
+        `SELECT COUNT(*)::int AS c FROM scene_reward_claims WHERE rule_id=$1 AND status='claimed'`,
+        [rule.id]
+      );
+      if (capR.rows[0].c >= rule.total_cap) {
+        await client.query('ROLLBACK');
+        return fail(res, 409, 'CAP_REACHED', `本场景奖励已发完（上限 ${rule.total_cap} 份）`);
+      }
+    }
 
     const picked = await rewardService.claimCode({ poolId: rule.pool_id, forUserId: userId, writeInventory: true, client });
     if (!picked.ok) { await client.query('ROLLBACK'); return fail(res, 500, 'CLAIM_FAILED', picked.reason || '领取失败'); }

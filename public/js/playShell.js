@@ -213,6 +213,7 @@
   }
 
   function watchdogTick() {
+    var now = Date.now();
     if (state.dead || state.errorShown) return;
     if (!state.loading && !state.running) return; // 既不在加载也不在运行（登录层/空闲），不检查
     if (document.hidden) return; // 切后台时两个定时器都被节流，不能按墙钟误判
@@ -386,6 +387,7 @@
   // ==================== 启动 ====================
 
   async function boot() {
+    var mainExpired = false;
     try {
       var m = location.pathname.match(/^\/play\/([a-z0-9-]+)\/?$/);
       var slug = m ? m[1] : null;
@@ -456,14 +458,17 @@
             onAuthed(ex.token, ex.user);
             try { await loadSession(); } catch (e) { /* 用 exchange 返回的身份继续 */ }
             return enterGame();
-          } catch (eEx) { console.warn('[playShell] 主世界单点登录失败，走普通登录:', eEx && eEx.message); }
+          } catch (eEx) {
+            console.warn('[playShell] 主世界单点登录失败，走普通登录:', eEx && eEx.message);
+            if (eEx && (eEx.code === 'AUTH_REQUIRED' || eEx.status === 401)) mainExpired = true;
+          }
         }
       } catch (eSs) { /* ignore */ }
 
       if (state.cfg.authMode === 'none') {
         try { await guestLogin(); return enterGame(); } catch (e) { /* 落到登录层 */ }
       }
-      showAuth();
+      showAuth(mainExpired ? '主世界登录已过期，请重新登录' : '');
     } catch (e) {
       console.error('[playShell] boot 失败', e);
       showFatal('初始化失败：' + ((e && e.message) || e));
@@ -480,13 +485,13 @@
 
   // ==================== 登录层 ====================
 
-  function showAuth() {
+  function showAuth(msg) {
     showView('viewAuth');
-    setMsg('');
     var mode = state.cfg.authMode || 'guestAllowed';
     $('sceneSub').textContent = mode === 'required' ? '该作品需要登录后进入' : '登录后进入作品，或使用游客身份';
     $('guestBox').style.display = mode === 'required' ? 'none' : 'block';
     setTab('login');
+    setMsg(msg || '');
   }
 
   function setTab(which) {
@@ -725,10 +730,17 @@
   async function handleRpc(id, method, params, source) {
     try {
       switch (method) {
-        case 'init':
+        case 'init': {
           bumpProgress(0.9);
-          reply(source, id, true, buildInitPayload());
+          var initPayload = buildInitPayload();
+          // 已领过的奖励 ruleKey，随 init 一次送达，作品据此隐藏已领宝箱（刷新不再撞 409）
+          try {
+            var mineInit = await apiFetch('/api/scene/rewards/mine');
+            initPayload.claimedRewardKeys = (mineInit && mineInit.ruleKeys) || [];
+          } catch (e) { initPayload.claimedRewardKeys = []; }
+          reply(source, id, true, initPayload);
           return;
+        }
 
         case 'login':
           if (state.user && !state.isGuest) {
@@ -758,6 +770,28 @@
             pending: true, claimId: rw.claimId, ruleKey: rw.ruleKey, title: rw.title,
             desc: rw.desc || null, expiresAt: rw.expiresAt, deduped: !!rw.deduped
           });
+          return;
+        }
+        case 'reward.mine': {
+          var mine = await apiFetch('/api/scene/rewards/mine');
+          reply(source, id, true, { ruleKeys: (mine && mine.ruleKeys) || [] });
+          return;
+        }
+        case 'reward.claim': {
+          // 作品在 PointerLock / 手机无鼠标场景，用按键通知外壳领当前待领取奖励（等价用户点「领取」）
+          var list = visiblePendingRewards();
+          var target = null;
+          if (params.ruleKey) {
+            for (var ci = 0; ci < list.length; ci++) {
+              if (list[ci].ruleKey === params.ruleKey) { target = list[ci]; break; }
+            }
+          } else if (list.length) target = list[0];
+          if (target) {
+            await claimReward(target.claimId);
+            reply(source, id, true, { claimed: true, claimId: target.claimId });
+          } else {
+            reply(source, id, false, { code: 'NO_PENDING', message: '当前没有可领取的奖励' });
+          }
           return;
         }
         case 'load': {
