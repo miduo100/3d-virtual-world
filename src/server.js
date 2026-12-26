@@ -254,6 +254,7 @@ app.use('/api/scene', sceneRoutes);
 // 后台「AI 作品接入」管理接口（必须挂在 /api/admin 之前，避免被宽前缀先匹配）
 app.use('/api/admin/scenes', sceneAdminRoutes);
 app.use('/api/admin-auth', adminAuthRoutes);  // 管理员认证路由
+app.use('/api/admin/traffic-insights', require('./middleware/adminAuth').authenticateAdminToken, require('./routes/adminTrafficStats'));  // 📊 数据统计（只读缓存 / 手动刷新聚合；须挂在 /api/admin 宽前缀之前）
 app.use('/api/admin', adminRoutes);  // 管理后台路由（需要管理员认证）
 app.use('/api/admin/maintenance', adminMaintenanceRoutes);  // 维护工具路由
 app.use('/api/admin/model-lod', modelLodRoutes);  // 模型 LOD 管理路由（需管理员认证）

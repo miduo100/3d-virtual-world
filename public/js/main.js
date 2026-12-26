@@ -54,7 +54,8 @@ const GAME_STATE = {
   characterData: null,
   isLoggedIn: false,
   cameraMode: 'third-person',
-  isInVR: false
+  isInVR: false,
+  allowGuestTeleport: false  // 后台「系统配置→系统参数→允许游客传送」总开关，启动时拉取
 };
 
 // 暴露到全局作用域
@@ -81,6 +82,15 @@ if (typeof window !== 'undefined') {
    DOMContentLoaded 只等 HTML 解析 + 同步脚本（本机实测 211ms），不受任何子资源影响。 */
 const bootGame = async () => {
   try {
+    // 读取后台「允许游客传送」总开关（公开 GET，失败默认 false = 仅登录可用）
+    try {
+      const cfgRes = await fetch('/api/config/world-settings');
+      if (cfgRes.ok) {
+        const cfg = await cfgRes.json();
+        GAME_STATE.allowGuestTeleport = cfg.allow_guest_teleport === true || String(cfg.allow_guest_teleport) === 'true';
+      }
+    } catch (e) { /* 读开关失败保持默认关闭 */ }
+
     // 优先检测跨世界传送参数
     const urlParams = new URLSearchParams(window.location.search);
     const isTeleport = urlParams.get('teleport') === 'true';

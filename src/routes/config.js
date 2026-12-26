@@ -100,7 +100,7 @@ router.get('/world-settings', async (req, res) => {
   try {
     const result = await query(
       `SELECT config_key, config_value FROM system_config
-       WHERE config_key IN ('world_name','world_url','world_description','lod_enabled','lod_near_dist','lod_mid_far_dist','lod_far_dist','lod_mid_cap_mode','lod_mid_max_faces','lod_mid_percent','lod_low_target_faces')
+       WHERE config_key IN ('world_name','world_url','world_description','lod_enabled','lod_near_dist','lod_mid_far_dist','lod_far_dist','lod_mid_cap_mode','lod_mid_max_faces','lod_mid_percent','lod_low_target_faces','allow_guest_teleport')
        ORDER BY config_key`
     );
     const data = {};
@@ -112,6 +112,8 @@ router.get('/world-settings', async (req, res) => {
       world_name:        data.world_name        || process.env.WORLD_NAME        || '',
       world_url:         _normWorldUrl(data.world_url || process.env.WORLD_URL || ''),
       world_description: data.world_description || '',
+      // 游客传送总开关：缺省视为关闭（只有显式存 'true' 才允许游客传送）
+      allow_guest_teleport: data.allow_guest_teleport === 'true',
       // 模型 LOD 分级渲染开关：缺省视为开启（只有显式存的 'false' 才关闭）
       lod_enabled:       data.lod_enabled !== 'false',
       // LOD 分带距离（二期 C，2026-09-12 用户要求后台可调）：缺省 30/60/400
@@ -162,6 +164,16 @@ router.put('/world-settings', authenticateAdminToken, async (req, res) => {
     // 简单校验URL格式
     try { new URL(worldUrl); } catch {
       return res.status(400).json({ error: '世界URL格式不正确，请输入完整URL，如 https://example.com' });
+    }
+
+    // 游客传送总开关（可选字段：未传 = 不改动现有值）
+    let allowGuestTeleport = null;
+    if (req.body.allow_guest_teleport !== undefined && req.body.allow_guest_teleport !== null) {
+      const raw = String(req.body.allow_guest_teleport).toLowerCase();
+      if (raw !== 'true' && raw !== 'false') {
+        return res.status(400).json({ error: 'allow_guest_teleport 必须是 true 或 false' });
+      }
+      allowGuestTeleport = raw;
     }
 
     // 模型 LOD 分级渲染开关（可选字段：未传 = 不改动现有值，避免其他调用方误清空）
@@ -238,6 +250,9 @@ router.put('/world-settings', authenticateAdminToken, async (req, res) => {
     await upsert('world_name',        world_name,        '世界名称');
     await upsert('world_url',         worldUrl,          '世界访问URL（对外域名）');
     await upsert('world_description', world_description || '', '世界描述');
+    if (allowGuestTeleport !== null) {
+      await upsert('allow_guest_teleport', allowGuestTeleport, '允许游客使用传送门与坐标传送（true/false，默认 false）');
+    }
     if (lodEnabled !== null) {
       await upsert('lod_enabled', lodEnabled, '模型LOD分级渲染开关（true/false）');
     }

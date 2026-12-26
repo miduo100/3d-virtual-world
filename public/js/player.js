@@ -1593,13 +1593,9 @@ class Player {
    * 检测并处理传送门交互
    */
   checkPortalInteraction() {
-    // 游客模式：禁止触发任何传送门，但显示提示
-    if (GAME_STATE && GAME_STATE.isGuest) {
-      // 检查 world.checkPortalProximity 方法是否存在
-      if (!this.world.checkPortalProximity) {
-        return;
-      }
-      // 检查玩家是否接近传送门
+    // 游客模式：后台「允许游客传送」总开关关闭时，禁止触发任何传送门（原有行为）
+    if (GAME_STATE && GAME_STATE.isGuest && !GAME_STATE.allowGuestTeleport) {
+      if (!this.world.checkPortalProximity) return;
       const portalProximity = this.world.checkPortalProximity(this.position, 2);
       if (portalProximity) {
         const now = Date.now();
@@ -1607,7 +1603,6 @@ class Player {
           this._guestPortalHintCooldown = now;
           this.showGuestPortalHint();
         }
-        // 延迟检查玩家是否离开传送门范围
         setTimeout(() => {
           if (!this.world.checkPortalProximity || !this.world.checkPortalProximity(this.position, 2)) {
             this.hideGuestPortalHint();
@@ -1619,6 +1614,9 @@ class Player {
       return;
     }
 
+    // 【2026-12-26 游客放行】开关开启时，游客与登录用户共用同一门交互主流程：
+    // 游客在 teleportThroughPortal 内按门类型分流（local 纯前端瞬移、remote 直跳目标主页、
+    // scene/广告位沿用现成逻辑），登录后路径完全不变。
     // 如果正在传送中，跳过检测
     if (this.isTeleporting) {
       return;
@@ -1660,7 +1658,7 @@ class Player {
   }
 
   /**
-   * 显示游客传送门提示
+   * 显示游客传送门提示（开关关闭时）
    */
   showGuestPortalHint() {
     const hintElement = document.getElementById('guest-portal-hint');
@@ -1829,6 +1827,12 @@ class Player {
       console.log('⚠️ 传送进行中，跳过');
       return;
     }
+    // 游客总门闩：后台开关关闭时，任何路径都不允许游客传送
+    if (GAME_STATE && GAME_STATE.isGuest && !GAME_STATE.allowGuestTeleport) {
+      UI.addChatMessage('系统', '⚠️ 游客模式无法使用传送功能，请注册后使用');
+      this.isTeleporting = false;
+      return;
+    }
     
     console.log('🌀 开始传送...', portalData);
     
@@ -1867,7 +1871,8 @@ class Player {
             // 跳转到其他世界
             if (meta.target_world_url) {
               const worldUrl = new URL(meta.target_world_url);
-              if (typeof GAME_STATE !== 'undefined' && GAME_STATE.characterId) {
+              // 【2026-12-26 游客放行】游客不带 characterId，过去即对方世界的游客态/出生点
+              if (typeof GAME_STATE !== 'undefined' && !GAME_STATE.isGuest && GAME_STATE.characterId) {
                 worldUrl.searchParams.set('characterId', GAME_STATE.characterId);
               }
               UI.addChatMessage('系统', `🌍 正在传送到: ${meta.target_world_name || meta.name}`);
@@ -1900,6 +1905,21 @@ class Player {
       //    ② 本地 JWT 是 JWT_SECRET 签的 HS256，对方世界要拿本世界 RSA 公钥验签 → 必失败
       //    结果是玩家以「游客」身份进对方世界，落在出生点。
       if (portalData.portalType === 'remote' && portalData.targetWorldUrl) {
+        // 【2026-12-26 游客放行】游客直接跳目标世界主页，不带 teleport/token/坐标，
+        // 目标世界 bootGame 无令牌 → initializeGameAsGuest() → 游客态 + 出生点。
+        // 登录用户仍走下方联邦令牌链路，一字未改。
+        if (GAME_STATE && GAME_STATE.isGuest) {
+          UI.addChatMessage('系统', `🌍 正在进入：${portalData.targetWorldName || '远程世界'}…`);
+          try {
+            window.location.href = portalData.targetWorldUrl;
+          } catch (e) {
+            console.error('[Portal] 游客跳转目标地址非法:', portalData.targetWorldUrl, e);
+            UI.addChatMessage('系统', '⚠️ 目标世界地址无效');
+            this.isTeleporting = false;
+          }
+          return;
+        }
+
         UI.addChatMessage('系统', `正在传送到 ${portalData.targetWorldName || '远程世界'}…`);
 
         let fed = null;
@@ -1944,6 +1964,28 @@ class Player {
         return;
       }
       
+      // 【2026-12-26 游客放行】游客本世界门：前端直接读门对象 targetPosition 瞬移，
+      // 不调 /api/portal/use（该接口要 JWT + characters.level + 写 portal_logs，游客无角色）。
+      // 登录用户走下方原流程，一字未改。
+      if (GAME_STATE && GAME_STATE.isGuest) {
+        let targetPos = portalData.targetPosition;
+        if (typeof targetPos === 'string') {
+          try { targetPos = JSON.parse(targetPos); } catch (_) {}
+        }
+        if (targetPos && [targetPos.x, targetPos.y, targetPos.z].every((v) => Number.isFinite(Number(v)))) {
+          this.position.set(Number(targetPos.x), Number(targetPos.y), Number(targetPos.z));
+          setTimeout(() => {
+            if (window.UI && UI.addChatMessage) UI.addChatMessage('系统', `✨ 已传送到: ${portalData.name}`);
+            if (this.world && this.world.createTeleportEffect) this.world.createTeleportEffect(this.position);
+          }, 100);
+          console.log('✅ [游客] 本世界门瞬移:', portalData.name, targetPos);
+        } else {
+          if (window.UI && UI.addChatMessage) UI.addChatMessage('系统', '⚠️ 该传送门未配置目标坐标');
+        }
+        this.isTeleporting = false;
+        return;
+      }
+
       // 本地传送
       console.log('调用传送API，角色ID:', this.characterId);
       

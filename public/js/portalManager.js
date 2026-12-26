@@ -381,8 +381,53 @@ const PortalManager = {
       
       // 检查是否为游客
       if (GAME_STATE && GAME_STATE.isGuest) {
-        UI.addChatMessage('系统', '⚠️ 游客模式无法使用传送功能，请注册后使用');
-        alert('⚠️ 游客模式无法使用传送功能\n\n请注册账号后使用传送门');
+        if (!GAME_STATE.allowGuestTeleport) {
+          UI.addChatMessage('系统', '⚠️ 游客模式无法使用传送功能，请注册后使用');
+          alert('⚠️ 游客模式无法使用传送功能\n\n请注册账号后使用传送门');
+          return;
+        }
+        // 【2026-12-26】后台已开启「允许游客传送」：按门类型分流，不碰需登录的 /portal/use 与联邦令牌
+        if (!player) {
+          UI.addChatMessage('系统', '无法获取玩家对象');
+          return;
+        }
+        let portalInfo = null;
+        try {
+          portalInfo = await API.get('/portal/' + encodeURIComponent(String(portalId)));
+        } catch (e) {
+          console.warn('[Portal] 游客查询门类型失败:', e && e.message);
+        }
+        if (portalInfo && portalInfo.portal_type === 'remote') {
+          if (portalInfo.target_world_url) {
+            UI.addChatMessage('系统', `🌍 正在进入：${portalInfo.target_world_name || portalInfo.target_world_url}`);
+            window.location.href = portalInfo.target_world_url;
+          } else {
+            UI.addChatMessage('系统', '⚠️ 目标世界未配置');
+          }
+          this.hide();
+          return;
+        }
+        if (portalInfo && portalInfo.portal_type === 'scene') {
+          if (!portalInfo.target_scene_slug) {
+            UI.addChatMessage('系统', '⚠️ 这个场景门还没绑定作品');
+            return;
+          }
+          return this.teleportToScene(portalInfo.target_scene_slug);
+        }
+        // 本地门：前端直接读 target_position 瞬移
+        let targetPos = portalInfo ? portalInfo.target_position : null;
+        if (typeof targetPos === 'string') {
+          try { targetPos = JSON.parse(targetPos); } catch (_) {}
+        }
+        if (targetPos && [targetPos.x, targetPos.y, targetPos.z].every((v) => Number.isFinite(Number(v)))) {
+          player.position.set(Number(targetPos.x), Number(targetPos.y), Number(targetPos.z));
+          if (gameWorld) gameWorld.createTeleportEffect(player.position);
+          UI.addChatMessage('系统', '✨ 传送成功！');
+          this.hide();
+        } else {
+          UI.addChatMessage('系统', '传送失败：没有目标位置');
+          alert('传送失败：没有目标位置');
+        }
         return;
       }
       
@@ -657,7 +702,7 @@ const PortalManager = {
    */
   teleportToCoord() {
     // 检查是否为游客
-    if (GAME_STATE && GAME_STATE.isGuest) {
+    if (GAME_STATE && GAME_STATE.isGuest && !GAME_STATE.allowGuestTeleport) {
       UI.addChatMessage('系统', '⚠️ 游客模式无法使用坐标传送功能，请注册后使用');
       alert('⚠️ 游客模式无法使用坐标传送功能\n\n请注册账号后使用传送功能');
       return;

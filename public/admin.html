@@ -303,6 +303,9 @@
     <div class="nav-item active" onclick="showPage('dashboard')">
       <span class="icon">🏠</span><span>控制台</span>
     </div>
+    <div class="nav-item" onclick="showPage('data-stats')">
+      <span class="icon">📊</span><span>数据统计</span>
+    </div>
     <div class="nav-divider"></div>
     <div class="nav-section-label">世界管理</div>
     <div class="nav-item" onclick="showPage('users')">
@@ -411,59 +414,8 @@
 
   <div class="content">
 
-    <!-- ===== 1. 控制台 ===== -->
+    <!-- ===== 1. 控制台（保留快速入口；11 张统计卡已移入 #page-data-stats） ===== -->
     <div id="page-dashboard" class="page active">
-      <div class="stats-grid">
-        <div class="stat-card">
-          <div class="label" data-i18n="admin.statTotalUsers">总用户数</div>
-          <div class="value" id="stat-users">-</div>
-        </div>
-        <div class="stat-card">
-          <div class="label" data-i18n="admin.statTotalCharacters">总角色数</div>
-          <div class="value" id="stat-characters">-</div>
-        </div>
-        <div class="stat-card">
-          <div class="label" data-i18n="admin.stat3dBuildings">3D建筑数</div>
-          <div class="value" id="stat-buildings">-</div>
-        </div>
-        <div class="stat-card">
-          <div class="label" data-i18n="admin.statPortalCount">传送门数量</div>
-          <div class="value" id="stat-portals">-</div>
-        </div>
-        <div class="stat-card">
-          <div class="label" data-i18n="admin.statConnectedWorlds">连接的世界</div>
-          <div class="value" id="stat-worlds">-</div>
-        </div>
-        <div class="stat-card">
-          <div class="label" data-i18n="admin.statTotalTeleports">总传送次数</div>
-          <div class="value" id="stat-teleports">-</div>
-        </div>
-        <div class="stat-card">
-          <div class="label" data-i18n="admin.statTodayTeleports">今日传送</div>
-          <div class="value" id="stat-today">-</div>
-        </div>
-        <div class="stat-card">
-          <div class="label" data-i18n="admin.statOnline">当前在线</div>
-          <div class="value" id="stat-online">-</div>
-          <div class="sub" id="stat-online-sub">游客 0 · 用户 0</div>
-        </div>
-        <div class="stat-card">
-          <div class="label" data-i18n="admin.statTodayVisitors">今日访客</div>
-          <div class="value" id="stat-visitors">-</div>
-          <div class="sub" id="stat-visitors-sub">进世界人数</div>
-        </div>
-        <div class="stat-card">
-          <div class="label" data-i18n="admin.statAvgStay">平均停留</div>
-          <div class="value" id="stat-avg-stay">-</div>
-          <div class="sub" id="stat-avg-stay-sub">游客</div>
-        </div>
-        <div class="stat-card">
-          <div class="label" data-i18n="admin.statGuestRatio">游客占比</div>
-          <div class="value" id="stat-guest-ratio">-</div>
-          <div class="sub" id="stat-guest-ratio-sub">今日</div>
-        </div>
-      </div>
-
       <div class="card">
         <div class="card-header">
           <div class="card-title" data-i18n="admin.quickEntry">🔗 快速入口</div>
@@ -521,6 +473,102 @@
             <span class="badge badge-gray" id="ws-status" data-i18n="admin.detecting">检测中...</span>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- ===== 1b. 数据统计（隔离式：只读缓存，点「刷新统计」才聚合） ===== -->
+    <div id="page-data-stats" class="page">
+      <div class="dst-toolbar">
+        <select id="dst-range" aria-label="统计范围">
+          <option value="1">今日</option>
+          <option value="7" selected>近7天</option>
+          <option value="30">近30天</option>
+        </select>
+        <button id="dst-refresh" class="dst-btn-primary">刷新统计</button>
+        <button id="dst-export-json">导出 JSON</button>
+        <button id="dst-export-csv">导出 CSV</button>
+        <button id="dst-copy">复制分析摘要</button>
+        <span id="dst-stamp" class="dst-stamp">尚未统计 · 请点「刷新统计」</span>
+      </div>
+      <div id="dst-range-hint" class="dst-note" style="margin:-8px 0 10px 0;"></div>
+
+      <div class="dst-sec">
+        <div class="dst-sec-title">访问成色（独立 IP，已剔除机器）</div>
+        <div id="dst-composition" class="dst-grid"><div class="dst-empty">尚未统计，请点「刷新统计」生成缓存快照</div></div>
+      </div>
+
+      <div class="dst-sec">
+        <div class="dst-sec-title">世界统计（刷新时的缓存快照，仅真人访客/停留口径）</div>
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="label" data-i18n="admin.statTotalUsers">总用户数</div>
+            <div class="value" id="stat-users">-</div>
+          </div>
+          <div class="stat-card">
+            <div class="label" data-i18n="admin.statTotalCharacters">总角色数</div>
+            <div class="value" id="stat-characters">-</div>
+          </div>
+          <div class="stat-card">
+            <div class="label" data-i18n="admin.stat3dBuildings">3D建筑数</div>
+            <div class="value" id="stat-buildings">-</div>
+          </div>
+          <div class="stat-card">
+            <div class="label" data-i18n="admin.statPortalCount">传送门数量</div>
+            <div class="value" id="stat-portals">-</div>
+          </div>
+          <div class="stat-card">
+            <div class="label" data-i18n="admin.statConnectedWorlds">连接的世界</div>
+            <div class="value" id="stat-worlds">-</div>
+          </div>
+          <div class="stat-card">
+            <div class="label" data-i18n="admin.statTotalTeleports">总传送次数</div>
+            <div class="value" id="stat-teleports">-</div>
+          </div>
+          <div class="stat-card">
+            <div class="label" data-i18n="admin.statTodayTeleports">今日传送</div>
+            <div class="value" id="stat-today">-</div>
+          </div>
+          <div class="stat-card">
+            <div class="label" data-i18n="admin.statOnline">当前在线</div>
+            <div class="value" id="stat-online">-</div>
+            <div class="sub" id="stat-online-sub">游客 0 · 用户 0</div>
+          </div>
+          <div class="stat-card">
+            <div class="label" data-i18n="admin.statTodayVisitors">今日访客</div>
+            <div class="value" id="stat-visitors">-</div>
+            <div class="sub" id="stat-visitors-sub">已剔除机器</div>
+          </div>
+          <div class="stat-card">
+            <div class="label" data-i18n="admin.statAvgStay">平均停留</div>
+            <div class="value" id="stat-avg-stay">-</div>
+            <div class="sub" id="stat-avg-stay-sub">已剔除机器</div>
+          </div>
+          <div class="stat-card">
+            <div class="label" data-i18n="admin.statGuestRatio">游客占比</div>
+            <div class="value" id="stat-guest-ratio">-</div>
+            <div class="sub" id="stat-guest-ratio-sub">仅真人 · 已剔除机器</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="dst-sec">
+        <div class="dst-sec-title">登录异常（username_not_found）</div>
+        <div id="dst-anomalies"><div class="dst-empty">尚未统计，请点「刷新统计」生成缓存快照</div></div>
+      </div>
+
+      <div class="dst-sec">
+        <div class="dst-sec-title">转化漏斗</div>
+        <div id="dst-funnel"><div class="dst-empty">尚未统计，请点「刷新统计」生成缓存快照</div></div>
+      </div>
+
+      <div class="dst-sec">
+        <div class="dst-sec-title">IP 明细（Top 50）</div>
+        <div id="dst-topips"><div class="dst-empty">尚未统计，请点「刷新统计」生成缓存快照</div></div>
+      </div>
+
+      <div class="dst-sec">
+        <div class="dst-sec-title">按天趋势（真人与机器对比）</div>
+        <div id="dst-trend"><div class="dst-empty">尚未统计，请点「刷新统计」生成缓存快照</div></div>
       </div>
     </div>
 
@@ -2680,6 +2728,11 @@
               <label data-i18n="adminSystem.wsDescLabel">世界描述</label>
               <textarea id="ws-world-description" data-i18n-placeholder="adminSystem.wsDescPlaceholder" placeholder="一句话介绍这个世界（选填）" style="min-height:70px"></textarea>
             </div>
+            <div class="form-group" style="display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--border);border-radius:6px;background:rgba(88,166,255,0.05);">
+              <input type="checkbox" id="ws-allow-guest-teleport" style="width:16px;height:16px;cursor:pointer;accent-color:var(--blue);">
+              <label for="ws-allow-guest-teleport" style="margin:0;cursor:pointer;font-weight:600;" data-i18n="adminSystem.wsAllowGuestTeleport">允许游客传送</label>
+              <span style="font-size:11px;color:var(--muted);" data-i18n="adminSystem.wsAllowGuestTeleportHint">开启后，未登录游客也能使用传送门与坐标传送；关闭则仅登录玩家可用</span>
+            </div>
             <div id="ws-save-msg" style="display:none;margin-bottom:12px;padding:9px 13px;border-radius:6px;font-size:13px"></div>
             <div class="btn-group">
               <button class="btn" onclick="saveWorldSettings()" data-i18n="adminSystem.wsSaveBtn">💾 保存设置</button>
@@ -4015,6 +4068,7 @@
 
 <script src="js/adminConfig.js" defer></script>
 <script src="js/admin.js?v=6" defer></script>
+<script src="js/adminTrafficStats.js?v=1" defer></script><!-- 📊 数据统计：只读缓存 / 手动刷新聚合 -->
 <script src="js/adminScenesGames.js?v=9" defer></script><!-- 🕹️ AI 作品接入：上传 zip（统一入口，作品既能设首页也能挂创世门） -->
 <script src="js/adminPortalPaste.js" defer></script>
 <script src="js/adminAIProviders.js" defer></script>
@@ -4082,6 +4136,7 @@
   // ===== 页面导航 =====
   const pageMeta = {
     dashboard:  { title: '控制台', subtitle: '系统总览与实时状态' },
+    'data-stats': { title: '数据统计', subtitle: '真人访问成色与转化分析（手动刷新 · 只读缓存）' },
     users:      { title: '用户与角色', subtitle: '管理所有用户账号' },
     world:      { title: '世界与场景', subtitle: '怪物、地块管理、世界规则' },
     'ai-scenes-games': { title: 'AI 作品接入', subtitle: '把 AI 生成的 3D 场景或互动作品（zip）接进创世：接入后可设为首页，也可挂到创世门上带人一起逛' },
@@ -4129,6 +4184,7 @@
     }
     // 懒加载
     if (name === 'dashboard') { loadStats(); checkSystemHealth(); }
+    else if (name === 'data-stats') { if (window.initDataStatsPage) window.initDataStatsPage(); }
     else if (name === 'users') { loadUsers(); }
     else if (name === 'world') loadMonsters();
     else if (name === 'assets') { loadGeometryTemplates(); refreshGeometryBuildings(); }
@@ -6485,6 +6541,8 @@
       document.getElementById('ws-world-name').value        = data.world_name        || '';
       document.getElementById('ws-world-url').value         = data.world_url         || '';
       document.getElementById('ws-world-description').value = data.world_description || '';
+      const guestTp = document.getElementById('ws-allow-guest-teleport');
+      if (guestTp) guestTp.checked = data.allow_guest_teleport === true || String(data.allow_guest_teleport) === 'true';
     } catch(e) {
       // 世界设置读取失败不阻断下面的 LOD 状态加载
       console.error('加载世界设置失败:', e);
@@ -6501,6 +6559,8 @@
     const url = rawUrl.replace(/\/+$/, '');
     if (url !== rawUrl) urlEl.value = url;
     const desc = document.getElementById('ws-world-description').value.trim();
+    const guestTpEl = document.getElementById('ws-allow-guest-teleport');
+    const allowGuestTeleport = guestTpEl ? !!guestTpEl.checked : false;
     const msgEl = document.getElementById('ws-save-msg');
 
     if (!name || !url) {
@@ -6517,7 +6577,7 @@
       const r = await fetch('/api/config/world-settings', {
         method: 'PUT',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ world_name: name, world_url: url, world_description: desc })
+        body: JSON.stringify({ world_name: name, world_url: url, world_description: desc, allow_guest_teleport: allowGuestTeleport })
       });
       const data = await r.json();
       if (data.success) {
@@ -11787,11 +11847,11 @@ async function initBoneEditor() {
           }
         });
 
-        // 导航项（21个，顺序必须与HTML .nav-item一致）
+        // 导航项（22个，顺序必须与HTML .nav-item一致）
         // ⚠ 新增 nav-item 时必须在本数组的对应位置插入 key，否则后续全部错位一位
         const navItems = document.querySelectorAll('.nav-item span:last-child');
         const navKeys = [
-          'dashboard', 'users', 'world', 'aiScenesGames', 'economy',
+          'dashboard', 'dataStats', 'users', 'world', 'aiScenesGames', 'economy',
           'assets', 'partLibrary', '3dgsScenes', 'threejsCodeLibrary', 'characters', 'animations', 'weapons',
           'federation', 'config', 'security-questions', 'maintenance', 'gallery',
           'uiControls', 'worldEditor', 'aiMotionFactory',
@@ -11908,6 +11968,7 @@ async function initBoneEditor() {
         if (!currentPage) return;
         const name = currentPage.id.replace('page-', '');
         if (name === 'dashboard') { loadStats(); checkSystemHealth(); }
+        else if (name === 'data-stats') { if (window.initDataStatsPage) window.initDataStatsPage(); }
         else if (name === 'users') { loadUsers(); }
         else if (name === 'world') {
           const activeSubTab = document.querySelector('.sub-tab.active');
