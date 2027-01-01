@@ -453,6 +453,7 @@
       ctx.fillStyle = '#ffffff'; ctx.font = '64px serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText('🐾', 64, 70);
       sharedEmojiTex = new THREE.CanvasTexture(c);
+      sharedEmojiTex.colorSpace = THREE.SRGBColorSpace;
       sharedEmojiTex.__petsShared = true; // 共享占位纹理，dispose 时跳过
     }
     if (mesh.material.map === sharedEmojiTex) return;
@@ -492,6 +493,8 @@
         try {
           new THREE.TextureLoader().load(t.url, function (tex) {
             texLoading--;
+            // 照片按 sRGB 编码，按线性数据采样会使中间色调发白。
+            tex.colorSpace = THREE.SRGBColorSpace;
             tex.__petsShared = true; // 受 LRU 托管，disposeObject 不重复释放
             texCache[t.url] = { tex: tex, at: ++texSeq };
             texOrder.push(t.url);
@@ -965,9 +968,9 @@
       groundQueryCount++;
     }
     rt.group.position.set(rt.x, rt.y, rt.z);
-    // 照片态 billboard：朝向相机
+    // 平面正面为 +Z，从宠物指向相机，避免从背面看到镜像。
     if (rt.mode === 'photo' && world.camera) {
-      rt.group.rotation.y = Math.atan2(rt.group.position.x - world.camera.position.x, rt.group.position.z - world.camera.position.z);
+      rt.group.rotation.y = Math.atan2(world.camera.position.x - rt.x, world.camera.position.z - rt.z);
     }
     // 模型态：面朝移动方向（简化，仅水平）
     if (rt.mode === 'model' && rt.target && rt.speed > 0.01) {
