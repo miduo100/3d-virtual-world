@@ -1,0 +1,44 @@
+name: Genesis builder pilot
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish to private miduo100/ai-world-builder (unchecked = preview)"
+        type: boolean
+        required: true
+        default: false
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: genesis-builder-private
+  cancel-in-progress: false
+
+jobs:
+  builder:
+    if: >-
+      github.repository == 'miduo100/3d-virtual-world' &&
+      github.ref == 'refs/heads/master' &&
+      (github.event_name == 'workflow_dispatch' || vars.BUILDER_AUTO_SYNC == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Validate the committed file selection
+        run: python3 -B repository-profiles/sync_builder.py
+      - name: Test repeat updates and conflict protection offline
+        run: python3 -B repository-profiles/test_builder.py
+      - name: Update the private pilot
+        if: >-
+          (github.event_name == 'workflow_dispatch' && inputs.publish) ||
+          (github.event_name == 'push' && vars.BUILDER_AUTO_SYNC == 'true')
+        env:
+          BUILDER_REPO_TOKEN: ${{ secrets.BUILDER_REPO_TOKEN }}
+        run: python3 -B repository-profiles/sync_builder.py --publish

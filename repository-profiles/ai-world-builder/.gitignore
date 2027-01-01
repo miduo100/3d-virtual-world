@@ -1,0 +1,13 @@
+.env
+.env.*
+node_modules/
+db_export.sql
+logs/
+*.log
+uploads/
+public/models/uploaded/
+public/generated/
+public/scenes/
+*.pem
+*.key
+*.p12
