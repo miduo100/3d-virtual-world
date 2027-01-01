@@ -8,6 +8,9 @@
  */
 
 class BuildingManager {
+  #verifiedToken = '';
+  #verifiedUserId = '';
+
   constructor(world, camera, renderer) {
     this.world = world;
     this.camera = camera;
@@ -41,26 +44,49 @@ class BuildingManager {
     }
   }
   
-  /**
-   * 检查用户是否是管理员
-   */
-  async checkAdminPermission() {
+  // 后台登录与世界页是两套会话。仅接受本页当前玩家的凭据。
+  worldToken() {
+    const state = window.GAME_STATE;
+    if (!state?.userId || state.isGuest) return '';
     try {
-      const token = localStorage.getItem('token');
-      if (!token) return false;
-      
+      if (localStorage.getItem('userId') !== String(state.userId)) return '';
+      return localStorage.getItem('token') || '';
+    } catch (_) { return ''; }
+  }
+
+  getAdminToken() {
+    if (!this.isAdmin || this.#verifiedUserId !== String(window.GAME_STATE?.userId)) return '';
+    return this.#verifiedToken === this.worldToken() ? this.#verifiedToken : '';
+  }
+
+  revokeAdminPermission(token) {
+    // 旧请求返回 401/403 时，不能撤销刚刚重新登录的会话。
+    if (!this.isAdmin || token !== this.#verifiedToken) return;
+    this.isAdmin = false;
+    this.#verifiedToken = this.#verifiedUserId = '';
+    window.dispatchEvent(new Event('genesis:world-admin'));
+  }
+
+  async checkAdminPermission() {
+    this.revokeAdminPermission(this.#verifiedToken);
+    const token = this.worldToken();
+    if (!token) return false;
+    try {
       const response = await fetch('/api/auth/me', {
+        cache: 'no-store',
         headers: {
           'Authorization': `Bearer ${token}`
         }
       });
-      
-      if (response.ok) {
-        const data = await response.json();
-        this.isAdmin = data.user && data.user.role === 'admin';
-        console.log('用户角色:', data.user?.role);
-        return this.isAdmin;
-      }
+      if (!response.ok) return false;
+      const { user } = await response.json();
+      if (user?.role !== 'admin' || !user.id || this.worldToken() !== token ||
+          String(user.id) !== String(window.GAME_STATE.userId)) return false;
+      this.#verifiedToken = token;
+      this.#verifiedUserId = String(user.id);
+      this.isAdmin = true;
+      window.dispatchEvent(new Event('genesis:world-admin'));
+      return true;
     } catch (error) {
       console.error('检查管理员权限失败:', error);
     }
@@ -91,7 +117,7 @@ class BuildingManager {
     
     adminPanel.innerHTML = `
       <div style="margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid #ff9800;">
-        <h3 style="margin: 0; color: #ff9800; font-size: 14px;">🔧 管理员模式</h3>
+        <h3 style="margin: 0; color: #ff9800; font-size: 14px;" data-pt="🔧 管理员模式">${PlayerText.t("🔧 管理员模式")}</h3>
         <button id="toggle-admin-mode" style="
           width: 100%;
           margin-top: 8px;
@@ -102,22 +128,22 @@ class BuildingManager {
           border-radius: 4px;
           cursor: pointer;
           font-weight: bold;
-        ">启用编辑模式</button>
+        " data-pt="启用编辑模式">${PlayerText.t("启用编辑模式")}</button>
       </div>
       
       <div id="selected-object-info" style="display: none;">
         <div style="margin-bottom: 10px; padding: 10px; background: rgba(255, 152, 0, 0.2); border-radius: 4px;">
-          <div style="color: #ff9800; margin-bottom: 5px;">已选中:</div>
+          <div style="color: #ff9800; margin-bottom: 5px;" data-pt="已选中:">${PlayerText.t("已选中:")}</div>
           <div id="selected-object-name" style="font-weight: bold; margin-bottom: 8px;"></div>
           
           <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; margin-bottom: 8px;">
-            <button class="transform-btn" data-mode="translate" style="padding: 5px; background: #2196F3; border: none; color: white; border-radius: 3px; cursor: pointer;">📍 移动</button>
-            <button class="transform-btn" data-mode="rotate" style="padding: 5px; background: #9C27B0; border: none; color: white; border-radius: 3px; cursor: pointer;">🔄 旋转</button>
-            <button class="transform-btn" data-mode="scale" style="padding: 5px; background: #FF5722; border: none; color: white; border-radius: 3px; cursor: pointer;">📏 缩放</button>
+            <button class="transform-btn" data-mode="translate" style="padding: 5px; background: #2196F3; border: none; color: white; border-radius: 3px; cursor: pointer;" data-pt="📍 移动">${PlayerText.t("📍 移动")}</button>
+            <button class="transform-btn" data-mode="rotate" style="padding: 5px; background: #9C27B0; border: none; color: white; border-radius: 3px; cursor: pointer;" data-pt="🔄 旋转">${PlayerText.t("🔄 旋转")}</button>
+            <button class="transform-btn" data-mode="scale" style="padding: 5px; background: #FF5722; border: none; color: white; border-radius: 3px; cursor: pointer;" data-pt="📏 缩放">${PlayerText.t("📏 缩放")}</button>
           </div>
           
           <div style="margin-top: 10px;">
-            <label style="display: block; margin-bottom: 5px; color: #aaa;">名称:</label>
+            <label style="display: block; margin-bottom: 5px; color: #aaa;" data-pt="名称:">${PlayerText.t("名称:")}</label>
             <input type="text" id="object-name-input" style="
               width: 100%;
               padding: 5px;
@@ -130,23 +156,23 @@ class BuildingManager {
           </div>
           
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 10px;">
-            <button id="save-changes-btn" style="padding: 8px; background: #4CAF50; border: none; color: white; border-radius: 4px; cursor: pointer; font-weight: bold;">💾 保存</button>
-            <button id="copy-object-btn" style="padding: 8px; background: #2196F3; border: none; color: white; border-radius: 4px; cursor: pointer;">📋 复制</button>
+            <button id="save-changes-btn" style="padding: 8px; background: #4CAF50; border: none; color: white; border-radius: 4px; cursor: pointer; font-weight: bold;" data-pt="💾 保存">${PlayerText.t("💾 保存")}</button>
+            <button id="copy-object-btn" style="padding: 8px; background: #2196F3; border: none; color: white; border-radius: 4px; cursor: pointer;" data-pt="📋 复制">${PlayerText.t("📋 复制")}</button>
           </div>
           
-          <button id="delete-object-btn" style="width: 100%; padding: 8px; background: #f44336; border: none; color: white; border-radius: 4px; cursor: pointer; margin-top: 5px; font-weight: bold;">🗑️ 删除</button>
+          <button id="delete-object-btn" style="width: 100%; padding: 8px; background: #f44336; border: none; color: white; border-radius: 4px; cursor: pointer; margin-top: 5px; font-weight: bold;" data-pt="🗑️ 删除">${PlayerText.t("🗑️ 删除")}</button>
         </div>
         
-        <button id="deselect-btn" style="width: 100%; padding: 6px; background: #666; border: none; color: white; border-radius: 4px; cursor: pointer; margin-top: 10px;">✖ 取消选中</button>
+        <button id="deselect-btn" style="width: 100%; padding: 6px; background: #666; border: none; color: white; border-radius: 4px; cursor: pointer; margin-top: 10px;" data-pt="✖ 取消选中">${PlayerText.t("✖ 取消选中")}</button>
       </div>
       
       <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid #666; font-size: 10px; color: #888;">
-        <div>💡 提示:</div>
-        <div>• 点击建筑选中</div>
-        <div>• 按 G 键移动</div>
-        <div>• 按 R 键旋转</div>
-        <div>• 按 S 键缩放</div>
-        <div>• 按 Esc 取消选中</div>
+        <div data-pt="💡 提示:">${PlayerText.t("💡 提示:")}</div>
+        <div data-pt="• 点击建筑选中">${PlayerText.t("• 点击建筑选中")}</div>
+        <div data-pt="• 按 G 键移动">${PlayerText.t("• 按 G 键移动")}</div>
+        <div data-pt="• 按 R 键旋转">${PlayerText.t("• 按 R 键旋转")}</div>
+        <div data-pt="• 按 S 键缩放">${PlayerText.t("• 按 S 键缩放")}</div>
+        <div data-pt="• 按 Esc 取消选中">${PlayerText.t("• 按 Esc 取消选中")}</div>
       </div>
     `;
     
@@ -195,12 +221,12 @@ class BuildingManager {
     const btn = document.getElementById('toggle-admin-mode');
     
     if (this.isAdminMode) {
-      btn.textContent = '禁用编辑模式';
+      PlayerText.bind(btn, '禁用编辑模式');
       btn.style.background = '#f44336';
       this.showAllBuildingLabels(true); // 显示所有建筑标签
       // 【2026-09-05 卡顿治理】编辑模式需要逐对象真实网格（TransformControls/拾取），先还原合批
       if (window.GeometryBatcher) window.GeometryBatcher.unbatchAll();
-      UI.showNotification('🔧 管理员模式', '编辑模式已启用\n点击建筑进行编辑', 3000);
+      UI.showNotification('🔧 ' + PlayerText.t("管理员模式"), PlayerText.t("编辑模式已启用\n点击建筑进行编辑"), 3000);
       
       // ========== 调试日志：管理员模式启用时输出完整状态 ==========
       console.group('🔍 [AdminDebug] 管理员模式已启用');
@@ -264,13 +290,13 @@ class BuildingManager {
       console.groupEnd();
       // ========== 调试日志结束 ==========
     } else {
-      btn.textContent = '启用编辑模式';
+      PlayerText.bind(btn, '启用编辑模式');
       btn.style.background = '#4CAF50';
       this.showAllBuildingLabels(false); // 隐藏所有建筑标签
       this.deselectObject();
       // 【2026-09-05 卡顿治理】编辑模式关闭，重新合批静态几何建筑
       if (window.GeometryBatcher) window.GeometryBatcher.rebatchAll();
-      UI.showNotification('🔧 管理员模式', '编辑模式已禁用', 2000);
+      UI.showNotification('🔧 ' + PlayerText.t("管理员模式"), PlayerText.t("编辑模式已禁用"), 2000);
     }
   }
   
@@ -303,6 +329,16 @@ class BuildingManager {
       this.renderer.domElement
     );
     
+    this.transformControls.addEventListener('objectChange', () => {
+      if (this.selectedObject?.actorEdit && this.transformControls.mode === 'rotate') {
+        this.selectedObject.actorEdit.rotated = true;
+      }
+      if (this.selectedObject?.actorEdit?.kind === 'monster') {
+        const field = this.world.monsterField;
+        field.dirty = true;
+        field.update(this.world.monsters, this.camera, performance.now());
+      }
+    });
     this.transformControls.addEventListener('change', () => {
       this.updateObjectInfo();
       this._updateSelectionBox();
@@ -314,6 +350,7 @@ class BuildingManager {
         this.world.controls.enabled = !event.value;
       }
       if (!event.value && this.selectedObject) {
+        this.skipClickUntil = performance.now()+150;
         this.saveChanges();
       }
     });
@@ -331,7 +368,7 @@ class BuildingManager {
     // 鼠标点击事件
     this.renderer.domElement.addEventListener('click', (event) => {
       if (this.isAdminMode) {
-        this.onMouseClick(event);
+        if (!(performance.now() < this.skipClickUntil)) this.onMouseClick(event);
       }
     });
     
@@ -461,7 +498,18 @@ class BuildingManager {
     }
     
     // 检测碰撞
+    for (const a of window.WorldCustomNpcs?.actors() || []) editableObjects.push(a.group);
     const intersects = this.raycaster.intersectObjects(editableObjects, true);
+    const field = this.world.monsterField;
+    if (field) {
+      field.update(this.world.monsters, this.camera, performance.now());
+      const hit = field.pick(this.raycaster, true);
+      if (hit && hit.distance < (intersects[0]?.distance ?? Infinity)) {
+        this.selectObject(this.world.monsters.get(hit.id).group);
+        console.groupEnd();
+        return;
+      }
+    }
     
     console.log(`🎯 射线检测结果: 命中 ${intersects.length} 个对象`);
     
@@ -514,10 +562,26 @@ class BuildingManager {
     console.log('对象名称:', object.name || object.userData?.name || '(无名)');
     console.log('userData:', object.userData);
     
+    if (this.selectedObject) this.deselectObject();
     this.selectedObject = object;
+    if (object.actorEdit) {
+      object.actorEdit.editing = true;
+      const m = this.world.monsters.get(object.userData.monsterId);
+      if (m) {
+        m.motion = null;
+        if (!object.actorEdit.rotated) {
+          const p = object.position, c = this.camera.position;
+          object.rotation.y = m.yaw ?? Math.atan2(c.x-p.x,c.z-p.z) - .16;
+        }
+      }
+    }
+    document.getElementById('object-name-input').readOnly = !!object.actorEdit;
+    for (const id of ['copy-object-btn','delete-object-btn']) {
+      document.getElementById(id).disabled = !!object.actorEdit;
+    }
     
     // 获取建筑数据
-    let buildingData = Array.from(this.world.generatedBuildings.values())
+    let buildingData = object.actorEdit ? {model:object, data:object.userData} : Array.from(this.world.generatedBuildings.values())
       .find(b => b.model === object);
     
     console.log('匹配到的建筑数据 (===比较):', buildingData);
@@ -655,7 +719,7 @@ class BuildingManager {
     
     this.updateObjectInfo();
     
-    UI.showNotification('✅ 已选中', object.userData.name || '建筑', 2000);
+    UI.showNotification('✅ ' + PlayerText.t("已选中"), object.userData.name || PlayerText.t("建筑"), 2000);
     console.groupEnd();
   }
   
@@ -664,8 +728,9 @@ class BuildingManager {
    */
   deselectObject() {
     if (this.selectedObject) {
+      if (this.selectedObject.actorEdit) this.selectedObject.actorEdit.editing = false;
       this.removeHighlight(this.selectedObject);
-      
+
       if (this.transformControls) {
         this.transformControls.detach();
       }
@@ -736,7 +801,34 @@ class BuildingManager {
   /**
    * 保存更改
    */
+  async saveActor(obj, field, value) {
+    const actor = obj.actorEdit;
+    try {
+      const resp = await fetch('/api/' + actor.kind + '/' + encodeURIComponent(actor.id) + '/transform', {
+        method:'PUT',
+        headers:{'Content-Type':'application/json', Authorization:'Bearer ' + localStorage.getItem('token')},
+        body:JSON.stringify({field,value})
+      });
+      const result = await resp.json();
+      if (!resp.ok || !result.success) throw new Error(result.error || '保存失败');
+      if (actor.kind === 'custom-npc') window.WorldCustomNpcs.saved(actor.id, result.patch);
+      if (field === 'collision') actor.collision = value;
+      if (field === 'rotate') actor.rotated = true;
+      UI.showNotification('已保存', obj.userData.name, 1200);
+      return true;
+    } catch (err) {
+      UI.showNotification('保存失败', err.message, 3000);
+      return false;
+    }
+  }
+
   async saveChanges() {
+    const obj = this.selectedObject;
+    if (obj?.actorEdit) {
+      const mode = this.transformControls.mode;
+      const vector = {translate:obj.position,rotate:obj.rotation,scale:obj.scale}[mode];
+      return this.saveActor(obj, mode, vector.toArray().slice(0,3));
+    }
     if (!this.selectedObject) return;
     
     try {
@@ -744,7 +836,7 @@ class BuildingManager {
       const newName = document.getElementById('object-name-input').value;
       
       if (!worldObjectId) {
-        UI.showNotification('❌ 错误', '无法获取对象ID', 2000);
+        UI.showNotification('❌ ' + PlayerText.t("错误"), PlayerText.t("无法获取对象ID"), 2000);
         return;
       }
 
@@ -797,7 +889,7 @@ class BuildingManager {
           window.CapsuleCollision.refresh(worldObjectId);
         }
 
-        UI.showNotification('✅ 保存成功', '建筑已更新', 2000);
+        UI.showNotification('✅ ' + PlayerText.t("保存成功"), PlayerText.t("建筑已更新"), 2000);
       } else if (response.status === 404) {
         // PUT /objects/:id 返回404，说明对象不在任何已知表中，尝试transform-overrides接口
         console.log('💡 常规保存返回404，尝试transform-overrides接口...');
@@ -836,20 +928,20 @@ class BuildingManager {
               window.CapsuleCollision.rebuildAabb(this.world, worldObjectId);
               window.CapsuleCollision.refresh(worldObjectId);
             }
-            UI.showNotification('✅ 保存成功', '位置覆盖已保存', 2000);
+            UI.showNotification('✅ ' + PlayerText.t("保存成功"), PlayerText.t("位置覆盖已保存"), 2000);
           } else {
-            UI.showNotification('❌ 保存失败', overrideData.error || '未知错误', 3000);
+            UI.showNotification('❌ ' + PlayerText.t("保存失败"), overrideData.error || PlayerText.t("未知错误"), 3000);
           }
         } catch (overrideErr) {
           console.error('transform-overrides保存失败:', overrideErr);
-          UI.showNotification('❌ 保存失败', overrideErr.message, 3000);
+          UI.showNotification('❌ ' + PlayerText.t("保存失败"), overrideErr.message, 3000);
         }
       } else {
-        UI.showNotification('❌ 保存失败', data.error, 3000);
+        UI.showNotification('❌ ' + PlayerText.t("保存失败"), data.error, 3000);
       }
     } catch (error) {
       console.error('保存失败:', error);
-      UI.showNotification('❌ 保存失败', error.message, 3000);
+      UI.showNotification('❌ ' + PlayerText.t("保存失败"), error.message, 3000);
     }
   }
   
@@ -857,6 +949,7 @@ class BuildingManager {
    * 复制对象
    */
   async copyObject() {
+    if (this.selectedObject?.actorEdit) return;
     if (!this.selectedObject) return;
     
     try {
@@ -896,16 +989,16 @@ class BuildingManager {
           inPlace = await window.BuildingCopyLoader.loadIntoScene(this.world, data.object, (entry && entry.data) || null);
         }
         if (inPlace) {
-          UI.showNotification('✅ 复制成功', '副本已在旁边 5 米处生成', 3000);
+          UI.showNotification('✅ ' + PlayerText.t("复制成功"), PlayerText.t("副本已在旁边 5 米处生成"), 3000);
         } else {
-          UI.showNotification('✅ 复制成功', '副本已创建，按 F5 刷新后可见', 4000);
+          UI.showNotification('✅ ' + PlayerText.t("复制成功"), PlayerText.t("副本已创建，按 F5 刷新后可见"), 4000);
         }
       } else {
-        UI.showNotification('❌ 复制失败', data.error, 3000);
+        UI.showNotification('❌ ' + PlayerText.t("复制失败"), data.error, 3000);
       }
     } catch (error) {
       console.error('复制失败:', error);
-      UI.showNotification('❌ 复制失败', error.message, 3000);
+      UI.showNotification('❌ ' + PlayerText.t("复制失败"), error.message, 3000);
     }
   }
   
@@ -913,6 +1006,7 @@ class BuildingManager {
    * 删除对象
    */
   async deleteObject() {
+    if (this.selectedObject?.actorEdit) return;
     if (!this.selectedObject) return;
 
     // 【2026-11-15】出生点是系统对象，禁止删除。
@@ -920,11 +1014,11 @@ class BuildingManager {
     // 但下面的 scene.remove() 会把它从当前会话里摘掉 —— 玩家下一帧就没有落点了。
     if (this.selectedObject.userData.isSpawnPoint ||
         this.selectedObject.userData.worldObjectId === 'spawn_point') {
-      UI.showNotification('🛡️ 出生点不可删除', '它是玩家进入世界的落点，删掉后玩家会掉进虚空。要挪位置请直接拖动它。', 3500);
+      UI.showNotification('🛡️ ' + PlayerText.t("出生点不可删除"), PlayerText.t("它是玩家进入世界的落点，删掉后玩家会掉进虚空。要挪位置请直接拖动它。"), 3500);
       return;
     }
 
-    const confirmed = confirm(`确定要删除 "${this.selectedObject.userData.name || '此建筑'}" 吗？\n此操作无法撤销！`);
+    const confirmed = confirm(`${PlayerText.t("确定要删除")} "${this.selectedObject.userData.name || PlayerText.t("此建筑")}" ${PlayerText.t("吗？")}\n${PlayerText.t("此操作无法撤销！")}`);
     if (!confirmed) return;
     
     try {
@@ -948,13 +1042,13 @@ class BuildingManager {
         
         this.deselectObject();
         
-        UI.showNotification('✅ 删除成功', '建筑已移除', 2000);
+        UI.showNotification('✅ ' + PlayerText.t("删除成功"), PlayerText.t("建筑已移除"), 2000);
       } else {
-        UI.showNotification('❌ 删除失败', data.error, 3000);
+        UI.showNotification('❌ ' + PlayerText.t("删除失败"), data.error, 3000);
       }
     } catch (error) {
       console.error('删除失败:', error);
-      UI.showNotification('❌ 删除失败', error.message, 3000);
+      UI.showNotification('❌ ' + PlayerText.t("删除失败"), error.message, 3000);
     }
   }
   
@@ -963,7 +1057,7 @@ class BuildingManager {
    */
   setDayMode() {
     if (!this.isAdminMode) {
-      UI.showNotification('⚠️ 提示', '请先启用编辑模式', 2000);
+      UI.showNotification('⚠️ ' + PlayerText.t("提示"), PlayerText.t("请先启用编辑模式"), 2000);
       return;
     }
     
@@ -996,7 +1090,7 @@ class BuildingManager {
       this.world.scene.fog.color.setHex(0x87ceeb);
     }
     
-    UI.showNotification('☀️ 白天模式', '已切换到白天光照', 2000);
+    UI.showNotification('☀️ ' + PlayerText.t("白天模式"), PlayerText.t("已切换到白天光照"), 2000);
   }
   
   /**
@@ -1004,7 +1098,7 @@ class BuildingManager {
    */
   setNightMode() {
     if (!this.isAdminMode) {
-      UI.showNotification('⚠️ 提示', '请先启用编辑模式', 2000);
+      UI.showNotification('⚠️ ' + PlayerText.t("提示"), PlayerText.t("请先启用编辑模式"), 2000);
       return;
     }
     
@@ -1037,7 +1131,7 @@ class BuildingManager {
       this.world.scene.fog.color.setHex(0x0a0a1e);
     }
     
-    UI.showNotification('🌙 夜晚模式', '已切换到夜晚光照（建筑保持明亮）', 2000);
+    UI.showNotification('🌙 ' + PlayerText.t("夜晚模式"), PlayerText.t("已切换到夜晚光照（建筑保持明亮）"), 2000);
   }
   
   /**
@@ -1125,4 +1219,9 @@ class BuildingManager {
 // 导出到全局
 if (typeof window !== 'undefined') {
   window.BuildingManager = BuildingManager;
+  window.addEventListener?.('storage', event => {
+    if (event.key === 'token' || event.key === 'userId' || event.key === null) {
+      window.gameWorld?.buildingManager?.checkAdminPermission();
+    }
+  });
 }

@@ -302,71 +302,11 @@ async function updateCharacterMotionCount(db, characterId) {
     }
 }
 
-// ===== 动作生成 =====
-
-/**
- * 生成动作动画
- */
-router.post('/generate', async (req, res) => {
-    try {
-        const { tposeFile, characterId, motionKey, textPrompt, duration } = req.body;
-        
-        if (!tposeFile || !characterId || !motionKey) {
-            return res.status(400).json({ success: false, message: '缺少必要参数' });
-        }
-        
-        // 检查T-Pose文件是否存在
-        // 【安全修复 2026-11-27】tposeFile 来自客户端，必须解析为绝对路径后校验
-        // 仍落在 public 目录内，防止 "../" 穿越读取项目根的 .env 等敏感文件。
-        // 正常值形如 /uploads/ai-factory-models/xxx.glb、/models/blockman_tpose.glb，
-        // 解析后都在 public 内，不受影响。
-        const publicRoot = path.resolve(__dirname, '../../public');
-        const modelPath = path.resolve(publicRoot, '.' + tposeFile);
-        if (modelPath !== publicRoot && !modelPath.startsWith(publicRoot + path.sep)) {
-            return res.status(400).json({ success: false, message: '无效的模型路径' });
-        }
-        if (!fs.existsSync(modelPath)) {
-            return res.status(400).json({ success: false, message: '模型文件不存在: ' + tposeFile });
-        }
-        
-        // 动作生成目录 (放在public下，这样服务器可以直接提供静态文件)
-        const animDir = path.join(__dirname, '../../public/uploads/character-templates');
-        if (!fs.existsSync(animDir)) {
-            fs.mkdirSync(animDir, { recursive: true });
-        }
-        
-        // 安全修复：清洗用户可控的路径片段，防路径穿越写
-        const safeAnimSeg = (s) => String(s || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
-        const safeCharId = safeAnimSeg(characterId);
-        const safeMotion = safeAnimSeg(motionKey);
-        if (!safeCharId || !safeMotion) {
-            return res.status(400).json({ success: false, message: 'characterId/motionKey 参数非法' });
-        }
-        // 生成文件名
-        const animFileName = `${safeCharId}_${safeMotion}_${Date.now()}.glb`;
-        const animUrl = `/uploads/character-templates/${animFileName}`;
-        const animPath = path.resolve(animDir, animFileName);
-        if (!animPath.startsWith(path.resolve(animDir) + path.sep)) {
-            return res.status(400).json({ success: false, message: '无效的路径' });
-        }
-
-        // 复制模型文件作为动画文件（实际项目中这里应该调用AI服务生成动画）
-        // 目前先复制T-Pose模型作为占位
-        fs.copyFileSync(modelPath, animPath);
-        
-        console.log(`[AI Factory] 动作生成完成: ${motionKey} -> ${animUrl}`);
-        
-        res.json({ 
-            success: true, 
-            animUrl: animUrl,
-            message: '动作生成成功（演示模式）'
-        });
-        
-    } catch (err) {
-        console.error('[AI Factory] 动作生成失败:', err);
-        res.status(500).json({ success: false, message: err.message || '生成失败' });
-    }
-});
+// 旧接口只复制模型，客户端会误判为已生成动画。旧页面明确提示升级。
+router.post('/generate', (_req, res) => res.status(410).json({
+    success: false, code: 'MOTION_STUDIO_REQUIRED',
+    message: '请刷新动作工厂，通过 MCP 创建动作草稿。'
+}));
 
 // ===== 演示数据 =====
 

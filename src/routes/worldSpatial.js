@@ -123,6 +123,25 @@ function sendError(res, message, error) {
 // 接口
 // ---------------------------------------------------------------------------
 
+// MCP 发布与回滚后按通知里的 world_objects id 精准刷新。返回字段与 /around 相同。
+router.get('/by-ids', async (req, res) => {
+  const raw = typeof req.query.ids === 'string' ? req.query.ids.split(',') : [];
+  if (!raw.length || raw.length > 200 || raw.some(s => !/^[1-9]\d{0,9}$/.test(s) || Number(s) > 2147483647)) {
+    return res.status(400).json({ success: false, error: 'ids 需要 1 至 200 个逗号分隔的正整数' });
+  }
+  try {
+    const ids = [...new Set(raw.map(Number))];
+    const { rows: objects } = await query('SELECT * FROM world_objects WHERE id=ANY($1::int[])', [ids]);
+    await attachGeometryData(objects);
+    await attachFileSizes(objects);
+    const found = new Set(objects.map(o => o.id));
+    res.set('Cache-Control', 'no-store');
+    res.json({ success: true, objects, missing: ids.filter(id => !found.has(id)) });
+  } catch (error) {
+    sendError(res, 'Failed to query changed objects', error);
+  }
+});
+
 // 空间范围查询：GET /api/world/spatial/around?x=100&z=200&radius=500&type=&limit=200&offset=0
 router.get('/around', async (req, res) => {
   try {

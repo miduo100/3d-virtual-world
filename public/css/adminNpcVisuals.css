@@ -1,0 +1,268 @@
+/* 定制 NPC · 角色预览、造型选择与主世界选点 */
+.nvis-preview, .nvis-picker, .nvis-map {
+  --nvis-accent: #55dfb4;
+  --nvis-muted: #9dadc1;
+  --nvis-border: #304154;
+  color-scheme: dark;
+  min-width: 0;
+}
+:is(.nvis-preview, .nvis-picker, .nvis-map) :is(button, canvas, input):focus-visible {
+  outline: 2px solid var(--nvis-accent);
+  outline-offset: 1px;
+}
+:is(.nvis-preview, .nvis-picker, .nvis-map) [hidden] { display: none !important; }
+:is(.nvis-preview, .nvis-picker, .nvis-map) button {
+  margin: 0;
+  cursor: pointer;
+  font-family: inherit;
+  text-transform: none;
+  transition: border-color .15s, background-color .15s;
+}
+
+.nvis-preview {
+  container: nvis-stage / size;
+  width: 100%;
+  height: 100%;
+  position: relative;
+  overflow: hidden;
+  border-radius: inherit;
+  background: radial-gradient(ellipse at 50% 36%, #304259, #152435 68%, #101a28);
+  color: var(--nvis-muted);
+  user-select: none;
+}
+.nvis-preview::before, .nvis-preview::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+.nvis-preview::before {
+  inset: 0;
+  background: radial-gradient(ellipse at 50% 43%, color-mix(in srgb, var(--nvis-tint) 14%, transparent), transparent 62%);
+}
+.nvis-preview::after {
+  width: min(70%, 65cqh);
+  height: 11%;
+  bottom: 8%;
+  left: 50%;
+  transform: translateX(-50%);
+  background: radial-gradient(ellipse closest-side, #060d18e6, #07121d66 57%, transparent);
+  border: 1px solid #b5d6fa1e;
+  border-radius: 50%;
+}
+.nvis-preview.nvis-no-gl {
+  box-sizing: border-box;
+  display: grid;
+  align-items: center;
+  text-align: center;
+  padding: 16px;
+  font-size: 13px;
+}
+.nvis-preview.nvis-no-gl::after { display: none; }
+.nvis-preview canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: pan-y;
+}
+.nvis-preview canvas:active { cursor: grabbing; }
+.nvis-preview canvas:focus-visible { outline-offset: -3px; }
+.nvis-preview svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  stroke-width: 1.65;
+}
+.nvis-preview .nvis-hint, .nvis-preview button {
+  position: absolute;
+  z-index: 2;
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1;
+}
+.nvis-preview .nvis-hint {
+  left: 12px;
+  bottom: 17px;
+  font-size: 11px;
+  color: #afc2d7;
+  pointer-events: none;
+}
+.nvis-preview button {
+  right: 10px;
+  padding: 0 10px;
+  height: 29px;
+  width: auto;
+  color: #d9e9f6;
+  border: 1px solid #506078;
+  border-radius: 8px;
+  background: #1b293bd9;
+}
+.nvis-preview button:hover:not(:disabled) { color: var(--nvis-accent); border-color: var(--nvis-accent); background: #17383c; }
+@container nvis-stage (width < 224px) {
+  .nvis-preview .nvis-hint { display: none; }
+  .nvis-preview button { bottom: 5px; right: 5px; padding: 0 7px; }
+}
+
+.nvis-picker { container: nvis-catalog / inline-size; }
+.nvis-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.nvis-picker .nvis-cards button {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 118px;
+  min-width: 0;
+  width: 100%;
+  padding: 3px 4px 7px;
+  border: 1px solid var(--nvis-border);
+  border-radius: 10px;
+  color: #eaf1fa;
+  background-color: #182435;
+  background-image: radial-gradient(ellipse at 50% 41%, color-mix(in srgb, var(--nvis-tint) 12%, transparent), transparent 74%);
+}
+.nvis-picker .nvis-cards button:hover:not(:disabled) {
+  border-color: #5e7995;
+  background-color: #213248;
+}
+.nvis-picker .nvis-cards button[aria-pressed="true"],
+.nvis-picker .nvis-cards button[aria-pressed="true"]:hover {
+  border-color: var(--nvis-accent);
+  box-shadow: inset 0 0 0 1px #55dfb429;
+  background-color: #153337;
+}
+.nvis-cards button[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--nvis-accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2 6.3l2.6 2.6L10 3.2' stroke='%23092c23' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E") center no-repeat;
+}
+.nvis-cards canvas {
+  display: block;
+  width: 88px;
+  max-width: 100%;
+  height: 88px;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 3px #07132070);
+}
+.nvis-cards button span { display: flex; align-items: baseline; gap: 7px; line-height: 17px; white-space: nowrap; }
+.nvis-cards button b { font-size: 13px; font-weight: 600; }
+.nvis-cards button small { color: var(--nvis-muted); font-size: 11px; font-weight: 400; }
+.nvis-cards button[aria-pressed="true"] b { color: var(--nvis-accent); }
+.nvis-cards button[aria-pressed="true"] small { color: #b5d8d2; }
+.nvis-picker:lang(en) .nvis-cards button span { flex-direction: column; align-items: center; gap: 0; line-height: 15px; }
+.nvis-picker:lang(en) .nvis-cards canvas { height: 74px; }
+.nvis-picker.nvis-text-only .nvis-cards button { height: 64px; }
+@container nvis-catalog (width < 390px) {
+  .nvis-cards { gap: 7px; }
+  .nvis-cards button span { flex-direction: column; align-items: center; gap: 0; line-height: 15px; }
+  .nvis-cards canvas { height: 74px; }
+  .nvis-cards button[aria-pressed="true"]::after { top: 5px; right: 5px; }
+}
+@container nvis-catalog (width < 295px) {
+  .nvis-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.nvis-map { container: nvis-position / inline-size; font-size: 13px; }
+.nvis-map .nvis-tools, .nvis-map .nvis-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--nvis-muted);
+  font-size: 12px;
+}
+.nvis-tools { margin-bottom: 9px; }
+.nvis-tools span { margin-right: auto; }
+.nvis-map .nvis-tools button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-width: 29px;
+  padding: 0 9px;
+  border: 1px solid var(--nvis-border);
+  border-radius: 6px;
+  color: #ccdaeb;
+  background: #1b2a3a;
+  font-size: 12px;
+}
+.nvis-map .nvis-tools :is([data-view="in"], [data-view="out"]) { padding: 0; font-size: 16px; }
+.nvis-map .nvis-tools button:hover:not(:disabled) { background: #253a4f; border-color: #5881a4; }
+.nvis-map.nvis-unplaced .nvis-tools button[data-view="center"] { color: var(--nvis-accent); border-color: #32705e; }
+.nvis-map canvas {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  height: 220px;
+  border-radius: 9px;
+  background: #0d1826;
+  box-shadow: inset 0 0 0 1px var(--nvis-border);
+  touch-action: none;
+  cursor: crosshair;
+}
+.nvis-map canvas:active { cursor: grabbing; }
+.nvis-map .nvis-legend { margin: 9px 0 15px; gap: 5px 14px; font-size: 11px; }
+.nvis-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.nvis-legend span::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--nvis-accent);
+}
+.nvis-legend span:nth-child(2)::before { background: #f9b477; }
+.nvis-legend span:nth-child(3)::before { background: #76aeff; }
+.nvis-legend b { margin-left: auto; font-weight: 500; }
+.nvis-coordinates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.nvis-map .nvis-coordinates label, .nvis-map label.nvis-ground {
+  display: flex;
+  margin: 0;
+  align-items: center;
+  gap: 7px;
+  color: #b7c9d8;
+  font-size: 13px;
+}
+.nvis-map .nvis-coordinates input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 0 9px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  background: #0d151e;
+  color: #e6edf5;
+  border: 1px solid var(--nvis-border);
+  border-radius: 7px;
+}
+.nvis-map .nvis-coordinates input:disabled { opacity: .55; }
+.nvis-map .nvis-coordinates input:invalid { border-color: #fc977c; }
+.nvis-map label.nvis-ground { margin-top: 12px; width: fit-content; cursor: pointer; }
+.nvis-map label.nvis-ground input { margin: 0; width: 15px; height: 15px; cursor: pointer; accent-color: var(--nvis-accent); }
+.nvis-map .nvis-conflict { color: #f9bf7a; font-size: 12px; margin-top: 9px; overflow-wrap: anywhere; }
+@container nvis-position (width < 390px) {
+  .nvis-tools span { flex-basis: 100%; }
+  .nvis-map canvas { height: 185px; }
+  .nvis-coordinates { gap: 8px; }
+  .nvis-map .nvis-coordinates label { display: grid; gap: 3px; }
+  .nvis-map .nvis-coordinates input { padding: 0 5px; }
+}

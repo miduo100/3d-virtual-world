@@ -14,11 +14,8 @@ class VoiceChatManager {
     this.disabled = false;        // 服务端判定超限后置灰
     this.wantRecording = false;   // 按钮按下的期望状态
     this.recording = false;
-    this.recorder = null;
-    this.chunks = [];
-    this.mimeType = 'audio/webm';
-    this.stream = null;
-    this.recordStartTime = 0;
+    this.session = null;
+    window.addEventListener?.('pagehide', () => this.stopTalk());
     this.audioCtx = null;
     this.probeTimer = null;
     this.lastSentAt = 0;
@@ -35,96 +32,112 @@ class VoiceChatManager {
 
   async startTalk() {
     if (this.disabled) {
-      UI.addChatMessage('系统', '当前附近人数较多，语音不可用，请使用文字聊天');
+      UI.addChatMessage(PlayerText.t("系统"), PlayerText.t("当前附近人数较多，语音不可用，请使用文字聊天"));
       return;
     }
     if (this.wantRecording || this.recording) return;
     if (typeof WSClient === 'undefined' || !WSClient.isConnected()) {
-      UI.addChatMessage('系统', '网络未连接，语音不可用');
+      UI.addChatMessage(PlayerText.t("系统"), PlayerText.t("网络未连接，语音不可用"));
       return;
     }
     if (Date.now() - this.lastSentAt < this.SEND_DEBOUNCE_MS) return;
     if (typeof MediaRecorder === 'undefined') {
       this._setDisabled(true);
-      UI.addChatMessage('系统', '当前浏览器不支持录音，请使用文字聊天');
+      UI.addChatMessage(PlayerText.t("系统"), PlayerText.t("当前浏览器不支持录音，请使用文字聊天"));
       return;
     }
 
     this.wantRecording = true;
-
+    const session = this.session = { chunks: [], timer: null };
     try {
-      if (!this.stream || this.stream.getTracks().every(t => t.readyState === 'ended')) {
-        this.stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true }
-        });
-      }
+      session.stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true }
+      });
     } catch (error) {
+      if (this.session !== session) return;
+      this.session = null;
       console.warn('[VoiceChat] 麦克风获取失败:', error.name);
       this.wantRecording = false;
       this._setDisabled(true);
-      UI.addChatMessage('系统', '麦克风权限被拒绝，请在浏览器设置中允许后刷新页面');
+      UI.addChatMessage(PlayerText.t("系统"), PlayerText.t("麦克风权限被拒绝，请在浏览器设置中允许后刷新页面"));
       return;
     }
 
     // 等待权限期间用户已松开 → 不录音
-    if (!this.wantRecording) {
-      this._releaseStream();
+    if (this.session !== session) {
+      this._releaseStream(session);
       return;
     }
 
-    this.mimeType = this._pickMimeType();
     try {
-      this.recorder = new MediaRecorder(this.stream, { mimeType: this.mimeType });
+      try {
+        session.recorder = new MediaRecorder(session.stream, { mimeType: this._pickMimeType() });
+      } catch {
+        session.recorder = new MediaRecorder(session.stream);
+      }
+      const recorder = session.recorder;
+      recorder.ondataavailable = e => {
+        if (e.data?.size) session.chunks.push(e.data);
+      };
+      recorder.onstop = () => {
+        if (session.finished) return;
+        session.finished = true;
+        if (this.session === session) this.stopTalk();
+        if (!session.failed) this._onRecordStop(session);
+      };
+      recorder.onerror = () => {
+        session.failed = true;
+        if (this.session === session) this.stopTalk();
+      };
+      session.start = Date.now();
+      recorder.start(250);
     } catch (error) {
-      this.recorder = new MediaRecorder(this.stream);
-      this.mimeType = this.recorder.mimeType || 'audio/webm';
+      session.failed = true;
+      this.stopTalk();
+      UI.addChatMessage(PlayerText.t("系统"), PlayerText.t("录音启动失败，请检查麦克风"));
+      return;
     }
-
-    this.chunks = [];
-    this.recorder.ondataavailable = (e) => {
-      if (e.data && e.data.size > 0) this.chunks.push(e.data);
-    };
-    this.recorder.onstop = () => this._onRecordStop();
-
-    this.recorder.start(250);
     this.recording = true;
-    this.recordStartTime = Date.now();
 
     WSClient.send({ type: 'VOICE_START', payload: {} });
     this._setRecordingUI(true);
     // 最长 60s 自动截断
-    setTimeout(() => {
-      if (this.recording) this.stopTalk();
+    session.timer = setTimeout(() => {
+      if (this.session === session) this.stopTalk();
     }, this.MAX_DURATION_MS + 500);
   }
 
   stopTalk() {
-    if (!this.wantRecording && !this.recording) return;
+    const session = this.session;
+    if (!session) return;
+    this.session = null;
+    clearTimeout(session.timer);
+    session.end = Date.now();
     this.wantRecording = false;
-    if (this.recording && this.recorder && this.recorder.state !== 'inactive') {
-      try { this.recorder.stop(); } catch (error) { /* 忽略 */ }
+    if (this.recording && session.recorder.state !== 'inactive') {
+      try { session.recorder.stop(); } catch { session.failed = true; }
     }
+    this._releaseStream(session);
+    if (!this.recording) return;
     this.recording = false;
     this._setRecordingUI(false);
     // 通知服务端停止"正在说话"指示（无论是否成功发送）
     WSClient.send({ type: 'VOICE_END', payload: {} });
   }
 
-  _onRecordStop() {
-    const durationMs = Date.now() - this.recordStartTime;
-    const chunks = this.chunks;
-    this.chunks = [];
-    this._releaseStream(); // 释放麦克风（隐私优先：不说话时麦克风灯熄灭）
+  _onRecordStop(session) {
+    const durationMs = session.end - session.start;
+    const chunks = session.chunks;
 
     if (durationMs < this.MIN_DURATION_MS) {
-      UI.addChatMessage('系统', '说话时间太短，已取消');
+      UI.addChatMessage(PlayerText.t("系统"), PlayerText.t("说话时间太短，已取消"));
       return;
     }
     if (!chunks.length) return;
 
-    const blob = new Blob(chunks, { type: this.mimeType });
+    const blob = new Blob(chunks, { type: session.recorder.mimeType || 'audio/webm' });
     if (blob.size > this.MAX_AUDIO_BYTES) {
-      UI.addChatMessage('系统', '语音过长，发送失败');
+      UI.addChatMessage(PlayerText.t("系统"), PlayerText.t("语音过长，发送失败"));
       return;
     }
 
@@ -150,10 +163,10 @@ class VoiceChatManager {
     return 'audio/webm';
   }
 
-  _releaseStream() {
-    if (this.stream) {
-      this.stream.getTracks().forEach(t => { try { t.stop(); } catch (e) { /* 忽略 */ } });
-      this.stream = null;
+  _releaseStream(session) {
+    if (session.stream) {
+      session.stream.getTracks().forEach(t => { try { t.stop(); } catch (e) { /* 忽略 */ } });
+      session.stream = null;
     }
   }
 
@@ -202,14 +215,14 @@ class VoiceChatManager {
     switch (type) {
       case 'VOICE_DENIED':
         this._setDisabled(true);
-        UI.addChatMessage('系统', (payload.reason || `当前人数较多（${payload.nearbyCount || '?'}人）`) + '，已切换为文字模式，稍后自动恢复');
+        UI.addChatMessage(PlayerText.t("系统"), (payload.reason || `${PlayerText.t("当前人数较多（")}${payload.nearbyCount || '?'}${PlayerText.t("人）")}`) + PlayerText.t("，已切换为文字模式，稍后自动恢复"));
         this._startProbe();
         break;
       case 'VOICE_PROBE_RESULT':
         if (payload.allowed) {
           this._setDisabled(false);
           this._stopProbe();
-          UI.addChatMessage('系统', '语音功能已恢复可用');
+          UI.addChatMessage(PlayerText.t("系统"), PlayerText.t("语音功能已恢复可用"));
         }
         break;
       case 'VOICE_MESSAGE':
@@ -280,7 +293,7 @@ class VoiceChatManager {
     localStorage.setItem('voiceChatMuted', this.muted ? '1' : '0');
     const btn = this._getBtn();
     if (btn) btn.classList.toggle('voice-muted', this.muted);
-    UI.addChatMessage('系统', this.muted ? '已静音附近语音' : '已开启附近语音');
+    UI.addChatMessage(PlayerText.t("系统"), this.muted ? PlayerText.t("已静音附近语音") : PlayerText.t("已开启附近语音"));
     return this.muted;
   }
 }

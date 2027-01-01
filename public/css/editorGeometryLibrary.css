@@ -1,0 +1,56 @@
+.egl-library {
+  display:flex; flex-direction:column; flex:1; min-height:0; min-width:0; gap:10px;
+  color:#233657; font:12px/1.45 "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+.egl-library button {
+  display:block; padding:0; background:white; border:1px solid #dce2ef; border-radius:7px;
+  color:#405276; font:inherit; cursor:pointer;
+}
+.egl-library button:hover:not(:disabled) { border-color:#8395ef; color:#425bc5; }
+.egl-library button:focus-visible, .egl-library input:focus-visible {
+  outline:2px solid #667eea; outline-offset:-2px;
+}
+.egl-library button:disabled { opacity:.4; cursor:default; }
+.egl-tools, .egl-pager, .egl-meta { display:flex; align-items:center; gap:6px; }
+.egl-tools input {
+  min-width:0; flex:1; height:34px; padding:0 10px; background:white;
+  border:1px solid #dce2ef; border-radius:7px; color:#233657; font-size:12px;
+}
+.egl-tools input::placeholder { color:#72819a; }
+.egl-tools .egl-reload, .egl-pager button { width:34px; height:34px; font:21px/1 Arial,sans-serif; }
+.egl-list {
+  flex:1; min-height:0; display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
+  grid-auto-rows:max-content;
+  gap:9px; align-content:start; overflow:auto; overscroll-behavior:contain;
+  scrollbar-width:thin; scrollbar-color:#c2cce1 transparent;
+}
+.egl-note { grid-column:1/-1; padding:30px 8px; color:#697692; text-align:center; }
+.egl-card {
+  min-width:0; overflow:hidden; background:white; border:1px solid #dbe2ef;
+  border-radius:10px; box-shadow:0 2px 5px #25366608;
+}
+.egl-card:hover, .egl-card:focus-within { border-color:#94a4f3; }
+.egl-card .egl-inspect {
+  width:100%; border:none; text-align:left; color:#233657; border-radius:8px;
+}
+.egl-frame {
+  display:grid; place-items:center; width:100%; aspect-ratio:3/2; color:#8190a9;
+  background:radial-gradient(ellipse at 50% 45%,#fafcff,#e9eef8);
+}
+.egl-inspect:hover .egl-frame { background:radial-gradient(ellipse at 50% 45%,#f5f8ff,#dae3fb); }
+.egl-frame canvas { display:block; width:100%; height:auto; pointer-events:none; }
+.egl-inspect strong, .egl-meta span {
+  display:block; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.egl-inspect strong { padding:7px 8px 4px; font-size:13px; font-weight:600; }
+.egl-meta { justify-content:space-between; padding:0 6px 7px 8px; gap:3px; color:#65728b; font-size:11px; }
+.egl-meta .egl-add {
+  flex:none; min-height:25px; padding:0 6px; color:#4259bb; font-size:12px;
+  font-weight:600; border:none; border-radius:6px; background:#e9edff;
+}
+.egl-meta .egl-add:hover:not(:disabled) { background:#5269cf; color:white; }
+.egl-pager { border-top:1px solid #dce2ef; padding-top:9px; color:#536582; }
+.egl-pager[hidden] { display:none; }
+.egl-pager span:first-child { margin-right:auto; }
+.egl-pager span:last-of-type { min-width:46px; font-variant-numeric:tabular-nums; text-align:center; }
+.egl-pager button { height:28px; width:30px; }

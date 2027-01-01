@@ -24,10 +24,10 @@ class MobileControls {
     // 参数（与演示页 CFG.dpad 一致，2026-12-17 用户拍板）
     this.DPAD_WALK = 0.70;   // 前进/后退 = 基速 70%
     this.DPAD_TURN = 120;    // 原地转速 °/s
-    this.DPAD_DEAD = 0.18;   // 中心死区（半径比）
+    this.DPAD_DEAD = window.MobileDpad.DEAD_ZONE;   // 中心死区（半径比）
     // 加速线（可视阈值，12-17 草图定稿）：手指越过线=加速，回落 6px 退出
     // 线固定在圆心上方 2.0R（盘外，「加速」字压在线上）；仅按住前进键时显示
-    this.DPAD_SPRINT_LINE = 2.0;
+    this.DPAD_SPRINT_LINE = window.MobileDpad.SPRINT_LINE;
     this.DPAD_SPRINT_EXIT_GAP = 6;
     this._dpadLineY = 0;     // 加速线的屏幕 Y（按下时按容器中心换算）
 
@@ -40,7 +40,6 @@ class MobileControls {
     // DOM元素
     this.joystickContainer = null;
     this.joystickCanvas = null;
-    this.joystickCtx = null;
     this.jumpButton = null;
     this.cameraToggleButton = null;
     this.turnLeftButton = null;
@@ -65,6 +64,8 @@ class MobileControls {
     console.log('📱 初始化移动端控制');
     this.createJoystick();
     this.createButtons();
+    this.touchControls = [this.joystickContainer, this.jumpButton, this.cameraToggleButton,
+      this.sprintButton, this.turnLeftButton, this.turnRightButton];
     this.setupTouchEvents();
     this.enabled = true;
 
@@ -92,15 +93,13 @@ class MobileControls {
     // 方向盘容器（id 不变：uiControlManager / index.html 的 CSS 都引用 #mobile-joystick）
     this.joystickContainer = document.createElement('div');
     this.joystickContainer.id = 'mobile-joystick';
+    this.joystickContainer.className = 'g-dpad';
     this.joystickContainer.style.cssText = `
       position: fixed;
       left: 24px;
       bottom: 100px;
       width: 150px;
       height: 150px;
-      background: rgba(255, 255, 255, 0.045);
-      border: 3px solid rgba(255, 255, 255, 0.14);
-      border-radius: 50%;
       z-index: 1000;
       pointer-events: auto;
       touch-action: none;
@@ -108,13 +107,15 @@ class MobileControls {
 
     // 盘面绘制层（十字分区/图标/按下高亮都在这层；pointer-events 关掉让触摸直达容器）
     this.joystickCanvas = document.createElement('canvas');
-    this.joystickCanvas.width = 150;
-    this.joystickCanvas.height = 150;
-    this.joystickCanvas.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;';
-    this.joystickCtx = this.joystickCanvas.getContext('2d');
     this.joystickContainer.appendChild(this.joystickCanvas);
     document.body.appendChild(this.joystickContainer);
     this._drawDpad();
+    // 异步加载和横竖屏切换均可能更新尺寸，重绘后加速线仍与触控坐标吻合。
+    if (window.ResizeObserver) {
+      this._padObserver = new ResizeObserver(() => this._drawDpad());
+      this._padObserver.observe(this.joystickContainer);
+    }
+    window.addEventListener('genesis:locale', () => this._drawDpad());
   }
 
   createButtons() {
@@ -231,6 +232,13 @@ class MobileControls {
     `;
     this.turnRightButton.appendChild(this._makeTurnIcon(true));
     document.body.appendChild(this.turnRightButton);
+
+    for (const [button, label] of [
+      [this.jumpButton, '跳跃'], [this.sprintButton, '冲刺'],
+      [this.cameraToggleButton, '切换视角'], [this.turnLeftButton, '左转'], [this.turnRightButton, '右转']
+    ]) {
+      PlayerText.bind(button, label, 'title');
+    }
   }
 
   /**
@@ -241,7 +249,7 @@ class MobileControls {
     c.width = 32;
     c.height = 32;
     c.style.cssText = 'pointer-events:none;vertical-align:middle;';
-    this._drawTurnArrow(c.getContext('2d'), 16, 16, cw, '#00e5ff', 1.35);
+    window.MobileDpad.drawTurnArrow(c.getContext('2d'), 16, 16, cw, '#00e5ff', 1.35);
     return c;
   }
 
@@ -249,6 +257,7 @@ class MobileControls {
     // 方向盘触摸事件（按 identifier 归属：多指时只认落在方向盘上的那根手指）
     this.joystickContainer.addEventListener('touchstart', (e) => {
       e.preventDefault();
+      if (this.joystickTouchId !== null) return;
       const t = e.changedTouches[0];
       if (!t) return;
       this.joystickTouchId = t.identifier;
@@ -279,76 +288,39 @@ class MobileControls {
       }
     });
 
-    // 跳跃按钮
-    this.jumpButton.addEventListener('touchstart', (e) => {
-      e.preventDefault();
-      KEYS.space = true;
-      this.jumpButton.style.background = 'rgba(0, 255, 0, 0.6)';
-    });
-
-    this.jumpButton.addEventListener('touchend', (e) => {
-      e.preventDefault();
-      KEYS.space = false;
-      this.jumpButton.style.background = 'rgba(0, 255, 0, 0.3)';
-    });
-
-    // 冲刺按钮
-    this.sprintButton.addEventListener('touchstart', (e) => {
-      e.preventDefault();
-      KEYS.shift = true;
-      this.sprintButton.style.background = 'rgba(255, 255, 0, 0.6)';
-    });
-
-    this.sprintButton.addEventListener('touchend', (e) => {
-      e.preventDefault();
-      KEYS.shift = false;
-      this.sprintButton.style.background = 'rgba(255, 255, 0, 0.3)';
-    });
+    // 按住型按钮只切换状态，不覆盖后台配置的底色。异常取消也要释放按键。
+    const bindHold = (button, key) => {
+      const setPressed = pressed => {
+        KEYS[key] = pressed;
+        button.classList.toggle('g-pressed', pressed);
+      };
+      const release = (e) => {
+        if (e.cancelable) e.preventDefault();
+        if (!e.targetTouches?.length) setPressed(false);
+      };
+      button.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        setPressed(true);
+      }, { passive: false });
+      button.addEventListener('touchend', release);
+      button.addEventListener('touchcancel', release);
+    };
+    bindHold(this.jumpButton, 'space');
+    bindHold(this.sprintButton, 'shift');
+    bindHold(this.turnLeftButton, 'q');
+    bindHold(this.turnRightButton, 'e');
 
     // 视角切换按钮
     this.cameraToggleButton.addEventListener('touchstart', (e) => {
       e.preventDefault();
       GAME_STATE.cameraMode = GAME_STATE.cameraMode === 'first-person' ? 'third-person' : 'first-person';
-      const modeText = GAME_STATE.cameraMode === 'first-person' ? '第一视角' : '第三视角';
+      const modeText = GAME_STATE.cameraMode === 'first-person' ? PlayerText.t("第一视角") : PlayerText.t("第三视角");
       if (typeof UI !== 'undefined' && UI.addChatMessage) {
-        UI.addChatMessage('系统', `已切换到${modeText}`);
+        UI.addChatMessage(PlayerText.t("系统"), `${PlayerText.t("已切换到")}${modeText}`);
       }
-      this.cameraToggleButton.style.background = 'rgba(0, 255, 255, 0.6)';
-      setTimeout(() => {
-        this.cameraToggleButton.style.background = 'rgba(0, 255, 255, 0.3)';
-      }, 200);
-    });
-
-    // 左转按钮（按住 = Q 键按下，松开 = Q 键释放）
-    this.turnLeftButton.addEventListener('touchstart', (e) => {
-      e.preventDefault();
-      KEYS.q = true;
-      this.turnLeftButton.style.background = 'rgba(0, 255, 255, 0.6)';
-    });
-    this.turnLeftButton.addEventListener('touchend', (e) => {
-      e.preventDefault();
-      KEYS.q = false;
-      this.turnLeftButton.style.background = 'rgba(0, 255, 255, 0.25)';
-    });
-    this.turnLeftButton.addEventListener('touchcancel', (e) => {
-      KEYS.q = false;
-      this.turnLeftButton.style.background = 'rgba(0, 255, 255, 0.25)';
-    });
-
-    // 右转按钮（按住 = E 键按下，松开 = E 键释放）
-    this.turnRightButton.addEventListener('touchstart', (e) => {
-      e.preventDefault();
-      KEYS.e = true;
-      this.turnRightButton.style.background = 'rgba(0, 255, 255, 0.6)';
-    });
-    this.turnRightButton.addEventListener('touchend', (e) => {
-      e.preventDefault();
-      KEYS.e = false;
-      this.turnRightButton.style.background = 'rgba(0, 255, 255, 0.25)';
-    });
-    this.turnRightButton.addEventListener('touchcancel', (e) => {
-      KEYS.e = false;
-      this.turnRightButton.style.background = 'rgba(0, 255, 255, 0.25)';
+      this.cameraToggleButton.classList.add('g-pressed');
+      clearTimeout(this._cameraFeedback);
+      this._cameraFeedback = setTimeout(() => this.cameraToggleButton.classList.remove('g-pressed'), 200);
     });
 
     // 画面滑屏控制相机（2026-11-24 重做：按 identifier 归属，单指/双指都可用）
@@ -453,19 +425,6 @@ class MobileControls {
   }
 
   /**
-   * i18n 文案（缺词条时用兜底）——盘外标注（加速/前/后）的文字
-   */
-  _hintText(key, fallback) {
-    try {
-      if (window.i18n && typeof window.i18n.t === 'function') {
-        const v = window.i18n.t(key);
-        if (v && v !== key) return v;
-      }
-    } catch (e) {}
-    return fallback;
-  }
-
-  /**
    * 按下瞬间：锁定方向（按钮语义，滑动不换向）+ 写对应键
    * 键位映射与桌面键盘同构：上/下=W/S（走），左/右=Q/E（转）——第一人称/飞行模式直接吃 KEYS
    */
@@ -497,7 +456,7 @@ class MobileControls {
 
   /**
    * 滑动处理：按钮语义下滑动**不换向**；唯一手势 = 前进键上拉越过加速线 → 加速
-   * （线固定在圆心上方 0.70R，盘面上画出来；越过触发 / 回落 6px 退出）
+   * （线固定在圆心上方 2.0R；越过触发 / 回落 6px 退出）
    */
   handleJoystickMove(touch) {
     if (this.dpad.dir !== 1) {
@@ -525,178 +484,21 @@ class MobileControls {
     this._drawDpad();
   }
 
-  /**
-   * 盘面绘制：十字分区 + 死区圈 + 四向图标 + 按下高亮/键位圆点
-   * 默认态不留"把手"（按钮不是滑钮）；▲▼ 绿=行进、↺↻ 青=转身
-   */
   _drawDpad() {
-    const cv = this.joystickCanvas, ctx = this.joystickCtx;
-    if (!cv || !ctx) return;
-
-    // 跟随容器实际尺寸（后台 UI 管理可改大小），高清屏乘 dpr
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(50, this.joystickContainer.clientWidth || 150);
-    const h = Math.max(50, this.joystickContainer.clientHeight || 150);
-    const R = Math.min(w, h) / 2 - 2;
-
-    // 画布向上扩出标注区（「加速」字+触发线+「前」标都在盘外，画布不扩高会被裁掉）
-    const extra = Math.round(R * 2.45);
-    const totalH = h + extra;
-    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(totalH * dpr)) {
-      cv.width = Math.round(w * dpr);
-      cv.height = Math.round(totalH * dpr);
-    }
-    cv.style.top = -extra + 'px';
-    cv.style.height = totalH + 'px';
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, totalH);
-
-    const cx = w / 2, cy = extra + h / 2; // 盘心
-    const k = R / 84; // 图标缩放（基准=演示页 R84）
-    const dir = this.dpad.dir;
-
-    // 按下高亮（90° 扇区；绿=行进，青=转身）
-    if (dir !== 0) {
-      const centers = { 1: -Math.PI / 2, 2: Math.PI / 2, 3: Math.PI, 4: 0 };
-      const a = centers[dir];
-      ctx.beginPath();
-      ctx.arc(cx, cy, R, a - Math.PI / 4, a + Math.PI / 4);
-      ctx.arc(cx, cy, this.DPAD_DEAD * R, a + Math.PI / 4, a - Math.PI / 4, true);
-      ctx.closePath();
-      ctx.fillStyle = (dir <= 2) ? 'rgba(78,207,160,0.16)' : 'rgba(110,215,235,0.16)';
-      ctx.fill();
-    }
-
-    // 十字分区线（两条 45° 对角线切出四向扇区）+ 中心死区圈
-    const d = R * Math.SQRT1_2;
-    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
-    ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(cx - d, cy - d); ctx.lineTo(cx + d, cy + d); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(cx - d, cy + d); ctx.lineTo(cx + d, cy - d); ctx.stroke();
-    ctx.beginPath(); ctx.arc(cx, cy, this.DPAD_DEAD * R, 0, Math.PI * 2); ctx.stroke();
-
-    // 四向标识：上下=行进（绿）▲▼，左右=转向（青）↺↻
-    ctx.fillStyle = 'rgba(78,207,160,0.9)';
-    ctx.font = `${Math.round(11 * k)}px sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('▲', cx, cy - R * 0.62);
-    ctx.fillText('▼', cx, cy + R * 0.62);
-    this._drawTurnArrow(ctx, cx - R * 0.62, cy, false, 'rgba(110,215,235,0.9)', k);
-    this._drawTurnArrow(ctx, cx + R * 0.62, cy, true, 'rgba(110,215,235,0.9)', k);
-
-    // 【盘外标注·草图版】自上而下：「加速」字压在触发线上 + 「前」标
-    // 「加速」组仅按住前进键时显示（12-17 拍板）；越过线整组转黄
-    const lineY = cy - this.DPAD_SPRINT_LINE * R;
-    if (dir === 1) {
-      const sprinting = this.dpad.sprint;
-      const half = R * 1.05;
-      ctx.strokeStyle = sprinting ? 'rgba(255,226,122,0.7)' : 'rgba(255,255,255,0.32)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(cx - half, lineY);
-      ctx.lineTo(cx + half, lineY);
-      ctx.stroke();
-      ctx.fillStyle = sprinting ? 'rgba(255,226,122,0.95)' : 'rgba(255,255,255,0.42)';
-      ctx.font = `${Math.round(12 * k)}px sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(this._hintText('world.dpadSprintLabel', '加速'), cx, lineY - 14 * k);
-    }
-    // 「前 / 后」方向标（常显，同演示页观感；文案走 i18n）
-    ctx.fillStyle = 'rgba(255,255,255,0.35)';
-    ctx.font = `${Math.round(10 * k)}px sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(this._hintText('world.dpadFrontLabel', '前'), cx, cy - R - 24 * k);
-    ctx.fillText(this._hintText('world.dpadBackLabel', '后'), cx, cy + R + 24 * k);
-
-    // 按下键位圆点（默认态无把手）：绿=行进，青=转身；
-    // 上拉加速时圆点进一步上移并转黄（=「推过头就跑」，和冲刺⚡同色系）
-    if (dir !== 0) {
-      const dv = ({ 1: [0, -1], 2: [0, 1], 3: [-1, 0], 4: [1, 0] })[dir];
-      const sprint = (dir === 1 && this.dpad.sprint);
-      const off = sprint ? 0.78 : 0.55;
-      const kx = cx + dv[0] * R * off, ky = cy + dv[1] * R * off;
-      ctx.beginPath();
-      ctx.arc(kx, ky, R * 0.13, 0, Math.PI * 2);
-      if (sprint) { ctx.fillStyle = 'rgba(255,220,60,0.85)'; ctx.strokeStyle = '#ffe27a'; }
-      else if (dir >= 3) { ctx.fillStyle = 'rgba(110,215,235,0.8)'; ctx.strokeStyle = '#8fe4f2'; }
-      else { ctx.fillStyle = 'rgba(78,207,160,0.8)'; ctx.strokeStyle = '#7ee0b4'; }
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
+    window.MobileDpad.draw(this.joystickCanvas, {
+      dir: this.dpad.dir, sprint: this.dpad.sprint,
+      deadZone: this.DPAD_DEAD, sprintLine: this.DPAD_SPRINT_LINE
+    });
   }
 
-  /**
-   * 转向箭头（椭圆·带厚立体）：cw=true 右转（↻），false 左转（镜像=↺）
-   * 扁椭圆 + 带厚暗边；不加白高光（会横跨开口搭白桥）、不加倾斜（看着歪）——2026-12-17 试出来的
-   * k=图标缩放（1 = 演示页基准尺寸）
-   */
-  _drawTurnArrow(ctx, x, y, cw, color, k) {
-    k = k || 1;
-    const rx = 10.5 * k, ry = 5.6 * k;
-    const sq = ry / rx;
-    const A0 = -Math.PI / 4, A1 = Math.PI * 1.25; // 主弧 270°，开口朝上
-
-    const strokeArc = (dy, a0, a1, col, lw) => {
-      ctx.save();
-      ctx.translate(x, y + dy * k);
-      if (!cw) ctx.scale(-1, 1);
-      ctx.beginPath();
-      ctx.save();
-      ctx.scale(1, sq);
-      ctx.arc(0, 0, rx, a0, a1, false);
-      ctx.restore();
-      ctx.strokeStyle = col;
-      ctx.lineWidth = lw * k;
-      ctx.lineCap = 'round';
-      ctx.stroke();
-      ctx.restore();
-    };
-
-    strokeArc(1.2, A0, A1, 'rgba(0,0,0,0.32)', 2.3);  // 带厚底边（暗）——立体感来源
-    strokeArc(0, A0, A1, color, 2);                    // 主弧
-
-    // 箭头（在主弧终点，沿椭圆切线）
-    ctx.save();
-    ctx.translate(x, y);
-    if (!cw) ctx.scale(-1, 1);
-    const ae = A1;
-    const px = Math.cos(ae) * rx, py = Math.sin(ae) * ry;
-    let tx = -Math.sin(ae) * rx, ty = Math.cos(ae) * ry;
-    const tl = Math.hypot(tx, ty) || 1;
-    tx /= tl; ty /= tl;
-    const s = 5 * k;
-    ctx.beginPath();
-    ctx.moveTo(px + tx * s, py + ty * s);
-    ctx.lineTo(px - ty * s * 0.65, py + tx * s * 0.65);
-    ctx.lineTo(px + ty * s * 0.65, py - tx * s * 0.65);
-    ctx.closePath();
-    ctx.fillStyle = color;
-    ctx.fill();
-    ctx.restore();
-  }
-
-  // 在桌面端隐藏移动控制
+  // 用 hidden 记录因窗口尺寸临时隐藏的状态。配置管理器单独负责 display，
+  // 避免切换回手机时误显示被管理员隐藏的按钮，或异步刷新将它们带到桌面。
   hide() {
-    if (this.joystickContainer) this.joystickContainer.style.display = 'none';
-    if (this.jumpButton) this.jumpButton.style.display = 'none';
-    if (this.cameraToggleButton) this.cameraToggleButton.style.display = 'none';
-    if (this.sprintButton) this.sprintButton.style.display = 'none';
-    if (this.turnLeftButton) this.turnLeftButton.style.display = 'none';
-    if (this.turnRightButton) this.turnRightButton.style.display = 'none';
+    for (const el of this.touchControls) el.hidden = true;
   }
 
-  // 显示移动控制
   show() {
-    if (this.joystickContainer) this.joystickContainer.style.display = 'block';
-    if (this.jumpButton) this.jumpButton.style.display = 'block';
-    if (this.cameraToggleButton) this.cameraToggleButton.style.display = 'block';
-    if (this.sprintButton) this.sprintButton.style.display = 'block';
-    if (this.turnLeftButton) this.turnLeftButton.style.display = 'block';
-    if (this.turnRightButton) this.turnRightButton.style.display = 'block';
+    for (const el of this.touchControls) el.hidden = false;
   }
 }
 
@@ -710,10 +512,14 @@ function bootMobileControls() {
   // 监听窗口大小变化，动态显示/隐藏控制
   window.addEventListener('resize', () => {
     if (mobileControls) {
-      const isMobile = window.innerWidth <= 768;
+      const isMobile = mobileControls.detectMobile();
+      if (mobileControls.isMobile === isMobile) return;
+      mobileControls.isMobile = isMobile;
       if (isMobile && !mobileControls.enabled) {
         mobileControls.init();
-      } else if (!isMobile && mobileControls.enabled) {
+      } else if (isMobile) {
+        mobileControls.show();
+      } else if (mobileControls.enabled) {
         mobileControls.hide();
       }
     }

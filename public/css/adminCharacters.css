@@ -1,0 +1,165 @@
+/* Character library and editor. Keep the rest of admin's inputs and buttons untouched. */
+:is(#page-characters,#templateModal) {
+  --rc-bg:#0d131b; --rc-panel:#161e28; --rc-soft:#1e2935; --rc-border:#2d3a49;
+  --rc-text:#e8eef5; --rc-muted:#9eafc0; --rc-accent:#71e6b7; --rc-tint:#183931;
+  color:var(--rc-text);font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;
+  font-variant-numeric:tabular-nums;
+}
+:is(#page-characters,#templateModal) [hidden] {display:none!important}
+:is(#page-characters,#templateModal) :is(h2,h3,h4,p) {margin:0;color:inherit;line-height:1.5}
+:is(#page-characters,#templateModal) h2 {font-size:19px;font-weight:650}
+#templateModal h3 {font-size:16px}
+#templateModal h4 {font-size:14px}
+:is(#page-characters,#templateModal) :is(input,select,button) {
+  margin:0;min-width:0;max-width:100%;font:inherit;font-size:13px;color:inherit;accent-color:var(--rc-accent)
+}
+:is(#page-characters,#templateModal) :where(input:not([type=checkbox],[type=range]),select,button) {
+  background:var(--rc-bg);border:1px solid var(--rc-border);border-radius:7px;padding:8px 11px
+}
+:is(#page-characters,#templateModal) :is(input,select):focus {outline:1px solid var(--rc-accent);border-color:var(--rc-accent)}
+:is(#page-characters,#templateModal) button {background:var(--rc-panel);font-weight:500;cursor:pointer;width:auto;transition:background .15s,border-color .15s}
+:is(#page-characters,#templateModal) button:hover:enabled {background:var(--rc-soft);border-color:var(--rc-accent);color:var(--rc-accent)}
+:is(#page-characters,#templateModal) button.rc-primary {padding-inline:18px;border-color:transparent;color:#0d3025;background:var(--rc-accent);font-weight:650;min-height:38px}
+:is(#page-characters,#templateModal) button.rc-primary:enabled:hover {background:#92f6cd;color:#09251b}
+#templateModal :disabled {opacity:.52;cursor:default}
+:is(#page-characters,#templateModal) :is(.rc-line,header,footer,.rc-row) {display:flex;align-items:center;gap:10px}
+:is(#page-characters,#templateModal) .rc-row {justify-content:space-between}
+:is(#page-characters,#templateModal) :is(.rc-muted,#rc-total) {color:var(--rc-muted);font-size:12px}
+:is(#page-characters,#templateModal) .rc-warning {color:#ffbc7b}
+:is(#page-characters,#templateModal) .rc-ok {color:var(--rc-accent)}
+#page-characters {container-type:inline-size}
+#page-characters header {justify-content:space-between;flex-wrap:wrap}
+#page-characters .rc-filters {display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:18px 0}
+#page-characters .rc-filters :is(select,input) {width:auto;background:var(--rc-panel);height:39px}
+#page-characters #rc-search {width:min(320px,100%);margin-right:auto}
+#page-characters #templates-content {background:var(--rc-panel);border:1px solid var(--rc-border);border-radius:8px;overflow:hidden}
+#page-characters .rc-empty {color:var(--rc-muted);padding:60px 16px;text-align:center}
+#page-characters .rc-list {width:100%;border-collapse:collapse;font-size:13px}
+#page-characters .rc-list :is(th,td) {border:0;text-align:left;color:var(--rc-text);padding:15px 12px;background:transparent;line-height:1.55}
+#page-characters .rc-list th {background:#1b2531;color:var(--rc-muted);font-weight:500;font-size:12px;white-space:nowrap}
+#page-characters .rc-list td {border-top:1px solid var(--rc-border)}
+#page-characters .rc-list tr:hover td {background:#192430}
+#page-characters .rc-list :is(td,th):first-child {padding-left:20px;width:26%}
+#page-characters .rc-list :is(td,th):last-child {text-align:right;white-space:nowrap;padding-right:16px}
+#page-characters .rc-thumb {display:grid;place-content:center;position:relative;overflow:hidden;width:40px;height:40px;flex:none;border-radius:8px;color:#a1e2d2;background:#23413e;font-weight:650;font-size:16px;text-transform:uppercase}
+#page-characters tr:nth-child(3n+2) .rc-thumb {background:#273953;color:#adcaf2}
+#page-characters tr:nth-child(3n) .rc-thumb {background:#37334c;color:#cdbff7}
+#page-characters .rc-thumb img {position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#page-characters .rc-bio {min-width:0;overflow-wrap:anywhere}
+#page-characters .rc-name {border:none;background:transparent;padding:0;font-weight:600;text-align:left;font-size:14px;overflow-wrap:anywhere}
+#page-characters .rc-mark {background:var(--rc-tint);color:var(--rc-accent);border-radius:4px;margin-left:6px;padding:2px 4px}
+#page-characters .rc-source {display:block;color:var(--rc-muted);font-size:11px}
+#page-characters .rc-dot:before {content:'';display:inline-block;border-radius:50%;width:7px;height:7px;background:var(--rc-accent);margin-right:6px}
+#page-characters :is(.rc-edit,.rc-delete) {background:none;border-color:transparent;padding:6px 8px}
+#page-characters .rc-edit {color:var(--rc-accent)}
+#page-characters .rc-delete {color:var(--rc-muted);font-size:12px}
+#page-characters .rc-delete:hover:enabled {color:#ff9094;border-color:#91474c}
+@container (max-width:940px) {
+  #page-characters .rc-list :is(td,th) {padding-inline:6px}
+  #page-characters .rc-list :is(td,th):first-child {width:22%;padding-left:12px}
+  #page-characters .rc-thumb {display:none}
+}
+@container (max-width:765px) {
+  #page-characters .rc-list :is(thead,th){display:none}
+  #page-characters .rc-list tr {display:grid;grid-template-columns:1fr 1fr;align-items:center;padding:12px;border-bottom:1px solid var(--rc-border)}
+  #page-characters .rc-list tr td {border:none;padding:5px}
+  #page-characters .rc-list tr td:first-child {grid-column:1/-1;width:100%;padding:5px 5px 12px}
+  #page-characters .rc-list tr td:last-child {grid-column:1/-1;padding:5px}
+  #page-characters .rc-list td:not(:first-child,:last-child):before {content:attr(data-label);color:var(--rc-muted);margin-right:8px;font-size:12px}
+  #page-characters .rc-thumb {display:grid}
+  #page-characters .rc-filters :is(input,select) {flex:auto}
+}
+/* Fixed frame. Only the controls scroll while working with the model. */
+body.rc-modal-open {overflow:hidden}
+body.rc-modal-open #mbp-root .mbp-launch {display:none}
+body.rc-modal-open .rc-toast {bottom:auto!important;top:24px;right:50%!important;transform:translateX(50%);pointer-events:none;overflow-wrap:anywhere}
+#templateModal {z-index:4600;padding:16px;background:#060a10da;backdrop-filter:blur(4px)}
+#templateModal .rc-shell {width:min(1540px,100%);height:min(950px,100%);display:grid;grid-template-rows:auto minmax(0,1fr) auto;background:var(--rc-bg);border:1px solid var(--rc-border);border-radius:14px;overflow:hidden;box-shadow:0 18px 70px #0008}
+#templateModal :is(header,footer) {padding:15px 20px;background:var(--rc-panel);gap:14px;flex-wrap:wrap}
+#templateModal header {border-bottom:1px solid var(--rc-border)}
+#templateModal footer {border-top:1px solid var(--rc-border)}
+#templateModal :is(#rc-close,#rc-back) {border:0;padding:4px 6px;color:var(--rc-muted)}
+#templateModal #rc-close {margin-left:auto;font-size:24px;line-height:1.1;width:34px}
+#templateModal #rc-back {color:var(--rc-accent)}
+#templateModal #tmplModalTitle {max-width:65%;overflow-wrap:anywhere}
+#templateModal #rc-feedback {font-size:13px;color:var(--rc-accent);flex:1}
+#templateModal #rc-feedback.rc-warning {color:#ffbc7b}
+#templateModal .rc-work {display:grid;grid-template-columns:166px minmax(0,1fr) clamp(380px,34vw,510px);gap:15px;padding:16px;min-height:0}
+#templateModal :is(.rc-nav,.rc-stage,.rc-options,#rc-create-model) {background:var(--rc-panel);border:1px solid var(--rc-border);border-radius:8px;min-width:0;overflow:auto;overscroll-behavior:contain}
+#templateModal .rc-nav {display:flex;flex-direction:column;padding:9px;gap:4px}
+#templateModal .rc-nav button {display:flex;align-items:center;gap:9px;text-align:left;border-color:transparent;padding:12px 9px;color:#bfcedb;font-size:14px}
+#templateModal .rc-nav button[aria-pressed=true] {color:var(--rc-accent);background:var(--rc-tint);font-weight:600}
+#templateModal .rc-nav button.rc-dirty:after {content:'';display:block;margin-left:auto;background:#ffbc7b;min-width:7px;height:7px;border-radius:50%}
+#templateModal .rc-stage {display:grid;grid-template-rows:minmax(0,1fr) auto;overflow:hidden;background:radial-gradient(ellipse at 50% 42%,#243b46,#101924 82%)}
+#templateModal :is(#bone-preview,#bone-canvas-wrap,#rc-preview,#calibration-preview,#rc-create-preview) {width:100%;height:100%;min-height:0;min-width:0;position:relative;overflow:hidden}
+#templateModal canvas {display:block;width:100%!important;height:100%!important;touch-action:none}
+#templateModal #rc-stage-tools {display:flex;align-items:center;gap:6px;border-top:1px solid var(--rc-border);padding:9px 14px;background:var(--rc-panel)}
+#templateModal #rc-stage-hint {font-size:12px;color:var(--rc-muted);margin-right:auto}
+#templateModal #rc-stage-tools button {font-size:12px;padding:5px 8px}
+#templateModal .rc-stage:has(.role-rig-message) #rc-stage-tools {visibility:hidden}
+#templateModal .role-rig-message {white-space:pre-line;line-height:1.8;font-size:14px}
+#templateModal .role-rig-message {position:absolute;inset:0;display:grid;justify-items:center;place-content:center;z-index:2;color:var(--rc-muted);text-align:center;gap:12px;overflow-wrap:anywhere;padding:14px}
+#templateModal :is(.rc-options,#rc-create-model) {padding:20px}
+#templateModal :is(.rc-options>section,.rc-info-fields,#rc-create-model,#bone-editor-wrap,#rc-socket) {display:flex;flex-direction:column;gap:14px}
+#templateModal .rc-options>section {min-width:0}
+#templateModal :is(label,.rc-group) {display:flex;flex-direction:column;align-items:stretch;gap:7px;font-size:13px;color:#cedae6}
+#templateModal .rc-group {padding:14px;background:var(--rc-soft);border-radius:8px;overflow-wrap:anywhere;gap:10px}
+#templateModal .rc-pair {display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;align-items:end}
+#templateModal label.rc-check {flex-direction:row;align-items:center;min-height:38px}
+#templateModal input[type=checkbox] {width:16px;height:16px}
+#templateModal :is(select,input:not([type=checkbox],[type=range])) {width:100%;background:var(--rc-bg);border:1px solid var(--rc-border);border-radius:7px;padding:9px;color:var(--rc-text)}
+#templateModal input[type=file]::file-selector-button {background:var(--rc-soft);color:var(--rc-text);border:none;border-radius:5px;padding:5px 8px;cursor:pointer}
+#templateModal #tmpl-thumb-preview:empty, #templateModal #rc-detection:empty {display:none}
+#templateModal #tmpl-thumb-preview img {max-height:90px;max-width:100%;border-radius:6px}
+#templateModal #rc-current {order:-1}
+#templateModal #rc-info-title {order:-2}
+#templateModal #rc-current #rc-source {color:var(--rc-muted);font-size:12px}
+#templateModal #rc-current #rc-source:empty {display:none}
+#templateModal .bone-status-row {display:flex;align-items:center;gap:9px;padding:10px 12px;background:var(--rc-soft);border-radius:7px}
+#templateModal .bone-status-row small {margin-left:auto;overflow-wrap:anywhere;color:var(--rc-accent)}
+#templateModal #bone-popup {position:absolute;z-index:5;padding:10px;min-width:170px;max-width:90%;background:var(--rc-panel);border-radius:8px;border:1px solid var(--rc-accent);box-shadow:0 12px 40px #0008}
+#templateModal #bone-popup strong {display:block;overflow-wrap:anywhere;margin:4px}
+#templateModal #bone-popup button,#templateModal .role-bone-item {width:100%;display:block;text-align:left;padding:5px 8px;font-size:12px;overflow-wrap:anywhere}
+#templateModal .role-bone-suggestion {display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px;overflow-wrap:anywhere}
+#templateModal #bone-list-panel {display:grid;gap:4px}
+#templateModal #tmpl-weapon-id {flex:1}
+#templateModal #rc-socket button[aria-pressed=true] {background:var(--rc-tint);border-color:var(--rc-accent);color:var(--rc-accent)}
+#templateModal .rc-rotation {display:grid;grid-template-columns:14px 30px 1fr 30px 44px;gap:6px;align-items:center}
+#templateModal .rc-rotation input {width:100%}
+#templateModal .rc-rotation button {padding:3px}
+#templateModal .rc-rotation output {text-align:right;color:var(--rc-accent)}
+/* Creation has no section menu, bone tools or inherited model. */
+#templateModal.rc-creating .rc-shell {width:min(1080px,100%);height:auto;max-height:100%}
+#templateModal.rc-creating .rc-work {grid-template-columns:1fr 1fr;overflow:auto;align-items:stretch}
+#templateModal.rc-creating :is(.rc-stage,.rc-nav,#rc-back) {display:none}
+#templateModal.rc-creating :is(.rc-options,#rc-create-model) {overflow:visible}
+#templateModal #rc-drop {position:relative;display:flex;align-items:center;justify-content:center;text-align:center;min-height:125px;color:var(--rc-accent);background:var(--rc-tint);border:1.5px dashed var(--rc-accent);border-radius:8px;cursor:pointer;padding:14px}
+#templateModal #rc-drop :is(svg,strong) {font-size:15px}
+#templateModal #rc-drop span {font-size:12px;color:#b6d5cb}
+#templateModal #rc-drop:is(:focus-within,:hover,.over) {outline:2px solid var(--rc-accent);outline-offset:3px}
+#templateModal #rc-drop input {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+#templateModal #rc-picked {justify-content:space-between;overflow-wrap:anywhere}
+#templateModal #rc-create-model:has(#rc-picked:not([hidden])) #rc-drop {min-height:44px;flex-direction:row;padding:8px}
+#templateModal #rc-create-model:has(#rc-picked:not([hidden])) #rc-drop span {display:none}
+#templateModal #rc-create-preview {height:208px;min-height:208px;background:var(--rc-bg);border-radius:8px}
+#templateModal #rc-progress {height:7px;accent-color:var(--rc-accent)}
+@media(max-width:1100px) {
+  #templateModal .rc-work {grid-template-columns:minmax(0,1fr) minmax(360px,44%);grid-template-rows:auto minmax(0,1fr);gap:10px;padding:10px}
+  #templateModal .rc-nav {grid-column:1/-1;flex-direction:row;flex-wrap:wrap;padding:5px}
+  #templateModal .rc-nav button {flex:auto;justify-content:center;padding:7px;gap:4px;font-size:13px}
+  #templateModal.rc-creating .rc-work {grid-template-rows:auto}
+}
+@media(max-width:760px) {
+  #templateModal {padding:4px}
+  #templateModal :is(header,footer) {padding:10px;gap:6px}
+  #templateModal #rc-stage-hint,#templateModal #rc-meta {display:none}
+  #templateModal #tmplModalTitle {font-size:16px;max-width:55%}
+  #templateModal .rc-work,#templateModal.rc-creating .rc-work {display:flex;flex-direction:column;overflow:auto}
+  #templateModal .rc-work>:is(.rc-options,.rc-nav,.rc-stage,#rc-create-model) {flex:none;overflow:visible}
+  #templateModal .rc-nav button {flex:1 0 29%;font-size:12px;padding:8px 3px}
+  #templateModal .rc-nav svg {display:none}
+  #templateModal .rc-stage {height:clamp(300px,45vh,460px)}
+  #templateModal #rc-feedback {font-size:12px;flex:1 0 100%}
+  #templateModal footer {justify-content:flex-end}
+  #templateModal :is(.rc-options,#rc-create-model) {padding:13px}
+}

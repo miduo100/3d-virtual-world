@@ -36,17 +36,17 @@
 
     // ===== 通知 =====
     function objName(obj) {
-        return (obj && obj.data && obj.data.name) || (obj ? '对象 #' + obj.id : '');
+        return (obj && obj.data && obj.data.name) || (obj ? adminText("对象 #", "Object #") + obj.id : '');
     }
 
     function notifyLocked(obj) {
         var name = objName(obj);
-        showNotification('🔒「' + name + '」已锁定，请在列表点两下 🔓 解锁', 'warning');
+        showNotification('🔒「' + name + adminText("」已锁定，请在列表点两下 🔓 解锁", "」 is locked. Double-click 🔓 in the list."), 'warning');
     }
 
     function notifyInGroup(obj) {
         var name = objName(obj);
-        showNotification('⚠️「' + name + '」已在编组中，请先解组再锁定', 'warning');
+        showNotification('⚠️「' + name + adminText("」已在编组中，请先解组再锁定", "」 is grouped. Ungroup to lock."), 'warning');
     }
 
     // ===== 两击解锁确认态 =====
@@ -56,7 +56,7 @@
         disarmUnlock();
         _arm = { id: id, timer: setTimeout(disarmUnlock, 3000) };
         setArmingClass(id, true);
-        showNotification('🔓 再次点击该按钮确认解锁（3 秒内有效）', 'warning');
+        showNotification(('🔓 ' + adminText("再次点击该按钮确认解锁（3 秒内有效）", "Click again within 3 seconds to unlock.")), 'warning');
     }
 
     function disarmUnlock() {
@@ -103,7 +103,7 @@
             if (!r.ok) throw new Error('HTTP ' + r.status);
             return r.json();
         }).then(function (data) {
-            if (!data.success) throw new Error(data.error || '保存失败');
+            if (!data.success) throw new Error(data.error || adminText("保存失败", "Save failed"));
             var obj = findObj(id);
             if (obj && obj.data) {
                 obj.data.is_locked = !!locked;
@@ -118,8 +118,8 @@
                 if (!silent) {
                     showNotification(
                         locked
-                            ? '🔒 已锁定「' + objName(obj) + '」，防止误操作'
-                            : '🔓 已解锁「' + objName(obj) + '」',
+                            ? ('🔒 ' + adminText("已锁定「", "Locked 「")) + objName(obj) + adminText("」，防止误操作", "」 to prevent edits")
+                            : ('🔓 ' + adminText("已解锁「", "Unlocked 「")) + objName(obj) + '」',
                         'success'
                     );
                 }
@@ -127,7 +127,7 @@
             return data;
         }).catch(function (err) {
             console.error('设置锁定状态失败:', err);
-            showNotification('❌ 锁定状态保存失败: ' + err.message, 'error');
+            showNotification(('❌ ' + adminText("锁定状态保存失败:", "Could not save lock:") + ' ') + err.message, 'error');
             throw err;
         });
     }
@@ -135,12 +135,7 @@
     // 强制左右列表全量重建（锁图标/锁定态需重新渲染，不能走选中样式快路径）
     function refreshLists() {
         if (typeof updateObjectList !== 'function') return;
-        window.__weLockDirty = true;
         updateObjectList();
-        if (typeof updateRightObjectList === 'function') {
-            window.__weLockDirty = true;
-            updateRightObjectList();
-        }
     }
 
     // ===== 列表行按钮点击 =====
@@ -165,7 +160,7 @@
                 return;
             }
             if (!isLockable(obj)) {
-                showNotification('⚠️ 该对象不支持锁定', 'warning');
+                showNotification(('⚠️ ' + adminText("该对象不支持锁定", "This object cannot be locked.")), 'warning');
                 return;
             }
             setObjectLocked(id, true);
@@ -175,14 +170,14 @@
     // ===== 工具栏：锁定当前选中对象 =====
     function lockSelectedObjects() {
         if (!selectedObjects || selectedObjects.length === 0) {
-            showNotification('⚠️ 请先在列表或场景中选择要锁定的对象', 'info');
+            showNotification(('⚠️ ' + adminText("请先在列表或场景中选择要锁定的对象", "Select an object in the list or scene first.")), 'info');
             return;
         }
         var targets = selectedObjects.filter(function (o) {
             return o && isLockable(o) && !isLocked(o);
         });
         if (targets.length === 0) {
-            showNotification('⚠️ 选中对象均已锁定或不可锁定', 'info');
+            showNotification(('⚠️ ' + adminText("选中对象均已锁定或不可锁定", "Selection already locked or cannot be locked.")), 'info');
             return;
         }
         var inGroup = targets.filter(isInEditorGroup);
@@ -199,7 +194,7 @@
             });
         });
         chain.then(function () {
-            showNotification('🔒 已锁定 ' + lockedCount + ' 个选中对象，防止误操作', 'success');
+            showNotification(('🔒 ' + adminText("已锁定", "Locked ") + ' ') + lockedCount + (' ' + adminText("个选中对象，防止误操作", " selected objects")), 'success');
         }).catch(function () {});
     }
 
@@ -235,8 +230,8 @@
         var locked = isLocked(obj);
         var icon = locked ? '🔓' : '🔒';
         var title = locked
-            ? '已锁定 · 点两下解锁（防误触）'
-            : '锁定此对象（锁定后不可编辑/移动/删除）';
+            ? adminText("已锁定 · 点两下解锁（防误触）", "Locked · Double-click to unlock")
+            : adminText("锁定此对象（锁定后不可编辑/移动/删除）", "Lock object to prevent editing, moving or deletion");
         return '<button class="lock-btn' + (locked ? ' locked' : '') +
             '" data-lock-btn="' + _attr(obj.id) + '"' +
             ' onclick="EditorObjectLock.toggleObjectLock(' + _jsId(obj.id) + ', event)"' +

@@ -188,7 +188,7 @@
                     
                     // 显示进度
                     if (typeof showToast === 'function') {
-                        showToast('正在检测纹理...', 'info');
+                        showToast(adminText("正在检测纹理...", "Checking textures…"), 'info');
                     }
                     
                     const result = await window.fixGLBTextures(url, (progress) => {
@@ -196,8 +196,8 @@
                         if (progress.current === progress.total) {
                             if (typeof showToast === 'function') {
                                 const msg = progress.success 
-                                    ? `纹理修复完成 (${progress.total}个)` 
-                                    : `纹理部分失败 (${progress.failedCount || 0}个)`;
+                                    ? `${adminText("纹理修复完成 (", "Textures fixed (")}${progress.total}${adminText("个)", ")")}` 
+                                    : `${adminText("纹理部分失败 (", "Some textures failed (")}${progress.failedCount || 0}${adminText("个)", ")")}`;
                                 showToast(msg, progress.success ? 'info' : 'warning');
                             }
                         }
@@ -297,7 +297,7 @@
                         }
                     }
                     
-                    showToast('模型加载成功');
+                    showToast(adminText("模型加载成功", "Model loaded"));
                 },
                 (progress) => {
                     console.log('加载进度:', (progress.loaded / progress.total * 100).toFixed(1) + '%');
@@ -481,11 +481,11 @@
                     console.warn('[AIFactoryPlayer] GLB文件中没有动画数据');
                 }
                 
-                showToast('动作加载成功');
+                showToast(adminText("动作加载成功", "Motion loaded"));
                 
             } catch (error) {
                 console.error('[AIFactoryPlayer] 动画加载失败:', error);
-                showToast('动作加载失败', 'error');
+                showToast(adminText("动作加载失败", "Could not load motion"), 'error');
             }
         },
         
@@ -563,7 +563,7 @@
                         this.isPlaying = true;
                     }
                     
-                    showToast('模型加载成功');
+                    showToast(adminText("模型加载成功", "Model loaded"));
                     
                     if (onLoaded) onLoaded(gltf);
                 },
@@ -582,7 +582,7 @@
          */
         playAnimation() {
             if (!this.currentModel) {
-                showToast('请先加载模型');
+                showToast(adminText("请先加载模型", "Load a model first"));
                 return;
             }
             

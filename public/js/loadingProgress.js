@@ -156,13 +156,19 @@
     }
   }
 
+  var _lastPending = 0;
+  window.addEventListener('genesis:locale', function () {
+    if (_tasks.size) _render(_lastPending);
+  });
   function _render(pending) {
+    _lastPending = pending;
     var bar = document.getElementById('loading-progress-bar');
     var text = document.getElementById('loading-progress-text');
     if (bar) bar.style.width = _displayPct.toFixed(1) + '%';
     if (text) {
-      text.textContent = '加载中... ' + _displayPct.toFixed(1) + '%' +
-        (pending > 0 ? '（剩余 ' + pending + ' 个）' : '');
+      var en = window.i18n?.getCurrentLocale() === 'en-US';
+      text.textContent = (en ? 'Loading… ' : '加载中... ') + _displayPct.toFixed(1) + '%' +
+        (pending > 0 ? (en ? ' (' + pending + ' remaining)' : '（剩余 ' + pending + ' 个）') : '');
     }
   }
 

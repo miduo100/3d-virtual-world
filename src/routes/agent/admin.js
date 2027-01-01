@@ -28,10 +28,13 @@ router.use(authenticateAdminToken);
 
 router.get('/admin/agents', async (req, res) => {
   try {
-    const agents = await agentManager.listAgents();
+    const paged = req.query.page != null || req.query.pageSize != null;
+    const data = await agentManager.listAgents(paged ? req.query : undefined);
+    const agents = paged ? data.rows : data;
     const cfg = await agentConfigService.getConfig();
     res.json({
       success: true,
+      ...(paged ? {page:data.page, pageSize:data.pageSize, total:data.total} : {}),
       agents: agents.map(a => ({
         id: a.id,
         name: a.name,

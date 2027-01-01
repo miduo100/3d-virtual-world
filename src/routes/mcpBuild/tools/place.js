@@ -32,6 +32,7 @@ const DEFS = [
         relation: { type: 'string', description: 'center/front/back/left/right' },
         distance: { type: 'number', description: '相对距离（米，默认半径和）' },
         name: { type: 'string', description: '对象名（可选）' },
+        groupName: { type: 'string', maxLength: 80, description: '同一草稿中同名新物件共用新编组' },
         rotation_y: { type: 'number', description: '绕 Y 轴旋转（度）' },
         scale_x: { type: 'number', description: '缩放 X' },
         scale_y: { type: 'number', description: '缩放 Y' },

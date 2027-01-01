@@ -75,16 +75,17 @@ async function initAdminUsers() {
     `);
     console.log('✅ 索引创建成功');
 
-    // 5. 生成默认管理员密码哈希
-    console.log('5️⃣ 创建默认管理员账号...');
-    const defaultPassword = 'admin123456';
+    // 5. 生成一次性随机密码（明文只打印这一次，不写死在代码或文档里）
+    console.log('5️⃣ 创建管理员账号...');
+    const defaultPassword = require('crypto').randomBytes(12).toString('base64url');
     const passwordHash = await bcrypt.hash(defaultPassword, 10);
 
-    // 6. 插入默认管理员
+    // 6. 插入管理员；已存在时重置密码（手工安装时种子账号的密码是锁定的）
     await query(`
-      INSERT INTO admin_users (username, password_hash, email, full_name)
-      VALUES ($1, $2, $3, $4)
-      ON CONFLICT (username) DO NOTHING
+      INSERT INTO admin_users (username, password_hash, email, full_name, is_active)
+      VALUES ($1, $2, $3, $4, true)
+      ON CONFLICT (username) DO UPDATE
+        SET password_hash = EXCLUDED.password_hash, is_active = true, updated_at = CURRENT_TIMESTAMP
     `, ['admin', passwordHash, 'admin@virtualworld.com', '系统管理员']);
 
     // 7. 验证管理员是否存在
@@ -101,16 +102,16 @@ async function initAdminUsers() {
       console.log('✅ 管理员用户表初始化完成！');
       console.log('========================================');
       console.log('');
-      console.log('📋 默认管理员账号信息：');
+      console.log('📋 管理员账号信息（随机密码只显示这一次）：');
       console.log('   用户名: admin');
-      console.log('   密码: admin123456');
+      console.log('   密码: ' + defaultPassword);
       console.log('   邮箱: admin@virtualworld.com');
       console.log('');
       console.log('🌐 管理后台登录地址：');
-      console.log('   http://localhost:3000/admin_login.html');
+      console.log('   http://localhost:3002/admin_login.html');
       console.log('');
       console.log('⚠️  重要提示：');
-      console.log('   1. 请立即登录并修改默认密码');
+      console.log('   1. 请立即登录并修改密码');
       console.log('   2. 该账号独立于虚拟世界用户系统');
       console.log('   3. 普通用户无法访问管理后台');
       console.log('========================================');

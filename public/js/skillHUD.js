@@ -164,30 +164,30 @@ class SkillHUD {
         100% { opacity: 0; }
       }
 
-      /* 语音按钮 */
+      /* 默认值允许控件管理器覆盖位置、大小和显隐。 */
       #skill-voice-btn {
-        position: fixed !important;
-        bottom: 24px !important;
-        right: 24px !important;
-        width: 58px !important;
-        height: 58px !important;
-        border-radius: 50% !important;
-        border: 2px solid rgba(255,80,80,0.6) !important;
-        background: rgba(0,0,0,0.75) !important;
-        cursor: pointer !important;
-        display: flex !important;
-        flex-direction: column !important;
-        align-items: center !important;
-        justify-content: center !important;
-        transition: transform 0.1s, border-color 0.2s, box-shadow 0.2s !important;
-        user-select: none !important;
-        -webkit-tap-highlight-color: transparent !important;
-        backdrop-filter: blur(4px) !important;
-        flex-shrink: 0 !important;
-        z-index: 1500 !important;
+        width: 58px;
+        height: 58px;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        user-select: none;
+        -webkit-tap-highlight-color: transparent;
+        touch-action: none;
+        flex-shrink: 0;
       }
 
-      #skill-voice-btn.listening {
+      #skill-voice-btn:not(.g-btn) {
+        flex-direction: column;
+        border-radius: 50%;
+        border: 2px solid rgba(255,80,80,0.6);
+        background: rgba(0,0,0,0.75);
+        transition: transform 0.1s, border-color 0.2s, box-shadow 0.2s;
+        backdrop-filter: blur(4px);
+      }
+
+      #skill-voice-btn:not(.g-btn).listening {
         border-color: #ff4444;
         box-shadow: 0 0 14px rgba(255,68,68,0.8);
         animation: voice-pulse 0.8s ease-in-out infinite alternate;
@@ -311,7 +311,7 @@ class SkillHUD {
     // 名称
     const name = document.createElement('div');
     name.className = 'sk-name';
-    name.textContent = skill ? (skill.skill_name || '技能' + slotIndex) : '空';
+    name.textContent = skill ? (skill.skill_name || PlayerText.t("技能") + slotIndex) : PlayerText.t("空");
     el.appendChild(name);
 
     // 冷却倒计时文字
@@ -389,7 +389,7 @@ class SkillHUD {
 
   showCooldownTip(skillName, remaining) {
     if (!this.cdTip) return;
-    this.cdTip.textContent = `${skillName} 冷却中 ${remaining}s`;
+    this.cdTip.textContent = `${skillName} ${PlayerText.t("冷却中")} ${remaining}s`;
     this.cdTip.classList.add('visible');
     clearTimeout(this._cdTipTimer);
     this._cdTipTimer = setTimeout(() => {
@@ -402,6 +402,7 @@ class SkillHUD {
   _createVoiceButton() {
     this.voiceBtn = document.createElement('div');
     this.voiceBtn.id = 'skill-voice-btn';
+    PlayerText.bind(this.voiceBtn, '按住说话', 'title');
     // 设置默认内联样式，确保初始位置正确
     this.voiceBtn.style.position = 'fixed';
     this.voiceBtn.style.bottom = '24px';
@@ -409,17 +410,17 @@ class SkillHUD {
     this.voiceBtn.style.zIndex = '1500';
     this.voiceBtn.innerHTML = `
       <div class="sv-icon">🎤</div>
-      <div class="sv-label">语音</div>
+      <div class="sv-label" data-pt="语音">${PlayerText.t("语音")}</div>
     `;
     // 将语音按钮直接添加到body，独立定位（不受技能栏容器影响）
     document.body.appendChild(this.voiceBtn);
 
     // 应用UI控件管理器的配置（如果已初始化）
-    if (window.uiControlManager && window.uiControlManager.initialized) {
-      setTimeout(() => {
-        window.uiControlManager.applyControl('skill_voice_btn', this.voiceBtn);
-      }, 100);
+    if (window.uiControlManager?.initialized) {
+      window.uiControlManager.applyControl('skill_voice_btn', this.voiceBtn);
     }
+    if (window.voiceChat?.muted) this.voiceBtn.classList.add('voice-muted');
+    if (window.voiceChat?.disabled) this.voiceBtn.classList.add('voice-disabled');
 
     let isListening = false;
 

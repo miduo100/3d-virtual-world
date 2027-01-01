@@ -25,8 +25,10 @@ router.get('/', async (req, res) => {
     }
     const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
     const data = await query(
-      `SELECT id, name, description, tags, thumbnail_url, created_at, char_length(code) AS code_length
-       FROM threejs_code_blocks ${where} ORDER BY created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      `SELECT id, name, description, tags, thumbnail_url, created_at, updated_at,
+              code ~* '(requestAnimationFrame|setAnimationLoop|onFrame|setInterval)[[:space:]]*[(=:]' AS motion_hint,
+              char_length(code) AS code_length
+       FROM threejs_code_blocks ${where} ORDER BY created_at DESC, id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, parseInt(limit), parseInt(offset)]
     );
     const countRes = await query(`SELECT COUNT(*) FROM threejs_code_blocks ${where}`, params);
@@ -76,12 +78,15 @@ router.put('/:id', authenticateAdminToken, async (req, res) => {
   try {
     const { id } = req.params;
     const { name, description, code, raw_code, clean_options, tags, source_type, auto_fixes, import_status } = req.body;
-    const exist = await query('SELECT id FROM threejs_code_blocks WHERE id=$1', [id]);
+    const exist = await query('SELECT * FROM threejs_code_blocks WHERE id=$1', [id]);
     if (!exist.rows.length) return res.status(404).json({ success: false, error: '代码块不存在' });
     const cur = exist.rows[0];
     const newName = name !== undefined ? name : cur.name;
     const newDesc = description !== undefined ? description : cur.description;
     const newCode = code !== undefined ? code : cur.code;
+    if (typeof newName !== 'string' || !newName.trim() || typeof newCode !== 'string' || !newCode.trim()) {
+      return res.status(400).json({success:false,error:'名称和代码不能为空'});
+    }
     const newRaw = raw_code !== undefined ? raw_code : cur.raw_code;
     const newOpts = clean_options !== undefined ? clean_options : cur.clean_options;
     const newTags = tags !== undefined

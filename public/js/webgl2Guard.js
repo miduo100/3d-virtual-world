@@ -63,21 +63,21 @@
         icon.setAttribute('style', 'font-size:44px;margin-bottom:14px');
 
         var title = document.createElement('div');
-        title.textContent = '当前浏览器不支持 WebGL2';
+        title.textContent = PlayerText.t("当前浏览器不支持 WebGL2");
         title.setAttribute('style', 'font-size:22px;font-weight:600;color:#f87171;margin-bottom:16px');
 
         var desc = document.createElement('div');
         desc.setAttribute('style', 'font-size:14px;line-height:1.9;color:#c9c9e0;text-align:left');
         desc.innerHTML =
-            '虚拟世界的 3D 场景需要 <b>WebGL2</b> 渲染支持（新版渲染引擎已不再支持 WebGL1），当前浏览器无法创建 3D 画面。<br><br>' +
-            '请尝试以下解决办法：<br>' +
-            '1. 升级浏览器至较新版本：<b>Chrome / Edge 79+</b>、<b>Firefox 51+</b>；<br>' +
-            '2. 若已是新版浏览器，请在 设置 → 系统 中开启「<b>硬件加速</b>」后重启浏览器；<br>' +
-            '3. 手机端建议使用最新版 Chrome 或系统自带浏览器的最新版本；<br>' +
-            '4. 部分远程桌面 / 虚拟机环境可能禁用 GPU，请在本机浏览器中打开。';
+            PlayerText.t("虚拟世界的 3D 场景需要") + ' <b>WebGL2</b> ' + PlayerText.t("渲染支持（新版渲染引擎已不再支持 WebGL1），当前浏览器无法创建 3D 画面。") + '<br><br>' +
+            PlayerText.t("请尝试以下解决办法：") + '<br>' +
+            PlayerText.t("1. 升级浏览器至较新版本：") + '<b>Chrome / Edge 79+</b>、<b>Firefox 51+</b>；<br>' +
+            PlayerText.t("2. 若已是新版浏览器，请在 设置 → 系统 中开启「") + '<b data-pt="硬件加速">' + PlayerText.t("硬件加速") + '</b>' + PlayerText.t("」后重启浏览器；") + '<br>' +
+            PlayerText.t("3. 手机端建议使用最新版 Chrome 或系统自带浏览器的最新版本；") + '<br>' +
+            PlayerText.t("4. 部分远程桌面 / 虚拟机环境可能禁用 GPU，请在本机浏览器中打开。");
 
         var hint = document.createElement('div');
-        hint.textContent = '完成调整后刷新本页面即可重新进入虚拟世界';
+        hint.textContent = PlayerText.t("完成调整后刷新本页面即可重新进入虚拟世界");
         hint.setAttribute('style', 'margin-top:20px;font-size:12px;color:#8a8aa0');
 
         card.appendChild(icon);

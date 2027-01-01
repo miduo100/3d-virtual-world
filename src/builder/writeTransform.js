@@ -8,13 +8,14 @@
  */
 'use strict';
 
-const { query } = require('../database/db');
+const { query } = require('./draftDb');
+const { guardPlacement, resolvePlacementArgs, radians } = require('./writeLayer');
 const terrainGround = require('../worldai/assembly/terrainGround');
 
 /** 读对象当前变换（供 move/rotate/scale 前取值） */
 async function _transformOf(id) {
   const r = await query(
-    'SELECT id, position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, scale_x, scale_y, scale_z FROM world_objects WHERE id = $1::int LIMIT 1',
+    'SELECT id, position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, scale_x, scale_y, scale_z FROM world_objects WHERE id = $1::int FOR UPDATE',
     [id]
   );
   if (!r.rows.length) {
@@ -25,42 +26,29 @@ async function _transformOf(id) {
   return r.rows[0];
 }
 
-/** 相对方位向量（three.js 局部 -Z 为「前方」） */
-function dirOf(relation, ryDeg) {
-  const rad = ryDeg * Math.PI / 180;
-  const dirs = {
-    center: { x: 0, z: 0 }, front: { x: -Math.sin(rad), z: -Math.cos(rad) },
-    back: { x: Math.sin(rad), z: Math.cos(rad) }, right: { x: Math.cos(rad), z: -Math.sin(rad) },
-    left: { x: -Math.cos(rad), z: Math.sin(rad) },
-  };
-  return dirs[relation] || dirs.center;
-}
-
 /** 移动：改 position（可相对 relativeTo，或绝对 x/z；snap 可贴地）。返回 { id, position, prev } */
-async function moveObject(args) {
+async function moveObject(args, groundAt = terrainGround.groundAt) {
   const a = args || {};
   const id = a.objectId != null ? a.objectId : a.id;
   if (id == null) { const e = new Error('ARG_MISSING：objectId 必填'); e.code = 'ARG_MISSING'; throw e; }
   const cur = await _transformOf(id);
   let x = Number(cur.position_x), z = Number(cur.position_z), y = Number(cur.position_y);
   if (a.relativeTo != null) {
-    const { getObject } = require('./writeLayer');
-    const rel = await getObject(a.relativeTo);
-    const d = Number(a.distance) || 2;
-    const dir = dirOf(a.relation, (rel.rotation && rel.rotation.y) || 0);
-    x = rel.position.x + dir.x * d; z = rel.position.z + dir.z * d;
+    ({ x, z } = await resolvePlacementArgs(a, undefined, 2));
   } else {
     if (a.x != null) x = Number(a.x);
     if (a.z != null) z = Number(a.z);
-    if (a.y != null) y = Number(a.y);
   }
-  const { guardPlacement } = require('./writeLayer');
   await guardPlacement(x, z);
-  if (a.snap === 'ground') { try { y = await terrainGround.groundAt(x, z); } catch (e) { y = 0; } }
+  if (a.y != null) y = Number(a.y);
+  if (a.snap === 'ground') y = (await groundAt(x, z)) ?? 0;
+  if (!Number.isFinite(y)) throw Object.assign(new Error('Y 坐标必须是有限数值'), { code: 'POSITION_INVALID' });
   const r = await query(
     'UPDATE world_objects SET position_x=$1, position_y=$2, position_z=$3, updated_at=NOW() WHERE id=$4::int RETURNING id',
     [x, y, z, id]
   );
+  await query(`UPDATE world_interactions SET position=$1::jsonb, updated_at=NOW()
+    WHERE world_object_id=$2::int AND payload->>'followModel'='true'`, [JSON.stringify({ x, y, z }), id]);
   return { id: String(id), position: { x, y, z }, prev: { x: cur.position_x, y: cur.position_y, z: cur.position_z } };
 }
 
@@ -72,7 +60,8 @@ async function rotateObject(args) {
   if (id == null) { const e = new Error('ARG_MISSING：objectId 必填'); e.code = 'ARG_MISSING'; throw e; }
   if (!Number.isFinite(rotY)) { const e = new Error('ARG_MISSING：rotation_y 必填（度）'); e.code = 'ARG_MISSING'; throw e; }
   const cur = await _transformOf(id);
-  const r = await query('UPDATE world_objects SET rotation_y=$1, updated_at=NOW() WHERE id=$2::int RETURNING id', [rotY, id]);
+  // prev 保持数据库原始弧度，旧版草稿也以弧度保存了旋转前值。
+  await query('UPDATE world_objects SET rotation_y=$1, updated_at=NOW() WHERE id=$2::int RETURNING id', [radians(rotY), id]);
   return { id: String(id), rotation_y: rotY, prev: cur.rotation_y };
 }
 
@@ -87,6 +76,7 @@ async function scaleObject(args) {
   if (a.scale_x != null) sx = Number(a.scale_x);
   if (a.scale_y != null) sy = Number(a.scale_y);
   if (a.scale_z != null) sz = Number(a.scale_z);
+  if (![sx, sy, sz].every(Number.isFinite)) throw Object.assign(new Error('缩放必须是有限数值'), { code: 'ARG_INVALID' });
   const r = await query('UPDATE world_objects SET scale_x=$1, scale_y=$2, scale_z=$3, updated_at=NOW() WHERE id=$4::int RETURNING id',
     [sx, sy, sz, id]);
   return { id: String(id), scale: { x: sx, y: sy, z: sz }, prev: { x: cur.scale_x, y: cur.scale_y, z: cur.scale_z } };
@@ -97,7 +87,7 @@ async function updateObjectFlags(args) {
   const a = args || {};
   const id = a.objectId != null ? a.objectId : a.id;
   if (id == null) { const e = new Error('ARG_MISSING：objectId 必填'); e.code = 'ARG_MISSING'; throw e; }
-  const cur = await query('SELECT has_collision, visible, cast_shadow, receive_shadow, is_locked FROM world_objects WHERE id=$1::int', [id]);
+  const cur = await query('SELECT has_collision, visible, cast_shadow, receive_shadow, is_locked FROM world_objects WHERE id=$1::int FOR UPDATE', [id]);
   if (!cur.rows.length) { const e = new Error('OBJECT_NOT_FOUND：找不到该对象'); e.code = 'OBJECT_NOT_FOUND'; throw e; }
   const c = cur.rows[0];
   const nc = a.has_collision != null ? !!a.has_collision : c.has_collision;

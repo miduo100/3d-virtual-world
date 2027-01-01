@@ -10,16 +10,18 @@
 
 const { query } = require('../database/db');
 const wl = require('./writeLayer');
+const local = require('./localAssetSearch');
 
 /** 查 preferId 是否已导入本地：uploaded_models 里 path 含 /free/polyfork/<id>.glb 或 file_name=polyfork-<id>.glb */
 async function _findImportedById(polyforkId) {
   const r = await query(
     `SELECT id, path FROM uploaded_models
-      WHERE file_name = $1 OR path LIKE $2
+      WHERE file_name = $1 OR path = $2
       ORDER BY id DESC LIMIT 1`,
-    [`polyfork-${polyforkId}.glb`, `%/free/polyfork/${polyforkId}.glb`]
+    [`polyfork-${polyforkId}.glb`, `/models/uploaded/free/polyfork/${polyforkId}.glb`]
   );
-  return r.rows[0] || null;
+  const hit = r.rows[0];
+  return hit && await local.available(hit.path) ? hit : null;
 }
 
 /** 共享导入：provider + id → ensureLocalGlb（幂等）。返回 { model_path, modelId, size, reused }。
@@ -28,7 +30,8 @@ async function importOnlineAsset(providerId, id, title) {
   const freeAssets = require('../routes/freeAssets');
   const providers = require('../services/freeAssetProviders');
   const p = providers.getProvider(providerId);
-  if (!p) { const e = new Error('UNKNOWN_PROVIDER：未知资产源 ' + providerId); e.code = 'UNKNOWN_PROVIDER'; throw e; }
+  if (!p || !p.idRe) { const e = new Error('UNKNOWN_PROVIDER：未知资产源 ' + providerId); e.code = 'UNKNOWN_PROVIDER'; throw e; }
+  if (!p.idRe.test(id)) throw Object.assign(new Error('资产 id 格式错误'), { code: 'BAD_ASSET_ID' });
   const r = await freeAssets.ensureLocalGlb(p, String(id), String(title || ''));
   return { model_path: r.webPath, modelId: r.modelId, size: r.size, reused: r.reused };
 }
@@ -53,18 +56,19 @@ async function _searchOnline(q, limit = 5) {
  */
 async function resolveSlot(slot, opts) {
   const o = opts || {};
-  const autoImport = o.autoImport !== false;
+  const autoImport = o.autoImport === true;
   const hasAssetsScope = o.hasAssetsScope !== false;
 
   // ① preferId 本地命中（不管 online 开没开都能用）
-  if (slot.preferId) {
+  const localOn = await wl.isSourceEnabled('local');
+  if (localOn && slot.preferId) {
     const hit = await _findImportedById(slot.preferId);
     if (hit) return { ok: true, model_path: hit.path, source: 'local-imported' };
   }
 
   // ② 本地搜索
-  if (Array.isArray(slot.searchLocal) && slot.searchLocal.length) {
-    const found = await wl.searchLocalAssets({ q: slot.searchLocal[0], limit: 5 });
+  if (localOn && Array.isArray(slot.searchLocal) && slot.searchLocal.length) {
+    const found = await local.search({ q: slot.searchLocal.join(' '), limit: 5 });
     if (found.length) {
       let pick = null;
       if (slot.matchLocalRe) {
@@ -109,7 +113,7 @@ async function resolveSlot(slot, opts) {
     }
   }
 
-  return { ok: false, code: 'SLOT_MISSING', message: `槽位「${slot.label}」未找到资产（本地搜「${(slot.searchLocal || []).join('/')}」、在线搜「${(slot.searchOnline || []).join('/')}」均无结果）` };
+  return { ok: false, code: 'SLOT_MISSING', message: `槽位「${slot.label}」找不到可用模型（${autoImport ? '本地及在线均未命中' : '仅查本地库，未开启自动导入'}）` };
 }
 
 module.exports = { resolveSlot, importOnlineAsset, _findImportedById };

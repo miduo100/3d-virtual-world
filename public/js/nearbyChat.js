@@ -104,7 +104,7 @@
     input.id = 'nearby-chat-input';
     input.type = 'text';
     input.maxLength = MAX_LEN;
-    input.placeholder = '与附近的玩家聊天…（回车发送）';
+    PlayerText.bind(input, '与附近的玩家聊天…（回车发送）', 'placeholder');
     input.autocomplete = 'off';
 
     const counter = document.createElement('span');
@@ -114,7 +114,7 @@
 
     const sendBtn = document.createElement('button');
     sendBtn.id = 'nearby-chat-send';
-    sendBtn.textContent = '发送';
+    PlayerText.bind(sendBtn, '发送');
 
     wrap.appendChild(input);
     wrap.appendChild(counter);
@@ -206,7 +206,7 @@
       const text = input.value.trim().slice(0, MAX_LEN);
       if (!text) return;
       if (typeof WSClient === 'undefined' || !WSClient.isConnected()) {
-        if (typeof UI !== 'undefined') UI.addChatMessage('系统', '网络未连接，消息发送失败');
+        if (typeof UI !== 'undefined') UI.addChatMessage(PlayerText.t("系统"), PlayerText.t("网络未连接，消息发送失败"));
         return;
       }
       WSClient.send({

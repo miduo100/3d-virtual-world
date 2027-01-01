@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>创世居民 · 定制 NPC 图鉴</title>
+<style>
+:root{color-scheme:light;--text:#21262b;--paper:#f7f5ef;--line:#d6d5cc;--second:#58605d}
+*{box-sizing:border-box}
+body{margin:0;color:var(--text);font:15px/1.35 "Microsoft YaHei UI","PingFang SC",sans-serif;background:var(--paper)}
+[hidden]{display:none!important}
+button,a{font:inherit;-webkit-tap-highlight-color:transparent;color:inherit;text-decoration:none}
+button{border:0;cursor:pointer;background:transparent}
+button:focus-visible,a:focus-visible{outline:3px solid #4083ff;outline-offset:2px}
+main{max-width:1270px;margin:auto;padding:0 clamp(16px,3.5vw,55px) 16px}
+header,.actions,.brand,.bar,.control,.foot,.sheet{display:flex;align-items:center}
+header{padding:26px 0 22px;gap:14px;justify-content:space-between}
+.brand{gap:14px}
+.logo{width:45px;height:45px;flex-shrink:0}
+h1,h2,p{margin:0}
+h1{font-size:clamp(23px,2vw,32px);font-weight:900;letter-spacing:.045em;line-height:1.23}
+.kicker{font:750 10px/1.6 Arial,sans-serif;letter-spacing:.21em;color:#616962}
+.actions{gap:9px;flex-wrap:wrap}
+.control{min-height:40px;gap:8px;justify-content:center;padding:9px 15px;border-radius:24px;font-size:14px;line-height:1.2;border:1px solid var(--line);font-weight:650;background:#fffdf8;transition:background .2s,box-shadow .2s}
+.control.main,.control[aria-pressed=true]{background:var(--text);color:white;border-color:transparent}
+.control:hover{box-shadow:0 4px 12px #26252319}
+.control:active{transform:scale(.98)}
+.icon{height:18px;width:18px;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.card{border-radius:22px;position:relative;isolation:isolate;overflow:hidden;display:block;min-width:0;color:var(--text);background:radial-gradient(ellipse at 48% 46%,#ffffff6c 0%,transparent 67%),linear-gradient(162deg,#ffffff4a,transparent 62%),var(--tint);box-shadow:inset 0 0 0 1px #392e1510}
+.card:after{content:"";position:absolute;z-index:-1;inset:73% -16% -35%;border-radius:50%;background:linear-gradient(#fff2,transparent)}
+.stage{display:block;position:relative;width:100%;height:clamp(270px,min(34vw,calc((100vh - 180px)/2)),420px);cursor:grab;touch-action:pan-y;outline-offset:-4px;padding:0}
+.stage:active{cursor:grabbing}
+.canvas{position:absolute;width:100%;height:100%;inset:0;z-index:1;pointer-events:none}
+.card .tag,.card .expand,.number{position:absolute;pointer-events:none;z-index:2}
+.card .tag{left:20px;bottom:17px;text-align:left}
+.tag strong{display:block;margin-bottom:3px;font-size:24px;line-height:1.26;letter-spacing:.03em;font-weight:900}
+.tag small{display:block;font-size:12px;font-weight:650;letter-spacing:.05em;color:var(--accent)}
+.number{top:18px;left:20px;font:600 12px/1.3 ui-monospace,Consolas,monospace;letter-spacing:.08em;color:var(--accent)}
+.expand{display:grid;place-items:center;top:14px;right:14px;width:32px;height:32px;border-radius:50%;background:#fff9;color:#373637;transition:transform .25s,background .25s}
+.expand svg{width:15px;height:15px}
+.card:hover .expand{background:#fff;transform:scale(1.09)}
+.foot{justify-content:space-between;gap:12px;padding:15px 1px;color:var(--second);font-size:12px}
+.foot span{display:flex;align-items:center;gap:6px}
+.foot span:last-child{font:600 11px/1.4 Arial,sans-serif;letter-spacing:.14em}
+.sheet{border-radius:26px;position:relative;isolation:isolate;overflow:hidden;min-height:480px;background:radial-gradient(ellipse at 31% 39%,#ffffff8f,transparent 64%),var(--tint)}
+.sheet .stage{width:60%;height:clamp(450px,calc(100svh - 185px),775px);touch-action:pan-y}
+.sheet .copy{position:relative;width:40%;padding:42px 40px 40px 10px}
+.sheet .copy h2{font-weight:900;font-size:clamp(40px,4.9vw,74px);letter-spacing:.04em;line-height:1.15;margin:18px 0 10px}
+.sheet p{color:#38393e;line-height:1.85;max-width:310px;font-size:15px;margin-bottom:25px}
+.sheet .kicker{color:var(--accent);font-size:13px;letter-spacing:.1em}
+.sheet .bar{gap:8px;flex-wrap:wrap}
+.sheet .control{border-color:transparent}
+.switch{position:absolute;bottom:22px;right:24px;display:flex;gap:8px;align-items:center}
+.switch button{border-radius:50%;padding:11px}
+#close{display:none}
+body.detail #close{display:flex}
+body.detail #all,body.detail .grid,body.detail .foot{display:none}
+#problem{padding:20px;color:#9b260a}
+@media(max-width:900px){
+ .grid{gap:10px}
+ .card .tag{left:13px;bottom:13px}
+ .tag strong{font-size:21px}
+ .number{top:14px;left:14px}
+ .expand{top:10px;right:10px}
+ .sheet .copy{padding:20px 20px 78px 0}
+ .sheet .stage{width:54%}
+ .sheet .copy{width:46%}
+}
+@media(max-width:740px){
+ .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .stage{height:clamp(210px,57vw,306px)}
+ .card{border-radius:15px}
+ .brand{gap:8px}.logo{width:35px;height:35px}
+ header{padding:18px 0;gap:6px}
+ .control{font-size:13px;padding:9px 12px;gap:6px}
+ .kicker{font-size:8px}.actions{gap:6px}
+ .sheet{display:block;border-radius:18px}
+ .sheet .stage{width:100%;height:clamp(310px,49svh,480px)}
+ .sheet .copy{width:100%;padding:0 19px 22px}
+ .sheet .copy h2{font-size:34px;margin:6px 0}
+ .sheet .copy p{font-size:14px;max-width:none;margin-bottom:14px}
+ .switch{right:14px;top:14px;bottom:auto}
+ .sheet .kicker{font-size:11px}
+}
+@media(max-width:540px){
+ main{padding:0 10px 10px}
+ .card .tag{bottom:9px;left:11px}
+ .card .tag strong{font-size:17px;display:inline;margin-right:6px}
+ .card .tag small{display:inline;font-size:11px}
+ .number{font-size:10px;top:11px;left:11px}
+ .expand{width:23px;height:23px;top:7px;right:7px}
+ .expand svg{width:12px;height:12px}
+ .grid{gap:8px}.foot span:last-child{display:none}
+ #freeze{font-size:0;gap:0;padding:10px}
+ .brand{gap:6px}h1{font-size:21px}
+ .kicker{font-size:7px;letter-spacing:.15em}
+ .logo{width:29px;height:29px}
+ .sheet .bar{gap:6px}
+ .sheet .bar .control{padding:9px 11px}
+}
+@media(max-width:365px){.brand .logo{display:none}.control{padding:9px}.tag small{letter-spacing:0}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+body.print main{max-width:none;padding:0 32px 32px}
+body.print .stage{height:calc((100vh - 46px)/2)}
+body.print header,body.print .expand,body.print .foot{display:none}
+body.print main{padding:16px}
+body.print .tag{bottom:21px;left:24px}
+body.print .tag strong{font-size:30px}
+body.print .tag small{font-size:16px}
+body.print .number{font-size:15px;top:22px;left:24px}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 48 48" class="logo" aria-hidden="true"><path d="M24 0 45 12v24L24 48 3 36V12Z" fill="#20262b"/><path d="m24 6 3.8 13.9L40 24l-12.2 3.9L24 42l-3.9-14.1L8 24l12.1-4.1Z" fill="#ffd864"/><circle cx="35" cy="13" r="2.3" fill="#fffdf3"/></svg>
+    <div><h1>创世居民</h1><div class="kicker">GENESIS &nbsp;/&nbsp; NPC COLLECTION</div></div>
+  </div>
+  <div class="actions">
+    <button id="freeze" class="control" aria-label="暂停动作"></button>
+    <button id="all" class="control main">一起打招呼</button>
+    <button id="close" class="control main">返回图鉴</button>
+  </div>
+</header>
+<div id="problem" hidden role="alert"></div>
+<section class="grid" aria-label="角色图鉴"></section>
+<section class="sheet" hidden aria-label="角色预览">
+  <div class="stage" aria-label="拖动查看角色"></div>
+  <div class="copy">
+    <div class="kicker"></div><h2></h2><p></p>
+    <div class="bar">
+      <button class="control main" id="wave">打招呼</button>
+      <button class="control" id="talk" aria-pressed="false">说话动作</button>
+      <button class="control" id="turn" aria-pressed="false">旋转</button>
+      <button class="control" id="reset">回正</button>
+    </div>
+  </div>
+  <div class="switch"><button class="control" aria-label="上一位" id="prev"></button><button class="control" aria-label="下一位" id="next"></button></div>
+</section>
+<div class="foot"><span>点击放大 · 左右拖动旋转角色</span><span>VOL. 01 &nbsp; / &nbsp; 06</span></div>
+</main>
+<script src="js/lib/three.min.js"></script>
+<script src="js/npcStudio/bot.js"></script>
+<script src="js/npcStudio/keeper.js"></script>
+<script src="js/npcStudio/people.js"></script>
+<script src="js/npcStudio/catalog.js"></script>
+<script src="js/npcStudio/viewer.js"></script>
+</body>
+</html>

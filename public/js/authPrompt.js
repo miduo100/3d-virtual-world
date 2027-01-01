@@ -55,16 +55,16 @@
     overlay.className = 'ap-overlay';
     overlay.innerHTML = `
       <div class="ap-card">
-        <h3>登录已过期</h3>
-        <p class="ap-sub">为了继续本次操作，请重新登录。登录后当前进度和位置不会丢失。</p>
-        <label>账号</label>
+        <h3 data-pt="登录已过期">${PlayerText.t("登录已过期")}</h3>
+        <p class="ap-sub" data-pt="为了继续本次操作，请重新登录。登录后当前进度和位置不会丢失。">${PlayerText.t("为了继续本次操作，请重新登录。登录后当前进度和位置不会丢失。")}</p>
+        <label data-pt="账号">${PlayerText.t("账号")}</label>
         <input class="ap-user" type="text" autocomplete="username" maxlength="32">
-        <label>密码</label>
+        <label data-pt="密码">${PlayerText.t("密码")}</label>
         <input class="ap-pass" type="password" autocomplete="current-password" maxlength="64">
         <div class="ap-err"></div>
         <div class="ap-btns">
-          <button class="ap-cancel" type="button">取消</button>
-          <button class="ap-ok" type="button">登 录</button>
+          <button class="ap-cancel" type="button" data-pt="取消">${PlayerText.t("取消")}</button>
+          <button class="ap-ok" type="button" data-pt="登 录">${PlayerText.t("登 录")}</button>
         </div>
       </div>`;
 
@@ -85,7 +85,7 @@
 
     function setBusy(busy) {
       $ok.disabled = busy;
-      $ok.textContent = busy ? '登录中...' : '登 录';
+      $ok.textContent = busy ? PlayerText.t("登录中...") : PlayerText.t("登 录");
       $user.disabled = busy; $pass.disabled = busy; $cancel.disabled = busy;
     }
 
@@ -94,8 +94,8 @@
     $ok.addEventListener('click', async () => {
       const username = $user.value.trim();
       const password = $pass.value;
-      if (!username) { setError('请输入账号'); return; }
-      if (!password) { setError('请输入密码'); return; }
+      if (!username) { setError(PlayerText.t("请输入账号")); return; }
+      if (!password) { setError(PlayerText.t("请输入密码")); return; }
       setError(''); setBusy(true);
       try {
         const res = await fetch('/api/auth/login', {
@@ -105,7 +105,7 @@
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.token) {
-          setError(data.error || ('登录失败 (' + res.status + ')'));
+          setError(PlayerText.message(data.error, data.code) || (PlayerText.t("登录失败") + ' (' + res.status + ')'));
           setBusy(false);
           return;
         }
@@ -113,14 +113,16 @@
         localStorage.setItem('token', data.token);
         if (data.userId) localStorage.setItem('userId', data.userId);
         if (data.characterId) localStorage.setItem('characterId', data.characterId);
+        window.i18n?.syncAccount?.();
         if (typeof GAME_STATE !== 'undefined' && GAME_STATE) {
           GAME_STATE.userId = data.userId || GAME_STATE.userId;
           GAME_STATE.characterId = data.characterId || GAME_STATE.characterId;
         }
+        window.gameWorld?.buildingManager?.checkAdminPermission();
         closeOverlay();
         _resolvePending({ token: data.token, userId: data.userId, characterId: data.characterId });
       } catch (e) {
-        setError('网络错误，请稍后重试');
+        setError(PlayerText.t("网络错误，请稍后重试"));
         setBusy(false);
       }
     });

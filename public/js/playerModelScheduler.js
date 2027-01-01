@@ -13,8 +13,7 @@
  *                                       world.js addPlayer 尾部——全部经原型，全覆盖）
  *   - World.prototype._loadPlayerAnimGlb（main.js scheduleLoadAnims、websocket.js
  *                                       _loadRemotePlayerAnims）
- * 另加 §0.1-B「让路包装」：World.prototype.processLoadingQueue——玩家模型档在途时
- * 本轮不启动 >15MB 场景对象（只包装，不改 world.js）。
+ * 另给场景队列提供 deferLarge()。场景按实际派生档大小让路，小文件仍可继续。
  *
  * 分档放行：
  *   P2 自己  ：gate onReady 后立即放行（闸门自带 12s timeout 兜底；本模块再加 13s
@@ -41,7 +40,6 @@
   var THROTTLE_KEY = 'pms.eval';
   var REMOTE_MAX_DIST = 60;         // 距离上限（视野内判定）
   var REMOTE_CLOSE_DIST = 25;       // 近距离豁免（不需视锥）
-  var LARGE_BYTES = 15 * 1024 * 1024; // 与 world.js LARGE_MODEL_THRESHOLD 同口径
   var SELF_FALLBACK_MS = 13000;     // 闸门缺失/异常时的自救放行
   var LOAD_DONE_FALLBACK_MS = 90000; // 判定"加载已完成"的兜底时长
 
@@ -55,7 +53,6 @@
 
   var origLoadPlayerGlb = WorldProto._loadPlayerGlb;
   var origLoadPlayerAnimGlb = WorldProto._loadPlayerAnimGlb;
-  var origProcessLoadingQueue = WorldProto.processLoadingQueue;
 
   // ---------------- 状态 ----------------
   var gateReady = false;
@@ -335,22 +332,12 @@
     byType[type] = { cid: characterId, type: type, animUrl: animUrl };
   };
 
-  // ---------------- 包装 3：processLoadingQueue 让路（§0.1-B） ----------------
-  // 直通模式下取消让路：没有遮罩掩盖，场景与角色必须并行"有什么渲染什么"，
-  // 否则大场景对象会被玩家模型档长期顶住（用户明确要求边走边加载）。
-  WorldProto.processLoadingQueue = function (currentTime) {
-    if (!isFastEntry() && hasActiveLoad()) {
-      var head = this.loadingQueue && this.loadingQueue[0];
-      if (head) {
-        var sz = (head.fileSize || head.file_size) || 0;
-        if (sz > LARGE_BYTES) {
-          blocks++;
-          return; // 本轮不启动 >15MB 场景对象，把带宽让给玩家模型档
-        }
-      }
-    }
-    return origProcessLoadingQueue.call(this, currentTime);
-  };
+  // 直通模式下角色与场景并行，首次进入时才给玩家模型让路。
+  function deferLarge() {
+    if (isFastEntry() || !hasActiveLoad()) return false;
+    blocks++;
+    return true;
+  }
 
   // ---------------- modelLoaded 事件：动画立即放行 ----------------
   window.addEventListener('modelLoaded', function (ev) {
@@ -378,6 +365,7 @@
   // ---------------- 对外 API ----------------
   window.PlayerModelScheduler = {
     hasActiveLoad: hasActiveLoad,
+    deferLarge: deferLarge,
     /** 测试/诊断用：立即触发一次评估 */
     evalNow: evalTick,
     _diag: function () {

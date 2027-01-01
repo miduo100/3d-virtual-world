@@ -17,7 +17,7 @@
  * 接入方式（不侵入 world_editor.html 逻辑，仅包装全局函数）：
  *   - highlightObject        选中时拆批还原（可编辑），取消选中后重新合批
  *   - disposeObject3D        释放前先摘除注册，防批次引用已释放几何
- *   - refreshScene           刷新场景前全量重置
+ *   - reset / resweep        替换世界对象时一次性清理和注册，包含刷新、复制和新增
  *   - onEditorGaussianTick   每帧渲染前驱动镜像/批次矩阵同步（渲染顺序安全）
  *
  * 调试：window.EditorPerf.stats() 查看注册/合批统计。
@@ -44,6 +44,7 @@
 
     // ================= B1 占位盒实例镜像 =================
     var phEntries = new Map();   // mesh -> { size, material, intent }
+    const selectedBoxColor = new THREE.Color(0x667eea);
     var phIM = null, phCap = 0;
     var phLayoutDirty = true;    // 条目增删后实例索引会整体位移 → 需整块重写
 
@@ -82,7 +83,41 @@
         if (!takeOverVisibility(mesh, ent)) return;
         phEntries.set(mesh, ent);
         freezeStatic(mesh);    // 【P2-3】占位盒局部变换不变 → 免每帧 compose
+        const root = mesh.parent;
+        if (root && root.userData.pendingGlb?.loaderMesh === mesh &&
+            root.updateMatrixWorld === THREE.Group.prototype.updateMatrixWorld) {
+            root.updateMatrixWorld = updatePlaceholderWorld;
+        }
         phLayoutDirty = true; // 索引布局变化 → 下一次整块重写
+    }
+
+    // 渲染时 Scene 会向整棵树传 force=true。仅对「待加载根 + 一个已合批的
+    // 静态盒」复用变换。保留 Three 的 updateWorldMatrix（显式查询/拾取/框选）。
+    const identity = new THREE.Matrix4();
+    function updatePlaceholderWorld(force) {
+        const pending = this.userData.pendingGlb;
+        const child = this.children[0];
+        if (!pending || this.children.length !== 1 || child !== pending.loaderMesh ||
+            !child.__epFrozen || child.children.length) {
+            delete this.updateMatrixWorld;
+            delete this.__epTransform;
+            return this.updateMatrixWorld(force);
+        }
+        const p = this.position, q = this.quaternion, s = this.scale;
+        let v = this.__epTransform;
+        const canCache = this.matrixAutoUpdate && this.matrixWorldAutoUpdate && !this.pivot &&
+            this.parent && this.parent.matrixWorld.equals(identity);
+        if (canCache && v && !this.matrixWorldNeedsUpdate && !child.matrixWorldNeedsUpdate &&
+            v[0] === p.x && v[1] === p.y && v[2] === p.z &&
+            v[3] === q.x && v[4] === q.y && v[5] === q.z && v[6] === q.w &&
+            v[7] === s.x && v[8] === s.y && v[9] === s.z) return;
+
+        THREE.Group.prototype.updateMatrixWorld.call(this, force);
+        if (!canCache) { this.__epTransform = null; return; }
+        if (!v) this.__epTransform = v = new Float64Array(10);
+        p.toArray(v, 0);
+        q.toArray(v, 3);
+        s.toArray(v, 7);
     }
 
     function rootOf(obj) { var n = obj; while (n.parent) n = n.parent; return n; }
@@ -177,7 +212,7 @@
             }
             // 颜色按 r/g/b 直接比较：Color.getHex() 会走色彩空间转换（含 pow），
             // 3940 个实例每次各调一次实测占同步耗时的大头。
-            var col = ent.material.color;
+            var col = ent.selected ? selectedBoxColor : ent.material.color;
             if (full || ent.cr !== col.r || ent.cg !== col.g || ent.cb !== col.b) {
                 im.setColorAt(i, col);
                 ent.cr = col.r; ent.cg = col.g; ent.cb = col.b;
@@ -273,9 +308,7 @@
 
     function matSig(m) {
         var emissive = m.emissive ? m.emissive.getHexString() : '-';
-        // 黑色自发光下 emissiveIntensity 对画面无影响：highlightObject 取消选中时会把该值
-        // 归零，若把它算进签名，「选过一次」的对象就会永久分裂成新批次（模板几何 1400+ 源时
-        // 批次数量会随点选次数不断增长）。
+        // 黑色自发光下 emissiveIntensity 对画面无影响。
         var emInt = (emissive !== '-' && emissive !== '000000' && m.emissiveIntensity !== undefined)
             ? m.emissiveIntensity : '-';
         return [m.type,
@@ -457,7 +490,8 @@
     function tryBatchGroup(realGroup, isTemplate) {
         if (!_batchEnabled) return;
         if (!realGroup || !realGroup.isObject3D || geoGroups.has(realGroup)) return;
-        if (keepUnbatched.has(realGroup)) return;
+        // 异步几何可能在选中后才挂载。等取消选中恢复原材质后再合批。
+        if (keepUnbatched.has(realGroup) || focusRoots.has(realGroup) || focusRoots.has(realGroup.parent)) return;
         var sources = collectSources(realGroup);
         if (!sources.length) return;
         var rec = { realGroup: realGroup, sources: sources, batched: false, template: !!isTemplate };
@@ -538,6 +572,8 @@
 
     // ================= 生命周期 =================
     function dropRoot(root) {
+        focusRoots.delete(root);
+        keepUnbatched.delete(root.userData?._realMesh || root);
         phEntries.forEach(function (ent, mesh) {
             if (rootOf(mesh) === root) { phEntries.delete(mesh); phLayoutDirty = true; }
         });
@@ -623,7 +659,7 @@
         tickCount++;
         // 占位盒镜像每 2 帧一次（拖动时必须跟手）；失效条目清理要逐个爬父链，降到每 60 帧
         // （2s 一次，与 sweep 同量级即可——清理只兜「对象被删除/刷新」的残留）。
-        if (tickCount % 2 === 0) {
+        if (tickCount % 2 === 0 || phLayoutDirty || phPend.length) {
             var _a = performance.now();
             syncPlaceholders(scene, tickCount % 60 === 0);
             statSyncP += performance.now() - _a;
@@ -654,9 +690,18 @@
     // 选中/取消选中：选中拆批还原供编辑，取消后重新合批
     var origHighlight = window.highlightObject;
     window.highlightObject = function (mesh, hl) {
+        // 选中先拆批再上色，取消先恢复原材质再生成合批签名。
+        if (!hl && origHighlight) origHighlight(mesh, false);
         try {
             // 选中对象的占位盒每次同步都写（拖动时盒子必须跟手，不能等分窗轮扫）
             if (mesh) { if (hl) focusRoots.add(mesh); else focusRoots.delete(mesh); }
+            // 占位盒已经合批，直接更新实例颜色，避免给不可见的源网格生成轮廓线。
+            if (mesh) for (const child of mesh.children) {
+                const ent = phEntries.get(child);
+                if (!ent) continue;
+                ent.selected = hl;
+                if (!ent.pend) { ent.pend = true; phPend.push(ent); }
+            }
             // realGroup 两种形态：uploaded_model/geometry_building 的 _realMesh（异步容器），
             // 以及模板几何的 wo.mesh 本身（会话2 P1-1）。后者没有 _realMesh，得按对象根查表。
             var rg = (mesh && mesh.userData && mesh.userData._realMesh) || null;
@@ -671,7 +716,7 @@
                 }
             }
         } catch (e) {}
-        return origHighlight ? origHighlight(mesh, hl) : undefined;
+        if (hl && origHighlight) return origHighlight(mesh, true);
     };
 
     // 释放前摘除注册（防批次引用已释放几何）
@@ -679,13 +724,6 @@
     window.disposeObject3D = function (root, shared) {
         try { if (root) dropRoot(root); } catch (e) {}
         return origDispose ? origDispose(root, shared) : undefined;
-    };
-
-    // 刷新场景前全量重置
-    var origRefresh = window.refreshScene;
-    window.refreshScene = function () {
-        try { dropAll(); } catch (e) {}
-        return origRefresh ? origRefresh.apply(this, arguments) : undefined;
     };
 
     // 每帧驱动：借道 3DGS tick（渲染前调用，顺序安全）；无则自建 rAF

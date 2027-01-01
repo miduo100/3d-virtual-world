@@ -1,0 +1,144 @@
+/* The world viewport measures the flex width of the open drawer. */
+#sidebar #nav-generated {
+  border:0; font:inherit; background:none; color:#b7d5ff;
+}
+#sidebar #nav-generated:hover {background:#ffffff24}
+#sidebar #nav-generated.active {color:white;background:#667eea}
+#sidebar #nav-generated.active .nav-tooltip {display:none}
+#sidebar #nav-generated:focus-visible {outline:2px solid white}
+/* Reserve the visible center of the canvas for the selected model and its gizmo. */
+body:has(#panel-content:not(.collapsed) :is(#panel-generated,#panel-models,#panel-threejs-code,#panel-free-assets).active) #wro-toggle-btn {
+  left:4px!important; bottom:12px!important; padding:5px 2px!important;
+  width:52px; font-size:11px!important; line-height:17px;
+}
+body:has(#panel-content:not(.collapsed) :is(#panel-generated,#panel-models,#panel-threejs-code,#panel-free-assets).active) #canvas-toolbar {
+  width:max-content; max-width:calc(100% - 12px); justify-content:center; flex-wrap:wrap;
+  gap:3px; padding:5px 6px; top:8px;
+}
+body:has(#panel-content:not(.collapsed) :is(#panel-generated,#panel-models,#panel-threejs-code,#panel-free-assets).active) #canvas-container {
+  container:eg-world / inline-size;
+}
+body:has(#panel-content:not(.collapsed) :is(#panel-generated,#panel-models,#panel-threejs-code,#panel-free-assets).active) .status-bar {
+  top:auto; bottom:10px; right:10px; max-width:calc(100% - 20px);
+  flex-wrap:wrap; gap:7px; padding:6px 8px;
+}
+body:has(#panel-content:not(.collapsed) :is(#panel-generated,#panel-models,#panel-threejs-code,#panel-free-assets).active) .controls-hint {bottom:75px}
+@container eg-world (max-width:690px) {
+  #canvas-container #canvas-toolbar .canvas-tool-btn {width:30px;height:30px}
+  #canvas-container #coord-jump-input {width:105px}
+}
+@container eg-world (max-width:540px) {
+  #canvas-container .controls-hint {display:none}
+}
+@media (min-width:960px) {
+  body:has(#panel-content:not(.collapsed) :is(#panel-generated,#panel-models,#panel-threejs-code,#panel-free-assets).active):has(#right-scene-panel:not(.collapsed)) #canvas-container {
+    margin-right:320px;
+  }
+}
+#panel-content:has(:is(#panel-generated,#panel-models,#panel-threejs-code,#panel-free-assets).active) {
+  --eg-width:clamp(305px,25vw,350px);
+  width:var(--eg-width); flex-basis:var(--eg-width); height:100vh; overflow:hidden;
+  background:#f5f7fc; padding:12px;
+}
+#panel-content:has(:is(#panel-threejs-code,#panel-free-assets).active) {--eg-width:clamp(330px,26.7vw,380px)}
+#panel-content:has(:is(#panel-threejs-code,#panel-free-assets).active) #panel-close-btn {top:16px}
+:is(#panel-threejs-code,#panel-free-assets).active {height:100%;min-height:0}
+#sidebar :is(#nav-threejs-code,#nav-free-assets).active .nav-tooltip {display:none}
+#panel-generated.active {
+  display:flex; flex-direction:column; gap:10px; height:100%;
+  --eg-brand:#5069d6; color:#243954;
+}
+#panel-generated [hidden] {display:none!important}
+#panel-generated h2 {display:flex;align-items:center;gap:8px;font-size:17px;line-height:23px;color:#223f73}
+#panel-generated h2 svg {color:var(--eg-brand)}
+.eg-tabs {display:flex;gap:3px;background:#e6ebf6;border-radius:9px;padding:3px}
+.eg-tabs button {
+  flex:1; border:none; background:none; color:#627292; padding:7px 3px; border-radius:7px;
+  font:600 13px/18px "Segoe UI","Microsoft YaHei",sans-serif; cursor:pointer;
+}
+.eg-tabs button[aria-pressed=true] {background:white;color:#3956c6;box-shadow:0 1px 4px #173c841a}
+.eg-tabs button:hover {color:#233fba}
+.eg-library,.eg-loading {display:flex;flex-direction:column;flex:1;min-height:0}
+.eg-loading {align-items:center;justify-content:center;color:#54627c;font-size:13px;gap:8px}
+.eg-loading button {cursor:pointer;padding:5px 12px}
+.eg-hint {color:#647692;text-align:center;font-size:11px;line-height:16px}
+#panel-generated #geometry-studio {
+  --gs-key:var(--eg-brand); --gs-mute:#526480; --gs-field:white; --gs-line:#d8dfed;
+  --text:#253a5d; --sidebar-bg:transparent;
+  padding:0; border:0; margin:0; border-radius:0; background:none;
+  display:flex; flex-direction:column; min-height:0; flex:1;
+}
+#panel-generated .gs-header {margin-bottom:7px}
+#panel-generated .gs-header h2,#panel-generated [data-do=library] {display:none}
+#panel-generated .gs-modes {width:100%;gap:4px}
+#panel-generated .gs-modes button {flex:1;font-size:12px;padding:5px}
+#panel-generated button[aria-pressed=true]:not(.eg-tabs button,.gs-category button,.gs-variants button) {
+  background:#e6ebff; color:#324fbd; border-color:#8498f5;
+}
+#panel-generated .gs-grid {
+  display:flex; flex:1; flex-direction:column; gap:10px; min-height:0;
+}
+#panel-generated .gs-left {gap:6px;flex:none}
+#panel-generated .gs-stage {
+  flex:none; height:clamp(160px,23vh,260px); min-height:0;
+  border:1px solid #d7dfef; background:radial-gradient(ellipse at center,#fff,#e3eaf7);
+}
+#panel-generated .gs-model {inset:31px 0 15px}
+#panel-generated .gs-info {gap:0;top:6px;left:8px;max-width:67%}
+#panel-generated .gs-info strong {font-size:12px}
+#panel-generated .gs-info span,#panel-generated .gs-help {font-size:10px}
+#panel-generated .gs-help {bottom:5px}
+#panel-generated [data-do=home] {font-size:10px;gap:2px;top:6px;right:6px;padding:4px}
+#panel-generated .gs-actions {gap:4px}
+#panel-generated .gs-actions button {min-height:30px;font-size:12px;padding:4px}
+#panel-generated .gs-note {display:none}
+#panel-generated .gs-variants {gap:4px;max-width:300px;width:100%;align-self:center}
+#panel-generated .gs-settings {flex:1;min-height:0;gap:7px}
+#panel-generated :is(.gs-designed,.gs-classic) {
+  min-height:0;overflow:auto;scrollbar-color:#bec9e2 transparent;scrollbar-width:thin;
+  overscroll-behavior:contain;align-content:start;padding:2px;gap:8px;
+}
+#panel-generated .gs-properties {gap:7px}
+#panel-generated .gs-field {gap:5px}
+#panel-generated .gs-field>span {flex-basis:44px}
+#panel-generated .gs-pick button {font-size:11px;padding:5px 1px;line-height:15px;overflow-wrap:anywhere}
+#panel-generated .gs-category button {padding:4px 0 9px;font-size:13px}
+#panel-generated .gs-kind button {gap:3px}
+#panel-generated .gs-kind svg {width:22px;height:22px}
+#panel-generated .gs-dimensions {gap:3px;padding:6px 0}
+#panel-generated .gs-range {grid-template-columns:48px minmax(0,1fr) 44px;gap:4px}
+#panel-generated .gs-range output {font-size:12px}
+#panel-generated .gs-swatches button {padding:4px}
+#panel-generated .gs-swatches i {height:16px}
+#panel-generated .gs-field input {padding:5px 8px;font-size:12px}
+#panel-generated .gs-save {display:grid;grid-template-columns:1fr 2fr;gap:6px;padding-top:7px}
+#panel-generated .gs-save label {grid-column:1/-1;display:flex;align-items:center;gap:8px}
+#panel-generated .gs-save input {flex:1;font-size:12px;height:30px;padding:4px 8px}
+#panel-generated .gs-save button {min-height:34px;font-size:13px;padding:5px;border-color:var(--gs-line)}
+#panel-generated [data-do=save] {background:white;color:#334879}
+#panel-generated [data-do=place],.gs-dialog button:last-child {background:#5069d6;border-color:#5069d6;color:white;font-weight:600}
+#panel-generated [data-do=place]:hover:not(:disabled) {background:#415bc9}
+#panel-generated .gs-templates {gap:5px}
+#panel-generated .gs-templates button {font-size:11px;padding:7px 2px}
+body:has(#panel-generated) .gs-dialog {background:#f5f7fc;color:#223f73;border:1px solid #d8dfed;box-shadow:0 14px 50px #13214040}
+.gs-dialog button {padding:7px 12px;background:white;border:1px solid #d8dfed;border-radius:7px;cursor:pointer}
+.gs-dialog button:last-child {margin-top:12px}
+@media (max-height:760px) {
+  #panel-generated.active {gap:6px}
+  #panel-generated .gs-stage {height:155px}
+  #panel-generated .gs-variants {max-width:248px}
+  #panel-generated .gs-grid {gap:6px}
+  #panel-generated .gs-help {display:none}
+  #panel-generated .gs-model {bottom:0}
+}
+@media (max-height:620px) {
+  #panel-content:has(#panel-generated.active) {overflow-y:auto}
+  #panel-generated #geometry-studio {min-height:540px}
+  #panel-generated:has(#geometry-studio:not([hidden])) {height:auto}
+}
+@media (max-width:959px) {
+  body:has(#panel-content:not(.collapsed) :is(#panel-generated,#panel-models,#panel-threejs-code,#panel-free-assets).active) #right-scene-panel {display:none}
+}
+@media (max-width:660px) {
+  #panel-content:has(:is(#panel-generated,#panel-models,#panel-threejs-code,#panel-free-assets).active) {position:absolute;inset:0 auto 0 60px;z-index:95;max-width:calc(100vw - 60px)}
+}

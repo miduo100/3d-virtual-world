@@ -6,38 +6,7 @@
 (function () {
     'use strict';
 
-    let threejsCodeBlocks = [];
-    let threejsCodeSearch = '';
-
-    function escapeHtml(text) {
-        if (text === null || text === undefined) return '';
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
-    }
-
-    function escapeAttr(text) {
-        return escapeHtml(text)
-            .replace(/'/g, '&#39;')
-            .replace(/"/g, '&quot;');
-    }
-
-    function escapeJsString(text) {
-        return String(text || '')
-            .replace(/\\/g, '\\\\')
-            .replace(/'/g, "\\'")
-            .replace(/"/g, '\\"')
-            .replace(/\n/g, '\\n')
-            .replace(/\r/g, '\\r');
-    }
-
-    function formatBytes(bytes) {
-        if (!bytes || bytes <= 0) return '0 B';
-        const k = 1024;
-        const sizes = ['B', 'KB', 'MB', 'GB'];
-        const i = Math.floor(Math.log(bytes) / Math.log(k));
-        return (bytes / Math.pow(k, i)).toFixed(2) + ' ' + sizes[i];
-    }
+    const placing = new Set();
 
     function getDropPositionInFrontOfCamera() {
         if (typeof camera !== 'undefined' && camera && camera.getWorldDirection) {
@@ -48,88 +17,33 @@
         return new THREE.Vector3(0, 0, 0);
     }
 
-    async function loadThreejsCodeBlocks() {
-        try {
-            const res = await fetch('/api/threejs-blocks?limit=200');
-            const data = await res.json();
-            if (data.success && Array.isArray(data.blocks)) {
-                threejsCodeBlocks = data.blocks;
-                renderThreejsCodeList();
-            } else {
-                console.warn('加载 Three.js 代码块失败:', data.error);
-            }
-        } catch (e) {
-            console.error('加载 Three.js 代码块失败:', e);
-        }
-    }
-
-    function filterThreejsCodeList(term) {
-        threejsCodeSearch = term;
-        renderThreejsCodeList();
-    }
-
-    function renderThreejsCodeList() {
-        const container = document.getElementById('threejs-code-list');
-        const countEl = document.getElementById('threejs-code-count');
-        if (!container) return;
-        if (countEl) countEl.textContent = threejsCodeBlocks.length;
-
-        const term = threejsCodeSearch.toLowerCase().trim();
-        const blocks = term
-            ? threejsCodeBlocks.filter(b =>
-                (b.name || '').toLowerCase().includes(term) ||
-                (b.description || '').toLowerCase().includes(term) ||
-                (b.tags || []).join(' ').toLowerCase().includes(term)
-            )
-            : threejsCodeBlocks;
-
-        if (blocks.length === 0) {
-            container.innerHTML = '<div style="text-align:center;padding:20px;color:#999;font-size:13px;">暂无代码块</div>';
-            return;
-        }
-
-        container.innerHTML = blocks.map(block => {
-            const id = block.id;
-            const name = escapeHtml(block.name || '未命名');
-            const nameJs = escapeJsString(block.name || '未命名');
-            const desc = escapeHtml(block.description || '');
-            const tags = (block.tags || []).slice(0, 3).map(t =>
-                `<span class="threejs-code-tag">${escapeHtml(t)}</span>`
-            ).join('');
-            const codeLen = block.code_length ? formatBytes(block.code_length) : '';
-            return `
-                <div class="object-item draggable-model"
-                     draggable="true"
-                     data-block-id="${id}"
-                     onclick="addThreejsCodeBlockToScene('${id}', '${nameJs}')"
-                     ondragstart="onThreejsCodeDragStart(event, '${id}', '${nameJs}')"
-                     ondragend="onThreejsCodeDragEnd(event)">
-                    <div class="object-info" style="flex:1;min-width:0;">
-                        <div class="object-name" title="${escapeAttr(block.name || '未命名')}">🧩 ${name}</div>
-                        <div class="object-type" title="${escapeAttr(block.description || '')}">
-                            ${desc || 'Three.js 代码块'} ${codeLen ? '· ' + codeLen : ''}
-                        </div>
-                        ${tags ? '<div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap;">' + tags + '</div>' : ''}
-                    </div>
-                </div>
-            `;
-        }).join('');
-    }
-
     async function addThreejsCodeBlockToScene(id, name) {
+        const key = String(id);
+        if (placing.has(key)) return false;
+        placing.add(key);
         try {
-            if (typeof showNotification === 'function') showNotification('正在加载 Three.js 代码块...', 'info');
+            if (typeof showNotification === 'function') showNotification(adminText("正在加载 Three.js 代码块...", "Loading Three.js block…"), 'info');
 
             const res = await fetch('/api/threejs-blocks/' + encodeURIComponent(id));
             const data = await res.json();
-            if (!data.success || !data.block) throw new Error(data.error || '获取代码块失败');
+            if (!data.success || !data.block) throw new Error(data.error || adminText("获取代码块失败", "Could not load block"));
 
             const code = data.block.code || '';
-            if (!code.trim()) throw new Error('代码块内容为空');
+            if (!code.trim()) throw new Error(adminText("代码块内容为空", "Empty block"));
 
-            if (typeof ThreeJSCodeRunner === 'undefined') throw new Error('ThreeJSCodeRunner 未加载');
+            if (typeof ThreeJSCodeRunner === 'undefined') throw new Error(adminText("ThreeJSCodeRunner 未加载", "ThreeJSCodeRunner unavailable"));
             const runner = ThreeJSCodeRunner.runThreeJSCode(code, { mode: 'world', THREE: window.THREE });
-            if (runner.error) throw new Error('代码执行失败: ' + runner.error.message);
+            let scale = 1;
+            try {
+                if (!await ThreeJSCodeRunner.waitForContent(runner)) {
+                    throw new Error(adminText('没有生成可见模型。请先运行预览并检查资源文件。', 'No visible model. Preview and check the required files.'));
+                }
+                // 新放置的对象按主世界同样的初始尺度显示，避免缩微模型或城市大小的样例超出视野。
+                const size = new THREE.Box3().setFromObject(runner.object).getSize(new THREE.Vector3());
+                const extent = Math.max(size.x, size.y, size.z);
+                const min = window.ThreeJSIssueRegistry?.getConfig().thresholds.minObjectDim || 0.5;
+                if (Number.isFinite(extent) && extent > 0) scale = extent < min ? 1 / extent : extent > 50 ? 50 / extent : 1;
+            } finally { runner.dispose?.(); }
 
             const position = getDropPositionInFrontOfCamera();
 
@@ -149,15 +63,15 @@
                     rotation_x: 0,
                     rotation_y: 0,
                     rotation_z: 0,
-                    scale_x: 1,
-                    scale_y: 1,
-                    scale_z: 1
+                    scale_x: scale,
+                    scale_y: scale,
+                    scale_z: scale
                 })
             });
 
             if (!response.ok) {
                 const err = await response.json().catch(() => ({}));
-                throw new Error(err.details || err.error || '添加失败');
+                throw new Error(err.details || err.error || adminText("添加失败", "Could not add"));
             }
 
             const result = await response.json();
@@ -172,11 +86,13 @@
                 }, 300);
             }
 
-            if (typeof showNotification === 'function') showNotification('✅ Three.js 代码块已添加到场景', 'success');
+            if (typeof showNotification === 'function') showNotification(('✅ ' + adminText("Three.js 代码块已添加到场景", "Three.js block added")), 'success');
+            return true;
         } catch (error) {
             console.error('添加 Three.js 代码块失败:', error);
-            if (typeof showNotification === 'function') showNotification('添加失败: ' + error.message, 'error');
-        }
+            if (typeof showNotification === 'function') showNotification((adminText("添加失败:", "Could not add:") + ' ') + error.message, 'error');
+            return false;
+        } finally { placing.delete(key); }
     }
 
     let threejsDragData = null;
@@ -235,8 +151,6 @@
         return group;
     }
 
-    window.loadThreejsCodeBlocks = loadThreejsCodeBlocks;
-    window.filterThreejsCodeList = filterThreejsCodeList;
     window.addThreejsCodeBlockToScene = addThreejsCodeBlockToScene;
     window.onThreejsCodeDragStart = onThreejsCodeDragStart;
     window.onThreejsCodeDragEnd = onThreejsCodeDragEnd;

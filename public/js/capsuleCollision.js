@@ -6,14 +6,12 @@
  *
  * 职责：
  *  1. 注册表：收集 has_collision=true 且已加载的模型（自愈扫描 generatedBuildings）；
- *  2. BVH：对注册模型的几何体建 three-mesh-bvh 加速结构（空闲分帧构建）；
- *     - 等比缩放 mesh：复用原几何，BVH 按 geometry 引用计数共享；
- *     - 非等比缩放 mesh（编辑器自由拉伸的几何体）：烘焙世界变换顶点快照（仅 position+index），
- *       BVH 建在世界空间，任意拉伸都精确，生命周期跟随注册项；
+ *  2. 不同实例共用局部 BVH，大网格由 Worker 建树，异常时按三角面分段降级；
+ *     非等比缩放只变换窄相位候选三角形，不复制整份世界空间顶点。
  *  3. 查询：
  *     - getGroundHeight(x,y,z)：向下射线取模型真实表面高度（可站上顶面/斜坡/平台）；
  *     - checkCapsule(x,feetY,z)：胶囊体与模型表面是否相交（侧向阻挡）；
- *  4. 排除项：占位符、SkinnedMesh、超大模型（>40万面）。
+ *  4. 排除项：占位符、SkinnedMesh、超大模型（>80万面）。
  *
  * 依赖加载顺序：three.min.js (r185 UMD) → three-mesh-bvh.min.js → 本文件。
  * world.js getGroundHeight / player.js checkSideCollision 是消费方，本模块不反向依赖它们。
@@ -70,14 +68,10 @@
 
   // 注册表：id -> ModelRec
   var REG = new Map();
-  // geometry BVH 引用计数：uuid -> {count, building}
+  // 以实际几何对象为键，防止同 uuid 的重载副本复用失效树。
   var BVH_REFS = new Map();
-  // BVH 构建队列（空闲分帧，防大模型建树卡帧）
-  var buildQueue = [];
-  var buildScheduled = false;
   // 面数超限的模型 id（本会话内不再重试，防日志刷屏）
   var TRI_LIMIT_FAILED = new Set();
-  var initialized = false;
   var _lastCheck = null; // 最近一次 checkCapsule 的内部追踪（诊断用）
 
   // ---- 复用临时对象（查询热路径零分配目标）----
@@ -88,7 +82,8 @@
   var _n1 = new THREE.Vector3();
   var _triPoint = new THREE.Vector3();
   var _capPoint = new THREE.Vector3();
-  var _inv = new THREE.Matrix4();
+  var _worldTri = new LIB.ExtendedTriangle();
+  var _localPad = new THREE.Vector3();
   var _ray = new THREE.Ray();
   var _seg = new THREE.Line3();
   var _segLocal = new THREE.Line3();
@@ -99,168 +94,300 @@
   var _rv3 = new THREE.Vector3();
   var _rvRay = new THREE.Ray();
 
-  // ==================== BVH 构建（空闲分帧） ====================
+  // ==================== BVH 构建（每个几何体仅一份） ====================
 
-  function _processBuildQueue() {
-    buildScheduled = false;
-    var deadline = (typeof performance !== 'undefined') ? performance.now() + 8 : Infinity;
-    while (buildQueue.length > 0 && performance.now() < deadline) {
-      var item = buildQueue.shift();
-      try {
-        if (!item.geometry.boundsTree && item.geometry.attributes.position) {
-          item.geometry.computeBoundsTree();
+  var MAIN_TRIS = 1024;
+  var COPY_BATCH = 4096;
+  var SLICE_MS = 1.25;
+  var localQueue = new Set();
+  var workerQueue = new Set();
+  var worker = null, workerJob = null, workerTimer = null, nextId = 0;
+  var workerDisabled = typeof Worker !== 'function';
+  var scheduled = null, skippedFrames = 0;
+  var stats = { workerBuilt: 0, localBuilt: 0, slicedBuilt: 0, reused: 0,
+    cancelled: 0, failed: 0, slices: 0, maxSliceMs: 0 };
+
+  function _stopWorker() {
+    clearTimeout(workerTimer);
+    workerTimer = null;
+    if (worker) {
+      worker.onerror = worker.onmessage = worker.onmessageerror = null;
+      worker.terminate();
+      worker = null;
+    }
+    workerJob = null;
+  }
+
+  function _fallback(ref) {
+    // Worker 构造、脚本加载、传输、反序列化失败都走分段路径，禁止同步重建整棵大树。
+    ref.copy = ref.data = null;
+    workerQueue.delete(ref);
+    localQueue.add(ref);
+  }
+
+  function _workerFailed() {
+    var ref = workerJob;
+    _stopWorker();
+    workerDisabled = true;
+    if (ref) _fallback(ref);
+    workerQueue.forEach(_fallback);
+    _scheduleBuild();
+  }
+
+  function _dispatch(ref) {
+    try {
+      clearTimeout(workerTimer);
+      if (!worker) {
+        var w = new Worker('/js/workers/collisionBVH.js?v=1');
+        worker = w;
+        w.onerror = w.onmessageerror = function () {
+          if (worker === w) _workerFailed();
+        };
+        w.onmessage = function (ev) {
+          var job = workerJob;
+          if (worker !== w || !job || ev.data.id !== job.id) return;
+          clearTimeout(workerTimer);
+          workerJob = null;
+          job.data = ev.data.data;
+          localQueue.add(job);
+          // 复用一条线程，长时间空闲时连同库及其内部缓存一起释放。
+          workerTimer = setTimeout(_stopWorker, 15000);
+          _scheduleBuild();
+        };
+      }
+      var copy = ref.copy;
+      workerQueue.delete(ref);
+      workerJob = ref;
+      ref.copy = null;
+      var transfer = [copy.positions.buffer];
+      if (copy.index) transfer.push(copy.index.buffer);
+      worker.postMessage({ id: ref.id, positions: copy.positions, index: copy.index,
+        groups: ref.geometry.groups, drawRange: ref.geometry.drawRange }, transfer);
+      workerTimer = setTimeout(_workerFailed, 20000);
+    } catch (err) {
+      _workerFailed();
+    }
+  }
+
+  function _copyStep(ref) {
+    var geometry = ref.geometry;
+    var pos = geometry.attributes.position, idx = geometry.index;
+    var copy = ref.copy;
+    if (!copy) {
+      var PosArray = pos.array instanceof Float32Array ? Float32Array : Float64Array;
+      copy = ref.copy = { positions: new PosArray(3 * pos.count), p: 0,
+        index: idx && new idx.array.constructor(idx.count), i: 0 };
+    }
+    if (copy.p < pos.count) {
+      var end = Math.min(pos.count, copy.p + COPY_BATCH);
+      if (!pos.isInterleavedBufferAttribute && !pos.normalized && pos.itemSize === 3 &&
+          pos.array instanceof Float32Array) {
+        copy.positions.set(pos.array.subarray(copy.p * 3, end * 3), copy.p * 3);
+      } else {
+        for (var i = copy.p; i < end; i++) {
+          copy.positions[i * 3] = pos.getX(i);
+          copy.positions[i * 3 + 1] = pos.getY(i);
+          copy.positions[i * 3 + 2] = pos.getZ(i);
         }
-        if (item.onDone) item.onDone();
-      } catch (e) {
-        console.warn('[CapsuleCollision] BVH 构建失败:', e && e.message);
+      }
+      copy.p = end;
+      return;
+    }
+    if (idx && copy.i < idx.count) {
+      var limit = Math.min(idx.count, copy.i + 3 * COPY_BATCH);
+      copy.index.set(idx.array.subarray(copy.i, limit), copy.i);
+      copy.i = limit;
+      return;
+    }
+    _dispatch(ref);
+  }
+
+  // 没有 Worker 时将有效 drawRange 拆为独立的 BVH 根节点。每次最多建 MAIN_TRIS
+  // 个三角面，只在私有索引里重排，position 仍复用原数组。所有段合并后才对查询公开。
+  function _sliceStep(ref) {
+    var src = ref.geometry, pos = src.attributes.position, index = src.index;
+    var part = ref.part;
+    if (!part) {
+      var g = new THREE.BufferGeometry();
+      g.setAttribute('position', pos);
+      var count = index ? index.count : pos.count;
+      var Index = index ? index.array.constructor : (count > 65535 ? Uint32Array : Uint16Array);
+      g.setIndex(new THREE.BufferAttribute(new Index(count), 1));
+      var start = Math.max(0, src.drawRange.start);
+      part = ref.part = { geom: g, roots: [], start: start,
+        end: Math.min(count, start + src.drawRange.count) };
+    }
+    var from = part.start, to = Math.min(part.end, from + 3 * MAIN_TRIS);
+    var arr = part.geom.index.array;
+    if (index) arr.set(index.array.subarray(from, to), from);
+    else for (var i = from; i < to; i++) arr[i] = i;
+    part.start = to;
+    var groups = src.groups;
+    if (groups.length) {
+      part.geom.groups = groups.filter(function (group) {
+        return group.start < to && group.start + group.count > from;
+      });
+    }
+    if (to - from >= 3 && (!groups.length || part.geom.groups.length)) {
+      var tree = new LIB.MeshBVH(part.geom, {
+        range: { start: from, count: to - from }, setBoundingBox: false
+      });
+      var data = LIB.MeshBVH.serialize(tree, { cloneBuffers: false });
+      for (var j = 0; j < data.roots.length; j++) part.roots.push(data.roots[j]);
+    }
+    if (to < part.end) return;
+    if (!part.roots.length) throw new Error('无有效碰撞面');
+    part.geom.groups = groups;
+    ref.tree = LIB.MeshBVH.deserialize({ version: 1, roots: part.roots, index: arr },
+      part.geom, { setIndex: false });
+    ref.part = null;
+    stats.slicedBuilt++;
+  }
+
+  function _localStep(ref) {
+    if (!ref.tree) {
+      if (ref.data) {
+        try {
+          ref.tree = LIB.MeshBVH.deserialize(ref.data, ref.geometry, { setIndex: false });
+          stats.workerBuilt++;
+        } catch (e) {
+          _fallback(ref);
+          return;
+        }
+        ref.data = null;
+      } else if (ref.large) {
+        _sliceStep(ref);
+        if (!ref.tree) return;
+      } else {
+        ref.tree = new LIB.MeshBVH(ref.geometry, { indirect: true, setBoundingBox: false });
+        stats.localBuilt++;
+      }
+      // 分段降级版使用私有索引，不可挂到渲染几何体上。
+      if (ref.tree.geometry === ref.geometry && !ref.geometry.boundsTree) {
+        ref.geometry.boundsTree = ref.tree;
+        ref.owned = true;
       }
     }
-    if (buildQueue.length > 0) _scheduleBuild();
+    if (!ref.box) ref.box = ref.tree.getBoundingBox(new THREE.Box3());
+    // 大量实例共享同一份几何时，登记到各自的空间格也要分帧。
+    var mr = ref.waiting.values().next().value;
+    if (mr) {
+      ref.waiting.delete(mr);
+      _meshReady(mr);
+    }
+    if (!ref.waiting.size) localQueue.delete(ref);
+  }
+
+  function _processBuildQueue() {
+    scheduled = null;
+    var budget = window.WorldFrameBudget;
+    var start = performance.now();
+    var limit = budget && budget.turning && budget.turning() ? 0.25 : SLICE_MS;
+    var granted = !budget || budget.take('collision', limit);
+    // 持续低帧时推进短切片，避免长时间卡在方盒碰撞。常规近身查询不受预算影响。
+    if (!granted && ++skippedFrames < 8) return _scheduleBuild();
+    if (!granted) limit = 0.25;
+    skippedFrames = 0;
+    do {
+      var copy = !workerJob && workerQueue.size > 0;
+      var ref = (copy ? workerQueue : localQueue).values().next().value;
+      if (!ref) break;
+      try {
+        if (copy) _copyStep(ref);
+        else _localStep(ref);
+      } catch (err) {
+        if (copy) _fallback(ref);
+        else {
+          // 保持 pending，避免只完成部分 mesh 就移除整个模型的兜底盒。
+          localQueue.delete(ref);
+          ref.part = ref.data = null;
+          ref.failed = true;
+          stats.failed++;
+          console.warn('[CapsuleCollision] 保留兜底碰撞:', err && err.message);
+        }
+      }
+    } while (performance.now() - start < limit);
+    var elapsed = performance.now() - start;
+    if (budget && budget.spent) budget.spent(elapsed, granted ? limit : 0);
+    stats.slices++;
+    stats.maxSliceMs = Math.max(stats.maxSliceMs, elapsed);
+    _scheduleBuild();
   }
 
   function _scheduleBuild() {
-    if (buildScheduled) return;
-    buildScheduled = true;
-    if (typeof requestIdleCallback === 'function') {
-      requestIdleCallback(_processBuildQueue, { timeout: 500 });
-    } else {
-      setTimeout(_processBuildQueue, 16);
-    }
+    if (scheduled !== null || (!localQueue.size && (workerJob || !workerQueue.size))) return;
+    scheduled = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame(_processBuildQueue) : setTimeout(_processBuildQueue, 16);
   }
 
-  function _flushCallbacks(rec) {
-    var cbs = rec.callbacks || [];
-    rec.callbacks = [];
-    for (var i = 0; i < cbs.length; i++) {
-      if (cbs[i]) cbs[i]();
-    }
-  }
-
-  function _acquireBVH(geometry, onDone) {
-    var uuid = geometry.uuid;
-    var rec = BVH_REFS.get(uuid);
-    if (rec) {
-      rec.count++;
-      if (geometry.boundsTree) {
-        if (onDone) onDone(); // BVH 已就绪
-      } else {
-        // BVH 构建中：挂回调，构建完成后统一触发（绝不能丢弃）
-        if (!rec.callbacks) rec.callbacks = [];
-        if (onDone) rec.callbacks.push(onDone);
-        if (!rec.building) {
-          rec.building = true;
-          buildQueue.push({ geometry: geometry, onDone: function () {
-            rec.building = false;
-            _flushCallbacks(rec);
-          } });
-          _scheduleBuild();
-        }
+  function _acquireBVH(mr, deferGrid) {
+    var geometry = mr.geometry;
+    var ref = BVH_REFS.get(geometry);
+    if (!ref) {
+      var count = geometry.index ? geometry.index.count : geometry.attributes.position.count;
+      ref = { id: ++nextId, geometry: geometry, tree: geometry.boundsTree || null,
+        large: count > 3 * MAIN_TRIS, count: 0, waiting: new Set() };
+      BVH_REFS.set(geometry, ref);
+      if (!ref.tree) {
+        if (ref.large && !workerDisabled) workerQueue.add(ref);
+        else localQueue.add(ref);
       }
-      return true;
-    }
-    if (!geometry.attributes.position || geometry.attributes.position.count < 3) return false;
-    var recNew = { count: 1, building: true, callbacks: onDone ? [onDone] : [] };
-    BVH_REFS.set(uuid, recNew);
-    buildQueue.push({ geometry: geometry, onDone: function () {
-      recNew.building = false;
-      _flushCallbacks(recNew);
-    } });
-    _scheduleBuild();
-    return true;
-  }
-
-  function _releaseBVH(geometry) {
-    var rec = BVH_REFS.get(geometry.uuid);
-    if (!rec) return;
-    rec.count--;
-    if (rec.count <= 0) {
-      BVH_REFS.delete(geometry.uuid);
-      try {
-        if (geometry.boundsTree) geometry.disposeBoundsTree();
-      } catch (e) { /* geometry 可能已被销毁，忽略 */ }
+    } else stats.reused++;
+    mr.ref = ref;
+    ref.count++;
+    if (ref.tree && !deferGrid) {
+      if (!ref.box) ref.box = ref.tree.getBoundingBox(new THREE.Box3());
+      _meshReady(mr);
+    } else {
+      ref.waiting.add(mr);
+      if (ref.tree) localQueue.add(ref);
+      _scheduleBuild();
     }
   }
 
-  // 私有 BVH（烘焙几何专用，生命周期跟随注册项，无共享引用计数）
-  function _buildPrivateBVH(geometry, onDone) {
-    buildQueue.push({ geometry: geometry, onDone: onDone });
-    _scheduleBuild();
+  function _releaseBVH(mr) {
+    var ref = mr.ref;
+    ref.waiting.delete(mr);
+    if (--ref.count > 0) return;
+    BVH_REFS.delete(ref.geometry);
+    localQueue.delete(ref);
+    workerQueue.delete(ref);
+    if (!ref.tree) stats.cancelled++;
+    if (workerJob === ref) _stopWorker();
+    if (ref.owned && ref.geometry.boundsTree === ref.tree) ref.geometry.disposeBoundsTree();
+    ref.part = ref.copy = ref.data = ref.tree = null;
   }
 
-  // ==================== 世界缩放判定与烘焙 ====================
-
-  var _IDENTITY = new THREE.Matrix4();
-
-  // 世界矩阵三列长度 ≈ 相等视为等比缩放
-  function _isWorldScaleUniform(m) {
-    var e = m.elements;
-    var sx = Math.sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
-    var sy = Math.sqrt(e[4] * e[4] + e[5] * e[5] + e[6] * e[6]);
-    var sz = Math.sqrt(e[8] * e[8] + e[9] * e[9] + e[10] * e[10]);
-    var avg = (sx + sy + sz) / 3;
-    if (avg < 1e-9) return false;
-    return Math.abs(sx - sy) / avg < 0.02 &&
-           Math.abs(sy - sz) / avg < 0.02 &&
-           Math.abs(sx - sz) / avg < 0.02;
-  }
-
-  function _worldScaleAvg(m) {
-    var e = m.elements;
-    return (Math.sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]) +
-            Math.sqrt(e[4] * e[4] + e[5] * e[5] + e[6] * e[6]) +
-            Math.sqrt(e[8] * e[8] + e[9] * e[9] + e[10] * e[10])) / 3;
-  }
-
-  /**
-   * 把 mesh 的顶点按当前世界变换烘焙成一份"仅供碰撞"的几何快照
-   * （只含 position + index，无 UV/法线/材质，内存 ≈ 12 字节/顶点）。
-   * 用于非等比缩放的 mesh：BVH 直接建在世界空间上，任意拉伸都精确。
-   */
-  function _bakeWorldGeometry(mesh) {
-    var src = mesh.geometry;
-    var pos = src.attributes.position;
-    mesh.updateWorldMatrix(true, false);
-    var m = mesh.matrixWorld;
-    var n = pos.count;
-    var arr = new Float32Array(n * 3);
-    var v = new THREE.Vector3();
-    for (var i = 0; i < n; i++) {
-      v.fromBufferAttribute(pos, i).applyMatrix4(m);
-      arr[i * 3] = v.x;
-      arr[i * 3 + 1] = v.y;
-      arr[i * 3 + 2] = v.z;
-    }
-    var g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(arr, 3));
-    if (src.index) g.setIndex(src.index.clone());
-    g.computeBoundingBox();
-    g.computeBoundingSphere();
-    return g;
+  function _releaseModel(rec) {
+    rec.meshes.forEach(_releaseBVH);
+    if (!BVH_REFS.size) {
+      if (scheduled !== null) {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(scheduled);
+        else clearTimeout(scheduled);
+        scheduled = null;
+      }
+      _stopWorker();
+    } else _scheduleBuild();
   }
 
   // ==================== 注册 ====================
 
-  /**
-   * 注册一个模型参与表面碰撞。
-   * 返回 true=已注册（含排队建 BVH），false=不适合（蒙皮/超大等）。
-   * - 合批几何建筑（__geometryBatched，源模型已摘出场景）作为静态快照注册；
-   * - 世界缩放非等比的 mesh（编辑器自由拉伸的几何体）烘焙世界变换快照，
-   *   BVH 直接建在世界空间，任意拉伸都精确。
-   */
-  function registerModel(id, model) {
+  function _meshReady(mr) {
+    var rec = mr.owner;
+    mr.aabb = new THREE.Box3();
+    mr.invMatrix = new THREE.Matrix4();
+    _indexMesh(rec, mr);
+    mr.hasBVH = true;
+    rec.ready++;
+    rec.pending--;
+  }
+
+  function registerModel(id, model, refresh) {
     if (!id || !model) return false;
     var existing = REG.get(id);
-    if (existing) {
-      if (existing.model === model) return true;
-      // 【碰撞同步】同 id 换了新模型实例（卸载重载竞态/编辑重建）：旧注册绑的是已移出
-      // 场景的死模型，会让表面碰撞静默失效且阻断 AABB 清理——必须先清旧再重建
-      unregisterModel(id);
-    }
-    var isStaticSnapshot = !!model.userData.__geometryBatched;
-
-    var meshRecs = [];
-    var totalTris = 0;
-    model.updateMatrixWorld(true);
+    if (existing && existing.model === model && !refresh) return true;
+    var meshes = [], totalTris = 0;
+    model.updateWorldMatrix(true, true);
     model.traverse(function (child) {
       if (!child.isMesh || child.isSkinnedMesh) return;
       var geom = child.geometry;
@@ -268,181 +395,113 @@
       var tris = (geom.index ? geom.index.count : geom.attributes.position.count) / 3;
       if (tris < 1) return;
       totalTris += tris;
-      // 逐 mesh 判定世界缩放：非等比 → 烘焙；等比 → 复用原几何共享 BVH
-      var baked = !_isWorldScaleUniform(child.matrixWorld);
-      meshRecs.push({ mesh: child, geometry: geom, baked: baked });
+      meshes.push({ mesh: child, geometry: geom });
     });
-
-    if (meshRecs.length === 0) return false;
-    if (totalTris > MAX_TRIS_PER_MODEL) {
-      // 记忆失败：自愈扫描不再每 2s 重试刷屏（卸载后重新加载同一模型仍会被此记忆拦截，
-      // 因为面数不会变化；如需重试可调 CapsuleCollision._recs 或刷新页面）
-      TRI_LIMIT_FAILED.add(id);
-      console.warn('[CapsuleCollision] 模型面数 ' + Math.round(totalTris) + ' 超限，跳过表面碰撞: id=' + id + '（仅提示一次）');
+    if (!meshes.length || totalTris > MAX_TRIS_PER_MODEL) {
+      unregisterModel(id);
+      if (totalTris > MAX_TRIS_PER_MODEL) {
+        TRI_LIMIT_FAILED.add(id);
+        console.warn('[CapsuleCollision] 超过面数上限，保留方盒: id=' + id);
+      }
       return false;
     }
 
-    var pending = 0;
-    // pending：还没建好 BVH 的 mesh 数。0 表示胶囊已能真正挡人（被禁用的 mesh 不计）。
-    // 【即时生效】调用方靠它决定"兜底 AABB 盒能不能收掉"——早收就会开出一段无碰撞空窗。
-    var modelRec = { id: id, model: model, meshes: meshRecs, ready: 0, pending: 0, staticSnapshot: isStaticSnapshot };
-    meshRecs.forEach(function (mr) {
-      mr.aabb = new THREE.Box3();
+    var rec = { id: id, model: model, meshes: meshes, ready: 0, pending: meshes.length,
+      staticSnapshot: !!model.userData.__geometryBatched,
+      grid: new Map(), gridBig: [], _mwEls: model.matrixWorld.elements.slice() };
+    // 新加载的碎片模型即使所有树都已命中缓存，也把批量建格留给调度器。
+    // 原地编辑刷新仍同步接管已就绪的网格，避免角色脚下突然失去支撑。
+    var deferGrid = !existing && meshes.length > 128;
+    meshes.forEach(function (mr) {
+      mr.owner = rec;
       mr.hasBVH = false;
-      var done = function () {
-        mr.hasBVH = true;
-        modelRec.ready++;
-        if (modelRec.pending > 0) modelRec.pending--;
-        // BVH 异步就绪后网格索引必须重建（注册时建格必然为空：BVH 尚未就绪，
-        // hasBVH 全 false 会被 _buildGrid 全部跳过——否则碰撞静默失效）
-        modelRec._gridDirty = true;
-      };
-      if (mr.baked) {
-        // 私有世界空间快照：矩阵全为单位阵，半径换算系数 = 1
-        mr.geometry = _bakeWorldGeometry(mr.mesh);
-        mr.bakeEls = mr.mesh.matrixWorld.elements.slice(); // 烘焙基准（float64 精确拷贝，编辑跟随检测用）
-        mr.uniformScale = 1;
-        mr.worldMatrix = _IDENTITY;
-        mr.invMatrix = _IDENTITY;
-        mr.aabb.copy(mr.geometry.boundingBox);
-        mr.private = true;
-        pending++;
-        modelRec.pending++;
-        _buildPrivateBVH(mr.geometry, done);
-      } else {
-        mr.uniformScale = _worldScaleAvg(mr.mesh.matrixWorld);
-        mr.worldMatrix = mr.mesh.matrixWorld; // 活引用（模型被移动时自动跟随）
-        mr.aabbMatrix = new Float32Array(16);
-        mr.invMatrix = new THREE.Matrix4();
-        // 必须先计数再 acquire：几何已在别处的 BVH 会让 onDone 同步触发，
-        // 顺序反了会把这次递减吃掉，pending 永久不为 0（兜底盒永远收不掉）
-        pending++;
-        modelRec.pending++;
-        var ok = _acquireBVH(mr.geometry, done);
-        if (!ok) {
-          mr.disabled = true;
-          pending--;
-          modelRec.pending--;
-        }
-      }
+      mr.worldMatrix = mr.mesh.matrixWorld;
+      _acquireBVH(mr, deferGrid);
     });
-    if (pending === 0) return false;
-
-    REG.set(id, modelRec);
+    // 编辑、换实例时先获取新引用，再释放旧记录。开门或整体移动不再重建相同几何。
+    REG.set(id, rec);
+    if (existing) _releaseModel(existing);
     return true;
   }
 
   function unregisterModel(id) {
     var rec = REG.get(id);
     if (!rec) return false;
-    rec.meshes.forEach(function (mr) {
-      if (mr.private) {
-        try {
-          if (mr.geometry.boundsTree) mr.geometry.disposeBoundsTree();
-        } catch (e) { /* 忽略 */ }
-        mr.geometry.dispose();
-      } else {
-        _releaseBVH(mr.geometry);
-      }
-    });
     REG.delete(id);
+    _releaseModel(rec);
     return true;
   }
 
   function clear() {
     Array.from(REG.keys()).forEach(unregisterModel);
+    TRI_LIMIT_FAILED.clear();
   }
 
   // ==================== 变换缓存与粗筛 ====================
 
-  // 校验单个 mesh 的世界变换缓存；矩阵变了就重算 AABB 与逆矩阵（烘焙快照无需跟踪）
-  function _validateTransform(mr) {
-    if (mr.baked) return;
-    var mw = mr.mesh.matrixWorld;
-    var el = mw.elements;
-    var cache = mr.aabbMatrix;
-    for (var i = 0; i < 16; i++) {
-      if (cache[i] !== el[i]) break;
-      if (i === 15) return; // 完全一致，缓存有效
-    }
-    _validateTransformForce(mr);
-  }
-
-  // 无条件重算单个 mesh 的变换缓存（AABB / 逆矩阵）
+  // 局部 BVH 在任意拉伸下均可共享。用逆矩阵的行长求世界球在局部三轴上的
+  // 精确包围半径。拉伸、错切时仅把窄相位命中的三角形变回世界坐标测真实距离。
   function _validateTransformForce(mr) {
-    if (mr.baked) return; // 烘焙快照恒等变换，aabb 注册时已定格
-    var mw = mr.mesh.matrixWorld;
-    var el = mw.elements;
-    var cache = mr.aabbMatrix;
-    for (var j = 0; j < 16; j++) cache[j] = el[j];
+    var mw = mr.worldMatrix;
+    mr.aabbMatrix = mw.elements.slice();
     mr.invMatrix.copy(mw).invert();
-    mr.aabb.setFromObject(mr.mesh);
-    mr.hasTransform = true;
+    mr.aabb.copy(mr.ref.box).applyMatrix4(mw);
+    var e = mr.invMatrix.elements;
+    var rx = Math.hypot(e[0], e[4], e[8]);
+    var ry = Math.hypot(e[1], e[5], e[9]);
+    var rz = Math.hypot(e[2], e[6], e[10]);
+    mr.radiusScale = (mr.radiusScale || new THREE.Vector3()).set(rx, ry, rz);
+    var tol = 1e-6 * rx * rx;
+    var uniform = rx > 0 && Math.abs(rx - ry) < 1e-6 * rx && Math.abs(rx - rz) < 1e-6 * rx &&
+      Math.abs(e[0]*e[1] + e[4]*e[5] + e[8]*e[9]) < tol &&
+      Math.abs(e[1]*e[2] + e[5]*e[6] + e[9]*e[10]) < tol &&
+      Math.abs(e[2]*e[0] + e[6]*e[4] + e[10]*e[8]) < tol;
+    mr.worldTest = !uniform;
+    mr.uniformScale = uniform ? 1 / rx : 1;
   }
 
-  // ---- 模型级空间网格索引 ----
-  // 背景：超大碎片模型（如 2784 mesh 的城市 GLB）注册后，旧版 _collectNear 每次查询
-  // 都要全量遍历其全部 meshRec（逐 mesh 16 元素矩阵校验 + AABB 测试），每次 3ms+，
-  // 每帧 2~4 次查询 → 持续吃掉 6ms+/帧，表现为"走进大模型区域连续微卡"。
-  // 方案：按 GRID_CELL 把各 mesh 的世界 AABB 挂到 x/z 网格；查询只取附近格子；
-  // 模型是否被移动用"模型根矩阵 16 元素快照"一次比较判定（代替逐 mesh 检测）。
   var _stamp = 0; // 查询级去重标记（一个 mesh 的 AABB 可能跨多个格子）
 
   function _gridKey(ix, iz) {
     return (ix + 65536) * 131072 + (iz + 65536);
   }
 
-  // 构建/重建单个模型的网格索引（注册后首次查询或模型被移动时触发）
-  function _buildGrid(rec) {
-    var map = new Map();
-    var big = [];
-    for (var k = 0; k < rec.meshes.length; k++) {
-      var mr = rec.meshes[k];
-      if (mr.disabled || !mr.hasBVH) continue;
-      _validateTransformForce(mr);
-      var b = mr.aabb;
-      var x0 = Math.floor(b.min.x / GRID_CELL), x1 = Math.floor(b.max.x / GRID_CELL);
-      var z0 = Math.floor(b.min.z / GRID_CELL), z1 = Math.floor(b.max.z / GRID_CELL);
-      if ((x1 - x0 + 1) * (z1 - z0 + 1) > GRID_MAX_CELLS_PER_MESH) {
-        big.push(mr); // 巨型面片（如跨全城地坪）：格子插入成本过高，改为每次查询必测
-        continue;
-      }
-      for (var ix = x0; ix <= x1; ix++) {
-        for (var iz = z0; iz <= z1; iz++) {
-          var key = _gridKey(ix, iz);
-          var arr = map.get(key);
-          if (!arr) { arr = []; map.set(key, arr); }
-          arr.push(mr);
-        }
+  // 每构建好一个 mesh 增量登记，避免某一帧首个查询承担整栋数千 mesh 的建格。
+  function _indexMesh(rec, mr) {
+    _validateTransformForce(mr);
+    var b = mr.aabb;
+    if (b.isEmpty() || !Number.isFinite(b.min.x + b.max.x + b.min.z + b.max.z)) return;
+    var x0 = Math.floor(b.min.x / GRID_CELL), x1 = Math.floor(b.max.x / GRID_CELL);
+    var z0 = Math.floor(b.min.z / GRID_CELL), z1 = Math.floor(b.max.z / GRID_CELL);
+    if ((x1 - x0 + 1) * (z1 - z0 + 1) > GRID_MAX_CELLS_PER_MESH) {
+      rec.gridBig.push(mr);
+      return;
+    }
+    for (var ix = x0; ix <= x1; ix++) {
+      for (var iz = z0; iz <= z1; iz++) {
+        var key = _gridKey(ix, iz);
+        var arr = rec.grid.get(key);
+        if (!arr) { arr = []; rec.grid.set(key, arr); }
+        arr.push(mr);
       }
     }
-    rec.grid = map;
-    rec.gridBig = big;
   }
 
-  // 模型级脏检测 + 惰性重建：矩阵快照（float64 精确拷贝，与 _elNear 同一套纪律，
-  // 严禁 Float32Array 截断——那会导致每次比较都失配、每帧全量重建，v4 教训）
+  function _sameMatrix(a, b) {
+    for (var i = 0; i < 16; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
   function _ensureModelSpatial(rec) {
-    var now = (typeof performance !== 'undefined') ? performance.now() : Date.now();
-    // pending===0 表示"能建 BVH 的 mesh 都建完了"（被禁用的不计），比 ready>=总数 更准：
-    // 含禁用 mesh 的模型用旧判据会永远判未就绪，导致网格每秒重建一次
-    var allReady = (rec.pending || 0) === 0;
-    var dirty = rec._gridDirty || !rec.grid;
     var el = rec.model.matrixWorld.elements;
-    var snap = rec._mwEls;
-    if (!dirty && snap) {
-      for (var i = 0; i < 16; i++) {
-        if (snap[i] !== el[i]) { dirty = true; break; }
-      }
+    if (!rec._gridDirty && _sameMatrix(rec._mwEls, el)) return;
+    rec.grid.clear();
+    rec.gridBig.length = 0;
+    for (var k = 0; k < rec.meshes.length; k++) {
+      if (rec.meshes[k].hasBVH) _indexMesh(rec, rec.meshes[k]);
     }
-    if (!dirty) return;
-    // BVH 仍在分批构建时降频重建（≥1s 一次）：等价于旧版"无 BVH 的 mesh 不参与
-    // 候选"，只延迟 ≤1s 生效；全部就绪后 _gridDirty 不再产生，走纯快照比较
-    if (!allReady && rec._gridBuiltAt && (now - rec._gridBuiltAt) < 1000) return;
-    _buildGrid(rec);
-    rec._gridBuiltAt = now;
     rec._gridDirty = false;
-    rec._mwEls = Array.from(el);
+    rec._mwEls = el.slice();
   }
 
   // 收集点/线段附近的候选 mesh（网格索引 + AABB 精筛）
@@ -516,8 +575,7 @@
 
     for (var i = 0; i < candidates.length; i++) {
       var mr = candidates[i];
-      var geom = mr.geometry;
-      var bt = geom.boundsTree;
+      var bt = mr.ref.tree;
       if (!bt) continue;
 
       // 世界 → 本地（等比缩放，方向变换后归一即可）
@@ -566,10 +624,10 @@
 
     for (var i = 0; i < candidates.length; i++) {
       var mr = candidates[i];
-      var bt = mr.geometry.boundsTree;
+      var bt = mr.ref.tree;
       if (!bt) continue;
 
-      // 世界 → 本地：等比缩放下胶囊仍是胶囊（烘焙快照即世界空间，恒等变换）
+      // 世界 → 本地，拉伸后的胶囊只取保守包围盒作粗筛。
       _v1.copy(_seg.start).applyMatrix4(mr.invMatrix);
       _v2.copy(_seg.end).applyMatrix4(mr.invMatrix);
       _segLocal.start.copy(_v1);
@@ -579,13 +637,20 @@
       _box.makeEmpty();
       _box.expandByPoint(_segLocal.start);
       _box.expandByPoint(_segLocal.end);
-      _box.expandByScalar(localRadius);
+      _box.expandByVector(_localPad.copy(mr.radiusScale).multiplyScalar(radius));
 
       var hit = false;
       bt.shapecast({
         intersectsBounds: function (b) { return b.intersectsBox(_box); },
         intersectsTriangle: function (tri) {
-          var dist = tri.closestPointToSegment(_segLocal, _triPoint, _capPoint);
+          if (mr.worldTest) {
+            _worldTri.a.copy(tri.a).applyMatrix4(mr.worldMatrix);
+            _worldTri.b.copy(tri.b).applyMatrix4(mr.worldMatrix);
+            _worldTri.c.copy(tri.c).applyMatrix4(mr.worldMatrix);
+            _worldTri.needsUpdate = true;
+            tri = _worldTri;
+          }
+          var dist = tri.closestPointToSegment(mr.worldTest ? _seg : _segLocal, _triPoint, _capPoint);
           if (_lastCheck) {
             _lastCheck.tris++;
             if (dist < _lastCheck.minDist) _lastCheck.minDist = +dist.toFixed(4);
@@ -596,7 +661,7 @@
           // 不能用接触点高度过滤——垂直墙面与胶囊线段平行，接触点 y 恰在
           // feetY+0.3 边界上，浮点误差会随机放行穿墙（已踩坑）。
           tri.getNormal(_n1);
-          _n1.transformDirection(mr.worldMatrix);
+          if (!mr.worldTest) _n1.transformDirection(mr.worldMatrix);
           if (_n1.y > 0.5) {
             if (_lastCheck) _lastCheck.filtered++;
             return false;
@@ -607,7 +672,8 @@
           if (stepOver > 0) {
             var maxY = -Infinity;
             for (var k = 0; k < 3; k++) {
-              _v4.copy(k === 0 ? tri.a : (k === 1 ? tri.b : tri.c)).applyMatrix4(mr.worldMatrix);
+              _v4.copy(k === 0 ? tri.a : (k === 1 ? tri.b : tri.c));
+              if (!mr.worldTest) _v4.applyMatrix4(mr.worldMatrix);
               if (_v4.y > maxY) maxY = _v4.y;
             }
             if (maxY <= stepOverY) {
@@ -655,7 +721,7 @@
     var best = Infinity;
     for (var i = 0; i < candidates.length; i++) {
       var mr = candidates[i];
-      var bt = mr.geometry && mr.geometry.boundsTree;
+      var bt = mr.ref.tree;
       if (!bt) continue;
 
       // 世界 → 本地
@@ -697,7 +763,7 @@
     var d = entry.data || {};
     var px = d.position_x, pz = d.position_z;
     world.collisionObjects = world.collisionObjects.filter(function (c) {
-      if (c.id === id) return false; // 几何建筑碰撞盒带 id
+      if (c.id != null) return c.id !== id; // 几何建筑碰撞盒带 id
       if (c.anchor && typeof px === 'number' &&
           Math.abs(c.anchor.x - px) < 0.1 && Math.abs(c.anchor.z - pz) < 0.1) {
         return false; // uploaded_model 碰撞盒按锚点匹配
@@ -713,56 +779,6 @@
    */
   function _recReady(rec) {
     return !!rec && rec.ready > 0 && (rec.pending || 0) === 0;
-  }
-
-  // ---- 烘焙快照编辑跟随检测 ----
-
-  // 单元素比较：相对容差 1e-6（float64 确定性重算本应完全相等，容差仅兜底重计算噪声）
-  function _elNear(a, b) {
-    if (a === b) return true;
-    var d = a - b;
-    if (d < 0) d = -d;
-    var m = a < 0 ? -a : a;
-    var mb = b < 0 ? -b : b;
-    if (mb > m) m = mb;
-    return d <= 1e-6 * (m > 1 ? m : 1);
-  }
-
-  // baked 快照是否已偏离烘焙基准（模型被编辑器/override 挪动或缩放）
-  function _bakedDiffersFromBake(rec) {
-    for (var k = 0; k < rec.meshes.length; k++) {
-      var mr = rec.meshes[k];
-      if (!mr.baked || !mr.bakeEls || mr.disabled) continue;
-      var el = mr.mesh.matrixWorld.elements;
-      for (var i = 0; i < 16; i++) {
-        if (!_elNear(mr.bakeEls[i], el[i])) return true;
-      }
-    }
-    return false;
-  }
-
-  // 捕获当前全部 baked mesh 的世界矩阵（float64 精确拷贝，用于"连续两次观测一致"判定）
-  function _captureBakedEls(rec) {
-    var out = [];
-    for (var k = 0; k < rec.meshes.length; k++) {
-      var mr = rec.meshes[k];
-      if (mr.baked && mr.bakeEls && !mr.disabled) {
-        out.push(mr.mesh.matrixWorld.elements.slice());
-      }
-    }
-    return out;
-  }
-
-  function _elsEqual(a, b) {
-    if (!a || !b || a.length !== b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      var ea = a[i], eb = b[i];
-      if (!ea || !eb || ea.length !== eb.length) return false;
-      for (var j = 0; j < ea.length; j++) {
-        if (!_elNear(ea[j], eb[j])) return false;
-      }
-    }
-    return true;
   }
 
   // ---- AABB 兜底盒对账（周期幂等清理） ----
@@ -790,15 +806,9 @@
    */
   function _reconcileAabbs(world) {
     if (!world.collisionObjects) return;
-    // 1) 已接管模型周期性清理其 AABB（幂等）
-    REG.forEach(function (rec, id) {
-      // 【即时生效】BVH 还没建完的注册项保留兜底盒，否则这段窗口内玩家能穿过模型
-      if (!_recReady(rec)) return;
-      var entry = world.generatedBuildings.get(id);
-      if (entry && entry.data) _removeAabbFor(world, id, entry);
-    });
-
+    // 有 id 的盒只需下面这一趟查表，不为每个已注册模型过滤整份碰撞列表。
     var list = world.collisionObjects;
+    var readyAnchors = null;
     var seenId = new Set();
     var seenOrphan = new Set();
     var remove = new Set();
@@ -829,66 +839,76 @@
             }
           } catch (e) { /* 单条异常不阻断对账 */ }
         }
-      } else if (!c.anchor) {
+      } else if (c.anchor) {
+        // 兼容早期没有 id 的 uploaded_model 盒，仅在实际遇到时收集锚点。
+        if (!readyAnchors) {
+          readyAnchors = [];
+          REG.forEach(function (rec, id) {
+            if (!_recReady(rec)) return;
+            var item = world.generatedBuildings.get(id);
+            if (item && item.data) readyAnchors.push(item.data);
+          });
+        }
+        for (var a = 0; a < readyAnchors.length; a++) {
+          var d = readyAnchors[a];
+          if (Math.abs(c.anchor.x - d.position_x) < 0.1 && Math.abs(c.anchor.z - d.position_z) < 0.1) {
+            remove.add(i);
+            break;
+          }
+        }
+      } else {
         // 5) 无 id 无锚点孤儿盒：按 位置+尺寸 去重
         var okey = [c.position && c.position.x, c.position && c.position.y, c.position && c.position.z,
                     c.size && c.size.width, c.size && c.size.height, c.size && c.size.depth].join('|');
         if (seenOrphan.has(okey)) { remove.add(i); continue; }
         seenOrphan.add(okey);
       }
-      // 带 anchor 无 id 的旧格式盒：由上方第 1) 步按锚点清理
     }
     if (remove.size || toAdd.length) {
       world.collisionObjects = list.filter(function (c, idx) { return !remove.has(idx); }).concat(toAdd);
     }
   }
 
+  function _protectPending(world, id, entry) {
+    if (!world.collisionObjects || _recReady(REG.get(id))) return;
+    var data = entry.data;
+    var found = world.collisionObjects.some(function (c) {
+      if (c.id != null) return c.id === id;
+      return c.anchor && Math.abs(c.anchor.x - data.position_x) < 0.1 &&
+        Math.abs(c.anchor.z - data.position_z) < 0.1;
+    });
+    if (!found) rebuildAabb(world, id);
+  }
+
   function sweep() {
     var world = window.gameWorld;
     if (!world || !world.generatedBuildings) return;
-    var pendingRebuild = [];
     world.generatedBuildings.forEach(function (entry, id) {
-      if (!entry || entry.isPlaceholder) return;
-      if (!entry.model || !entry.data) return;
-      if (entry.data.has_collision !== true) return;
-      if (TRI_LIMIT_FAILED.has(id)) return; // 面数超限已提示过，不再重试
+      if (!entry || entry.isPlaceholder || !entry.model || !entry.data ||
+          entry.data.has_collision !== true || TRI_LIMIT_FAILED.has(id)) return;
       var rec = REG.get(id);
-      if (rec && rec.model !== entry.model) {
-        unregisterModel(id); // 同 id 换了新模型实例（重载竞态）→ 下方走重建
-        rec = null;
-      }
-      if (!rec) {
-        if (registerModel(id, entry.model)) {
-          // 【即时生效】只在 BVH 全部就绪时才收兜底盒；未就绪就留它继续挡人，
-          // 由 _reconcileAabbs 在就绪后回收
-          if (_recReady(REG.get(id))) _removeAabbFor(world, id, entry);
-        }
-      } else if (_bakedDiffersFromBake(rec)) {
-        // 【碰撞同步】模型被编辑挪动/缩放：连续两次观测一致（拖拽已结束）才重建，
-        // 拖拽过程中只记录观测不重建，避免反复 dispose/建 BVH。
-        // 注意：合批模型（__geometryBatched）源对象不在场景，不能拿 model.parent 当守卫
-        var cur = _captureBakedEls(rec);
-        if (_elsEqual(rec._seenEls, cur)) {
-          pendingRebuild.push(id);
-        } else {
-          rec._seenEls = cur;
+      if (!rec || rec.model !== entry.model) {
+        registerModel(id, entry.model);
+        _protectPending(world, id, entry);
+      } else {
+        // 子节点独立编辑（如门），只需刷新空间格和矩阵，无须重建树。
+        for (var k = 0; k < rec.meshes.length; k++) {
+          var mr = rec.meshes[k];
+          if (mr.hasBVH && !_sameMatrix(mr.aabbMatrix, mr.worldMatrix.elements)) {
+            rec._gridDirty = true;
+            break;
+          }
         }
       }
     });
-    // 重建变换已稳定的过期注册
-    pendingRebuild.forEach(function (id) {
+    REG.forEach(function (rec, id) {
       var entry = world.generatedBuildings.get(id);
-      unregisterModel(id);
-      if (entry && registerModel(id, entry.model)) {
-        if (_recReady(REG.get(id))) _removeAabbFor(world, id, entry);
+      if (!entry || entry.isPlaceholder || !entry.model || !entry.data || entry.data.has_collision !== true) {
+        unregisterModel(id);
       }
     });
-    // 注销已卸载的对象
-    Array.from(REG.keys()).forEach(function (id) {
-      if (!world.generatedBuildings.has(id)) {
-        unregisterModel(id);
-        TRI_LIMIT_FAILED.delete(id); // 重新加载后允许重新评估
-      }
+    TRI_LIMIT_FAILED.forEach(function (id) {
+      if (!world.generatedBuildings.has(id)) TRI_LIMIT_FAILED.delete(id);
     });
     _reconcileAabbs(world);
   }
@@ -896,20 +916,23 @@
   // ==================== 诊断 ====================
 
   function diag() {
-    var meshes = 0, bvhReady = 0, baked = 0, gridCells = 0;
+    var meshes = 0, bvhReady = 0, worldTests = 0, gridCells = 0;
     REG.forEach(function (rec) {
       meshes += rec.meshes.length;
       bvhReady += rec.ready;
       if (rec.grid) gridCells += rec.grid.size;
-      rec.meshes.forEach(function (mr) { if (mr.baked) baked++; });
+      rec.meshes.forEach(function (mr) { if (mr.worldTest) worldTests++; });
     });
     return {
       models: REG.size,
       meshes: meshes,
       bvhReady: bvhReady,
-      baked: baked,
+      baked: 0,
+      worldTests: worldTests,
       gridCells: gridCells,
-      buildQueue: buildQueue.length,
+      buildQueue: localQueue.size + workerQueue.size + (workerJob ? 1 : 0),
+      workerBusy: !!workerJob,
+      build: Object.assign({}, stats),
       bvhRefs: BVH_REFS.size,
       stepUp: STEP_UP,
       stepOver: resolveStepOver(),
@@ -923,22 +946,14 @@
     var rec = REG.get(id);
     if (!rec) return null;
     return rec.meshes.map(function (mr) {
-      var differs = null;
-      if (mr.baked && mr.bakeEls) {
-        var el = mr.mesh.matrixWorld.elements;
-        for (var i = 0; i < 16; i++) {
-          if (mr.bakeEls[i] !== el[i]) { differs = true; break; }
-        }
-        if (differs !== true) differs = false;
-      }
       return {
-        baked: !!mr.baked,
-        hasBakeEls: !!mr.bakeEls,
-        differs: differs,
-        disabled: !!mr.disabled,
-        hasBVH: !!mr.geometry.boundsTree,
+        baked: false,
+        worldTest: !!mr.worldTest,
+        differs: !!mr.hasBVH && !_sameMatrix(mr.aabbMatrix, mr.worldMatrix.elements),
+        disabled: !!mr.ref.failed,
+        hasBVH: mr.hasBVH,
         uniformScale: +((mr.uniformScale || 1).toFixed(3)),
-        aabb: {
+        aabb: mr.aabb && {
           x: [+mr.aabb.min.x.toFixed(2), +mr.aabb.max.x.toFixed(2)],
           y: [+mr.aabb.min.y.toFixed(2), +mr.aabb.max.y.toFixed(2)],
           z: [+mr.aabb.min.z.toFixed(2), +mr.aabb.max.z.toFixed(2)]
@@ -949,25 +964,20 @@
 
   // ==================== 编辑同步 API ====================
 
-  /**
-   * 【碰撞同步】编辑器/override 修改模型变换后调用：
-   * 立即注销并重建该对象的胶囊注册（baked 快照按新世界矩阵重烘）。
-   * @returns {boolean} 是否成功重建
-   */
+  // 注册变更后的网格，继续复用未变的共享树。在所有网格接管前保留方盒。
   function refresh(id) {
     var world = window.gameWorld;
     if (!world || !id) return false;
     var entry = world.generatedBuildings.get(id);
-    unregisterModel(id);
-    if (!entry || entry.isPlaceholder || !entry.model) return false;
-    if (!entry.data || entry.data.has_collision !== true) return false;
-    if (TRI_LIMIT_FAILED.has(id)) return false;
-    if (!registerModel(id, entry.model)) return false;
-    // 【即时生效】这里不再立刻 _removeAabbFor：BVH 是异步建的，注册成功≠能挡人。
-    // 兜底盒留着挡到 BVH 全就绪，由 _reconcileAabbs(每 2s) 在 _recReady 后回收。
-    // 就绪的那一瞬也能收：下面顺手清一次（已就绪时不会造成空窗）。
+    if (!entry || entry.isPlaceholder || !entry.model || !entry.data || entry.data.has_collision !== true) {
+      unregisterModel(id);
+      return false;
+    }
+    TRI_LIMIT_FAILED.delete(id);
+    var registered = registerModel(id, entry.model, true);
     if (_recReady(REG.get(id))) _removeAabbFor(world, id, entry);
-    return true;
+    else _protectPending(world, id, entry);
+    return registered;
   }
 
   /**
@@ -982,7 +992,7 @@
     var d = entry.data || {};
     var before = world.collisionObjects.length;
     world.collisionObjects = world.collisionObjects.filter(function (c) {
-      if (c.id === id) return false;
+      if (c.id != null) return c.id !== id;
       if (c.anchor && typeof d.position_x === 'number' &&
           Math.abs(c.anchor.x - d.position_x) < 0.1 && Math.abs(c.anchor.z - d.position_z) < 0.1) {
         return false;
@@ -1021,7 +1031,6 @@
     _recs: function (id) { var r = REG.get(id); return r ? r.meshes : null; }
   };
 
-  initialized = true;
-  console.log('[CapsuleCollision] v6 模块已加载（胶囊 + BVH 表面碰撞 + 模型级空间网格索引 + AABB 对账）');
+  console.log('[CapsuleCollision] v7 共享几何与分帧碰撞已加载');
   setInterval(sweep, SWEEP_INTERVAL_MS);
 })();

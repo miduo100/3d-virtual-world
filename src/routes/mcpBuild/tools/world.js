@@ -59,15 +59,15 @@ async function world_info(args, ctx) {
     `- 在线：${info.online.total} 人（登录 ${info.online.user} / 游客 ${info.online.guest}）`,
     `- 启用的资产源：${info.asset_sources.filter((s) => s.enabled).map((s) => s.id).join(', ') || '无'}`,
     '',
-    '你能做的（P0）：',
+    '可使用的搭建流程：',
     '  - object_list / object_get —— 看清现在有什么',
     '  - asset_search —— 从本地资产库找模型',
-    '  - draft_begin → object_place / object_describe / object_delete → draft_publish —— 摆放与回滚',
+    '  - draft_begin → compose_place → draft_preview / draft_scene → draft_publish —— 预览后再发布',
     '  - model_describe / describe_missing —— 给模型补描述',
   ];
   lines.push('');
   lines.push('下一步：先用 object_list 看现有对象，或用 asset_search 找要放的模型。');
-  return F.ok(lines.join('\n'));
+  return F.ok(lines.join('\n'), { ...info, port: Number(process.env.PORT) });
 }
 
 async function object_list(args, ctx) {
@@ -78,13 +78,15 @@ async function object_list(args, ctx) {
   const r = await wl.listObjects(opts);
   const lines = [`共 ${r.total} 个对象（第 ${r.offset + 1} ~ ${Math.min(r.offset + r.limit, r.total)} 条）：`];
   if (!r.objects.length) lines.push('- （无对象，可先用 asset_search 找模型再 object_place）');
+  const nextOffset = r.offset + r.objects.length < r.total ? r.offset + r.objects.length : null;
+  lines.push('完整清单见 structuredContent.objects，旋转为度。' + (nextOffset == null ? '已到末页' : '下一页 offset=' + nextOffset));
   for (const o of r.objects) {
     const desc = o.has_desc ? '｜有描述' : '｜无描述';
     lines.push(`- [${o.id}] ${o.name || '(无名)'}（${o.type}）@(${o.position.x.toFixed(1)}, ${o.position.z.toFixed(1)})${desc}`);
   }
   lines.push('');
   lines.push(`下一步：object_get { id } 看某个对象的详情；或用 x/z/radius 过滤附近对象。`);
-  return F.ok(lines.join('\n'));
+  return F.ok(lines.join('\n'), { ...r, nextOffset });
 }
 
 async function object_get(args, ctx) {
@@ -93,14 +95,14 @@ async function object_get(args, ctx) {
     `对象 [${o.id}] ${o.name || '(无名)'}`,
     `- 类型：${o.type}｜模型：${o.model_path || '无'}`,
     `- 位置：(${o.position.x.toFixed(2)}, ${o.position.y.toFixed(2)}, ${o.position.z.toFixed(2)})`,
-    `- 旋转：(${o.rotation.x}, ${o.rotation.y}, ${o.rotation.z})｜缩放：(${o.scale.x}, ${o.scale.y}, ${o.scale.z})`,
+    `- 旋转（度）：(${o.rotation.x}, ${o.rotation.y}, ${o.rotation.z})｜缩放：(${o.scale.x}, ${o.scale.y}, ${o.scale.z})`,
     `- 包围半径：${o.unit_radius != null ? o.unit_radius.toFixed(2) + 'm' : '未知'}`,
     `- 碰撞：${o.has_collision ? '开' : '关'}｜锁定：${o.is_locked ? '是' : '否'}｜可见：${o.visible ? '是' : '否'}`,
     `- 描述：${o.description || '（无 AI 描述）'}`,
   ];
   lines.push('');
   lines.push('下一步：object_describe 写描述、object_place(relativeTo=此 id) 在旁边摆东西、object_delete 删除（都需先 draft_begin）。');
-  return F.ok(lines.join('\n'));
+  return F.ok(lines.join('\n'), { object: o });
 }
 
 module.exports = { DEFS, handlers: { world_info, object_list, object_get } };

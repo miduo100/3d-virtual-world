@@ -1,19 +1,17 @@
---
--- 创世 Genesis · 新世界数据库初始化（单文件，导入一次即可）
---
--- 用法：psql -U postgres -d virtual_world -f 00_init_all.sql
---
--- 内容：
---   第一部分  114 张表结构 + 索引 + 序列 + pgcrypto 扩展
---   第二部分  管理员 1 个 / 98 条配置 / 3 个角色模板 / 部署修正
---
--- 已剔除：用户、角色、场景对象、上传模型记录、聊天、日志、订阅、
---         11 条天空预设，以及 5 项云服务凭证
---
--- 导入后 world_config 为空，程序首次启动会自动生成新 worldId 与 RSA 密钥对。
---
+-- Genesis install template / fresh databases only
+-- 创世 · 新站建库模板。维护 database/00_init_all.sql 的手写部分和 database/migrations。
+-- 运行 python scripts/sync_install_sql.py --write 刷新末尾迁移段和 db_export.sql。
+-- 新站优先用 /install。手工导入时仅对空库执行其中一个 SQL 文件，再用向导复用该库。
+-- 已有站点请备份后按升级包说明操作，切勿导入本文件。
+-- 管理员只有占位哈希，账号密码和世界身份由安装向导设置。不含用户数据或第三方凭据。
 
---
+DO $fresh_only$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_tables WHERE schemaname='public') THEN
+    RAISE EXCEPTION 'Genesis requires an empty database. Use the upgrade package for existing worlds.';
+  END IF;
+END $fresh_only$;
+
 -- PostgreSQL database dump
 --
 
@@ -3171,16 +3169,6 @@ CREATE SEQUENCE public.world_objects_id_seq
 
 ALTER SEQUENCE public.world_objects_id_seq OWNED BY public.world_objects.id;
 
-
---
--- Name: world_objects_ry_backup_20261106; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.world_objects_ry_backup_20261106 (
-    id integer,
-    rotation_y double precision,
-    region_id character varying(60)
-);
 
 
 --
@@ -6835,10 +6823,9 @@ ALTER TABLE ONLY public.world_tasks
 --  第二部分：初始化数据（管理员 / 配置 / 角色模板 / 部署修正）
 -- =====================================================================
 
-INSERT INTO public.admin_users (id, username, password_hash, email, full_name, is_active, last_login_at, last_login_ip, created_at, updated_at, role) VALUES (1, 'admin', '$2b$10$RdJQhiy42PGvDNQI90/Fi.aOmm8tr7M6zrczyeAhIM8gWHff1WAxi', 'admin@virtualworld.com', '系统管理员', true, '2026-11-17 09:30:16.269883', '::1', '2026-02-11 09:13:34.359303', '2026-07-23 15:10:16.884151', 'admin');;
+INSERT INTO public.admin_users (id, username, password_hash, email, full_name, is_active, last_login_at, last_login_ip, created_at, updated_at, role) VALUES (1, 'admin', '$2b$10$02Re6VlP/yHosPt7b4FYb.D.KRmMP.V2oiNzdR.EBjjBFRfUTRD4m', 'admin@virtualworld.com', '系统管理员', true, NULL, NULL, NOW(), NOW(), 'admin');;
 
 -- ===== 2) 系统配置 / 游戏配置 / UI 控件 / 广告位 / 世界规则 =====
-INSERT INTO public.ad_slots (id, name, renter_name, "position", rotation, scale, model_url, trigger_type, target_url, target_world_url, target_world_name, rent_start, rent_end, is_active, created_at, updated_at, portal_type, target_world_id, deep_link) VALUES ('860d8fa5-3118-476f-b1cf-50ed0307fb85', '淘宝网', '阿里巴巴', '{"x": -52.0999986740172, "y": 1.000000650466285, "z": -94.79999993070855}', '{"x": 0, "y": 0, "z": 0}', '{"x": 1, "y": 1, "z": 1}', NULL, 'link', 'https://www.taobao.com/', NULL, NULL, '2026-06-08 08:00:00', '2099-10-29 19:11:00', true, '2026-06-11 08:39:04.713784', '2026-09-26 10:33:09.229142', 'link', NULL, NULL);
 
 INSERT INTO public.game_config (id, config_key, config_value, description, updated_at, created_at) VALUES (1, 'character_editor_config', '{
   "character": {
@@ -6907,7 +6894,7 @@ INSERT INTO public.system_config (id, config_key, config_value, description, is_
 
 INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (169, 'seo_keywords', 'AI Agent,虚拟世界,3D世界,MCP,WebSocket,Three.js', 'SEO关键词（Keywords）', false, NULL, '2026-09-22 16:58:29.346245', '2026-06-23 17:49:53.156317');
 
-INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1055, 'lod_far_dist', '300', 'LOD低模带距离(米)，中模带外 ≤ 该值用低模，超出显示蓝方块', false, NULL, '2026-11-12 10:50:35.245354', '2026-09-12 20:51:29.787369');
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1055, 'lod_far_dist', '200', 'LOD低模带距离(米)，中模带外 ≤ 该值用低模，超出显示蓝方块', false, NULL, '2026-11-12 10:50:35.245354', '2026-09-12 20:51:29.787369');
 
 INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (614, 'model_guard.anim_guard_enabled', 'false', NULL, false, NULL, '2026-09-07 14:11:20.055805', '2026-07-31 16:53:49.598769');
 
@@ -6957,7 +6944,7 @@ INSERT INTO public.system_config (id, config_key, config_value, description, is_
 
 INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1251, 'lod_mid_cap_mode', 'faces', 'LOD中模压缩方式：faces=按面数上限 / percent=按压缩百分比', false, NULL, '2026-11-12 10:50:35.245955', '2026-09-14 12:40:35.263074');
 
-INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1054, 'lod_mid_far_dist', '100', 'LOD中模带距离(米)，高模带外 ≤ 该值用中模', false, NULL, '2026-11-12 10:50:35.244768', '2026-09-12 20:51:29.786591');
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1054, 'lod_mid_far_dist', '80', 'LOD中模带距离(米)，高模带外 ≤ 该值用中模', false, NULL, '2026-11-12 10:50:35.244768', '2026-09-12 20:51:29.786591');
 
 INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (32, 'default_language', 'zh-CN', '系统默认语言', false, NULL, '2026-11-16 17:31:55.671309', '2026-06-10 09:55:36.84856');
 
@@ -6965,7 +6952,7 @@ INSERT INTO public.system_config (id, config_key, config_value, description, is_
 
 INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1254, 'lod_low_target_faces', '100', 'LOD低模目标面数（低模样式标准）', false, NULL, '2026-11-12 10:50:35.247155', '2026-09-14 12:40:35.284968');
 
-INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (4976, 'world_ai_gen3d_provider', 'undefined', NULL, false, NULL, '2026-10-10 18:15:11.664104', '2026-10-10 07:38:25.226596');
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (4976, 'world_ai_gen3d_provider', 'tripo', NULL, false, NULL, '2026-10-10 18:15:11.664104', '2026-10-10 07:38:25.226596');
 
 INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (22, 'world_description', 'world_description_restored', '世界描述', false, NULL, '2026-11-12 10:50:35.242968', '2026-04-08 16:27:13.495139');
 
@@ -6997,13 +6984,13 @@ INSERT INTO public.system_config (id, config_key, config_value, description, is_
 
 INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1633, 'chat_log_retention_days', '7', '本地保留天数（1~365），到期清除已成功归档的本地行', false, NULL, '2026-09-18 07:01:55.6678', '2026-09-18 06:57:25.209633');
 
-INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1637, 'chat_log_s3_bucket', 'test-bucket', 'S3 bucket 名', false, NULL, '2026-09-18 07:01:58.366584', '2026-09-18 06:57:25.211742');
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1637, 'chat_log_s3_bucket', '', 'S3 bucket 名', false, NULL, '2026-09-18 07:01:58.366584', '2026-09-18 06:57:25.211742');
 
 INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1634, 'chat_log_remote_enabled', 'false', '远端归档开关（默认关）', false, NULL, '2026-09-18 07:03:04.139985', '2026-09-18 06:57:25.21025');
 
 INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1635, 'chat_log_remote_provider', 'none', '归档目的地（none|s3|baidu[预留]）', false, NULL, '2026-09-18 07:03:04.141106', '2026-09-18 06:57:25.210746');
 
-INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1636, 'chat_log_s3_endpoint', 'http://127.0.0.1:9999', 'S3 兼容 endpoint（覆盖 OSS/COS/MinIO）', false, NULL, '2026-09-18 07:01:58.366172', '2026-09-18 06:57:25.211295');
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1636, 'chat_log_s3_endpoint', '', 'S3 兼容 endpoint（覆盖 OSS/COS/MinIO）', false, NULL, '2026-09-18 07:01:58.366172', '2026-09-18 06:57:25.211295');
 
 INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1462, 'max_agents', '50', '全局并发 Agent 上限', false, NULL, '2026-10-10 08:13:29.035716', '2026-09-17 21:45:50.893979');
 
@@ -7027,7 +7014,7 @@ INSERT INTO public.system_config (id, config_key, config_value, description, is_
 
 INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (3899, 'agent_follow_speed', '8', 'Agent 跟随速度上限 m/s（1~20，默认 8；仅 follow 使用）', false, NULL, '2026-09-20 14:32:20.050306', '2026-09-20 14:31:47.62095');
 
-INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (5718, 'POLYFORK_API_KEY', 'pf_6ba2fcd12c563102268869cb66c10239f3e36e79', NULL, false, NULL, '2026-11-12 11:28:59.804004', '2026-11-12 10:27:32.759278');
+-- 第三方素材服务密钥由站长单独配置，发行版不预置。
 
 INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (4557, 'threejs_issue_config', '{"thresholds":{"bigGeometry":1000,"bigDimension":50,"timers":1,"minObjectDim":0.5}}', 'Three.js 问题库词条配置（后台可视化维护）', false, NULL, '2026-09-24 16:40:19.585853', '2026-09-24 15:58:07.49825');
 
@@ -7037,7 +7024,7 @@ INSERT INTO public.system_config (id, config_key, config_value, description, is_
 
 INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (5605, 'ambient_pads', '[{"id":"pad_wind","name":"env-wind.mp3","url":"/uploads/character-templates/sounds/env-wind.mp3","x":0,"y":0,"z":0,"radius":120,"volume":0.35,"loop":false,"fadeIn":3,"enabled":true},{"id":"pad_birds","name":"env-birds.mp3","url":"/uploads/character-templates/sounds/env-birds.mp3","x":900,"y":8.5,"z":700,"radius":40,"volume":0.6,"loop":false,"fadeIn":2,"enabled":true}]', '环境声点位（声音 + 坐标 + 可听半径 + 音量）', false, NULL, '2026-11-05 16:59:32.188731', '2026-11-03 13:37:57.334215');
 
-INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (4975, 'world_ai_gen3d_enabled', 'undefined', NULL, false, NULL, '2026-10-10 18:15:11.661435', '2026-10-10 07:38:25.175317');
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (4975, 'world_ai_gen3d_enabled', 'false', NULL, false, NULL, '2026-10-10 18:15:11.661435', '2026-10-10 07:38:25.175317');
 
 INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (1719, 'mobile_turn_right_btn', '右转按钮', 'button', 'mobile', 'auto', '180px', '50px', '50px', 'fixed', '6%', '13%', '50px', '50px', '{}', true, true, 1000, 'mobileControls.js', '按住向右转向（等效桌面端E键）', '2026-07-22 15:45:39.776259', '2026-11-16 11:55:12.392488', NULL, 1, 'right', 'bottom', '0%', '18%', '50px', '50px');
 
@@ -7086,8 +7073,6 @@ UPDATE public.system_config SET config_value = to_char(CURRENT_DATE,'YYYY-MM-DD'
 
 DELETE FROM public.world_config WHERE key = 'federation_config';
 
-SELECT setval(pg_get_serial_sequence('public.admin_users','id'),
-              COALESCE((SELECT MAX(id) FROM public.admin_users), 1), true);
 
 -- ===== 3) 角色模板：内置棍人 + 2 个自带文件的模板 =====
 INSERT INTO public.character_templates (id, name, description, glb_url, glb_hash, thumbnail_url, access_level, character_role, is_active, is_default, sort_order, created_at, updated_at, created_by_admin_id, created_by_name, anim_walk_url, anim_run_url, anim_jump_url, anim_attack1_url, anim_hit_url, anim_death_url, anim_attack2_url, anim_attack3_url, anim_idle_url, anim_turn_left_url, anim_turn_right_url, anim_attack_stab_url, anim_attack_slash_url, anim_attack_swing_url, anim_attack_uppercut_url, anim_sheath_url, anim_draw_sword_url, anim_set, weapon_id, weapon_config, bone_map, anim_sounds, weapon_sounds, is_federated, source_world_id, source_template_id, resource_urls, anim_adapt, last_sync_time, fit_config, calibration_config, weapon_socket_config, bone_mapping_config, is_calibrated, calibrated_at, calibration_version, model_source_platform, selected_anim_platform, anim_mode) VALUES ('14b7f405-8343-4c3d-8890-7df209b7b20a', '几何体棍人', '内置默认方块人角色模板', NULL, NULL, NULL, 'public', 'player', true, false, 0, '2026-02-26 11:41:30.391468', '2026-11-03 20:40:00.872569', 1, 'admin', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '{}', NULL, '{}', '{}', '{}', '{}', false, NULL, NULL, '{}', '{}', NULL, '{}', '{}', '{}', '{}', false, NULL, 1, 'auto', '', 'custom');
@@ -7266,3 +7251,352 @@ COMMENT ON TABLE public.scene_scores IS 'AI 作品接入：排行榜提交记录
 COMMENT ON TABLE public.scene_shared IS 'AI 作品接入：世界级共享数据（留言板/共享物件/幽灵）';
 COMMENT ON TABLE public.scene_reward_rules  IS 'AI 作品接入：场景奖励规则（ruleKey → 奖池 / 每人次数 / 待领取有效期；作品只能传 ruleKey）';
 COMMENT ON TABLE public.scene_reward_claims IS 'AI 作品接入：场景奖励待领取/已领取记录（pending 不锁码，claim 时才认领 reward_codes 写 player_inventory）';
+
+-- BEGIN GENERATED INSTALL MIGRATIONS
+SET search_path = public;
+
+-- database/migrations/add_world_pickups.sql
+-- ============================================================
+-- add_world_pickups.sql —— 主世界定时定点发放拾取物（2026-12-23）
+-- 济宁米多信息科技有限公司 版权所有 · 888@miduo100.com / 15660440944
+--
+-- 设计：
+--   world_pickup_rules  发放规则：轮换奖池序列 + 地点策略 + 刷新间隔 + 每轮数量 / 限领 / 存活时长
+--   world_pickups       每轮生成的具体拾取物；生成时不占码，玩家拾取时现场从奖池取一条可用码写背包
+--   - 新一轮开始时上一轮未拾取的 active 置为 cleared（场上最多一轮的量）
+--   - per_user_per_round / per_user_total 限领用 world_pickups 的 picked_by + round_no 计数
+-- 所有语句幂等（IF NOT EXISTS），可重复执行。
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS world_pickup_rules (
+  id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name                  TEXT NOT NULL,
+  pool_ids              JSONB NOT NULL DEFAULT '[]'::jsonb,           -- 有序奖池 id 数组，按顺序轮换
+  rotate_index          INTEGER NOT NULL DEFAULT 0,                    -- 下一轮从 pool_ids 的第几个池开始试
+  location_mode         TEXT NOT NULL DEFAULT 'fixed' CHECK (location_mode IN ('fixed','circle','rect')),
+  fixed_points          JSONB NOT NULL DEFAULT '[]'::jsonb,            -- [{x,z}]
+  center                JSONB,                                         -- {x,z}
+  radius                DOUBLE PRECISION,
+  bounds                JSONB,                                         -- {minX,maxX,minZ,maxZ}
+  per_round_count       INTEGER NOT NULL DEFAULT 1 CHECK (per_round_count >= 1 AND per_round_count <= 50),
+  refresh_interval_sec  INTEGER NOT NULL DEFAULT 600 CHECK (refresh_interval_sec >= 30 AND refresh_interval_sec <= 2592000),
+  pickup_ttl_sec        INTEGER NOT NULL DEFAULT 600 CHECK (pickup_ttl_sec >= 10 AND pickup_ttl_sec <= 2592000),
+  per_user_per_round    INTEGER NOT NULL DEFAULT 1 CHECK (per_user_per_round >= 0 AND per_user_per_round <= 100),
+  per_user_total        INTEGER NOT NULL DEFAULT 0 CHECK (per_user_total >= 0 AND per_user_total <= 1000),
+  enabled               BOOLEAN NOT NULL DEFAULT TRUE,
+  current_round         INTEGER NOT NULL DEFAULT 0,
+  next_round_at         TIMESTAMPTZ,
+  last_round_at         TIMESTAMPTZ,
+  created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS world_pickups (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  rule_id     UUID NOT NULL REFERENCES world_pickup_rules(id) ON DELETE CASCADE,
+  round_no    INTEGER NOT NULL,
+  slot        INTEGER NOT NULL DEFAULT 0,
+  pool_id     UUID REFERENCES reward_pools(id) ON DELETE SET NULL,
+  position    JSONB NOT NULL DEFAULT '{"x":0,"y":0,"z":0}'::jsonb,
+  spawned_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at  TIMESTAMPTZ NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','picked','expired','cleared')),
+  picked_by   UUID,
+  picked_at   TIMESTAMPTZ,
+  code_id     UUID REFERENCES reward_codes(id) ON DELETE SET NULL,
+  CONSTRAINT uq_world_pickups_round_slot UNIQUE (rule_id, round_no, slot)
+);
+
+CREATE INDEX IF NOT EXISTS idx_world_pickups_active ON world_pickups (status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_world_pickups_rule_round ON world_pickups (rule_id, round_no);
+CREATE INDEX IF NOT EXISTS idx_world_pickups_picked_by ON world_pickups (picked_by, rule_id, status);
+
+COMMENT ON TABLE world_pickup_rules IS '主世界定时发放规则：轮换奖池/地点策略/刷新间隔/每轮数量/限领';
+COMMENT ON TABLE world_pickups      IS '主世界发放拾取物实例：生成不占码，拾取时现场认领 reward_codes 写 player_inventory';
+
+-- database/migrations/add_scene_reward_total_cap.sql
+-- 场景奖励规则：新增「场景总上限」total_cap（NULL=不限，正整数=该规则全场景最多发这么多份）
+ALTER TABLE scene_reward_rules ADD COLUMN IF NOT EXISTS total_cap integer;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_scene_reward_rules_total_cap') THEN
+    ALTER TABLE scene_reward_rules ADD CONSTRAINT chk_scene_reward_rules_total_cap CHECK (total_cap IS NULL OR total_cap >= 1);
+  END IF;
+END $$;
+
+-- database/migrations/20261226_pets.sql
+-- =====================================================================
+-- 公共宠物空间 · 一期 数据迁移（2026-12-26）
+-- 济宁米多信息科技有限公司 版权所有
+-- 只做两件事：新建 pet_profiles + custom_npcs 加 click_action 列（幂等）
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS pet_profiles (
+  id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id           UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name              VARCHAR(20) NOT NULL,
+  message           VARCHAR(60),
+  status            VARCHAR(16) NOT NULL DEFAULT 'pending',   -- pending/building/ready/rejected
+  reject_reason     VARCHAR(200),
+  photos            JSONB NOT NULL DEFAULT '[]',              -- [{slot, full, thumb}]
+  model_url         TEXT,                                     -- 空 = 照片态
+  model_anims       JSONB,                                    -- {idle:'...', run:'...'}
+  pos_x REAL, pos_z REAL, pos_y REAL,
+  like_count        INT NOT NULL DEFAULT 0,
+  pet_count         INT NOT NULL DEFAULT 0,
+  origin_world_url  TEXT,                                     -- NULL=本世界原生；非空=跨世界副本
+  origin_pet_id     UUID,
+  origin_world_name VARCHAR(100),
+  hidden            BOOLEAN NOT NULL DEFAULT false,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  reviewed_by       INTEGER,
+  reviewed_at       TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_pet_profiles_user   ON pet_profiles(user_id);
+CREATE INDEX IF NOT EXISTS idx_pet_profiles_status ON pet_profiles(status);
+CREATE INDEX IF NOT EXISTS idx_pet_profiles_world  ON pet_profiles(status, hidden, pos_x, pos_z);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_pets_origin ON pet_profiles(user_id, origin_world_url, origin_pet_id)
+  WHERE origin_pet_id IS NOT NULL;
+
+ALTER TABLE custom_npcs ADD COLUMN IF NOT EXISTS click_action VARCHAR(32);
+
+-- database/migrations/20261230_pet_sound_profile.sql
+-- 只记录声音偏好。auto 只认模型声明的物种，照片及未知模型默认无声。
+ALTER TABLE pet_profiles
+  ADD COLUMN IF NOT EXISTS sound_profile VARCHAR(8) NOT NULL DEFAULT 'auto'
+  CHECK (sound_profile IN ('auto', 'off', 'cat', 'dog'));
+
+-- database/migrations/add_localization.sql
+-- No changes to source text, account tables or any NPC data.
+CREATE TABLE IF NOT EXISTS language_preferences (
+  account_kind text NOT NULL CHECK (account_kind IN ('admin','player')),
+  account_id text NOT NULL,
+  language varchar(5) NOT NULL CHECK (language IN ('zh-CN','en-US')),
+  PRIMARY KEY(account_kind,account_id)
+);
+
+CREATE TABLE IF NOT EXISTS translation_daily_usage (
+  day date PRIMARY KEY,
+  requests integer NOT NULL DEFAULT 0
+);
+
+-- Only administrator-published, public display strings belong here.
+CREATE TABLE IF NOT EXISTS display_translations (
+  kind varchar(24) NOT NULL,
+  original text NOT NULL,
+  source_locale varchar(5) NOT NULL CHECK (source_locale IN ('zh-CN','en-US')),
+  translation text NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY(kind,original)
+);
+
+-- database/migrations/add_mcp_admin.sql
+-- Per-installation capability grants. No bearer secrets or business data in the audit trail.
+CREATE TABLE IF NOT EXISTS mcp_admin_settings (
+  site text PRIMARY KEY, enabled boolean NOT NULL DEFAULT false
+);
+CREATE TABLE IF NOT EXISTS mcp_admin_tokens (
+  id uuid PRIMARY KEY, site text NOT NULL REFERENCES mcp_admin_settings(site),
+  admin_id integer NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+  name text NOT NULL, prefix text NOT NULL, token_hash text UNIQUE NOT NULL,
+  scopes text[] NOT NULL, allow_write boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL,
+  last_seen_at timestamptz, revoked_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS mcp_admin_tokens_owner ON mcp_admin_tokens (site, admin_id, created_at DESC);
+-- Previously issued clients needed an independent browser approval. Never promote those grants.
+ALTER TABLE mcp_admin_tokens
+  ADD COLUMN IF NOT EXISTS mode text NOT NULL DEFAULT 'legacy',
+  ADD COLUMN IF NOT EXISTS pair_until timestamptz,
+  ADD COLUMN IF NOT EXISTS pair_binding text;
+CREATE TABLE IF NOT EXISTS mcp_admin_approvals (
+  id uuid PRIMARY KEY, token_id uuid NOT NULL REFERENCES mcp_admin_tokens(id) ON DELETE CASCADE,
+  tool text NOT NULL, request_id text NOT NULL, args jsonb NOT NULL, preview jsonb NOT NULL,
+  status text NOT NULL DEFAULT 'pending', result jsonb, created_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL DEFAULT (now() + interval '10 minutes'), decided_at timestamptz,
+  UNIQUE (token_id,request_id)
+);
+CREATE INDEX IF NOT EXISTS mcp_admin_queue ON mcp_admin_approvals (token_id, status, created_at DESC);
+CREATE TABLE IF NOT EXISTS mcp_admin_log (
+  id bigserial PRIMARY KEY, site text NOT NULL, admin_id integer NOT NULL,
+  token_id uuid, action text NOT NULL, status text NOT NULL,
+  approval_id uuid, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS mcp_admin_log_owner ON mcp_admin_log (site,admin_id,id DESC);
+
+-- Capture changes from the browser, federation service and MCP equally, without recording keys.
+CREATE TABLE IF NOT EXISTS mcp_trust_events (
+  id bigserial PRIMARY KEY, world_id text NOT NULL, previous_world_id text, world_name text,
+  event_type text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS mcp_trust_events_recent ON mcp_trust_events (created_at DESC);
+CREATE OR REPLACE FUNCTION record_mcp_trust_event() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE kind text; previous_id text;
+BEGIN
+  IF TG_TABLE_NAME = 'pending_trust_requests' THEN
+    kind := CASE NEW.status WHEN 'pending' THEN 'requested' WHEN 'approved' THEN 'approved'
+                         WHEN 'rejected' THEN 'rejected' END;
+  ELSIF TG_OP = 'DELETE' THEN
+    INSERT INTO mcp_trust_events (world_id,world_name,event_type) VALUES (OLD.world_id,OLD.world_name,'removed');
+    RETURN OLD;
+  ELSIF TG_OP = 'INSERT' THEN kind := 'added';
+  ELSIF OLD.world_id IS DISTINCT FROM NEW.world_id THEN
+    kind := 'rebound';
+    previous_id := OLD.world_id;
+  ELSIF OLD.enabled IS DISTINCT FROM NEW.enabled THEN
+    kind := CASE WHEN NEW.enabled THEN 'enabled' ELSE 'disabled' END;
+  END IF;
+  IF kind IS NOT NULL THEN
+    INSERT INTO mcp_trust_events(world_id,previous_world_id,world_name,event_type)
+      VALUES (NEW.world_id,previous_id,NEW.world_name,kind);
+  END IF;
+  RETURN NEW;
+END $$;
+DO $$
+BEGIN
+  IF to_regclass('trusted_worlds') IS NOT NULL AND NOT EXISTS
+    (SELECT 1 FROM pg_trigger WHERE tgname='mcp_trust_changes' AND tgrelid=to_regclass('trusted_worlds')) THEN
+    CREATE TRIGGER mcp_trust_changes AFTER INSERT OR UPDATE OR DELETE ON trusted_worlds
+      FOR EACH ROW EXECUTE FUNCTION record_mcp_trust_event();
+  END IF;
+  IF to_regclass('pending_trust_requests') IS NOT NULL AND NOT EXISTS
+    (SELECT 1 FROM pg_trigger WHERE tgname='mcp_trust_requests' AND tgrelid=to_regclass('pending_trust_requests')) THEN
+    CREATE TRIGGER mcp_trust_requests AFTER INSERT OR UPDATE ON pending_trust_requests
+      FOR EACH ROW EXECUTE FUNCTION record_mcp_trust_event();
+  END IF;
+END $$;
+
+-- database/migrations/add_monster_management.sql
+-- 怪物活动时段、重生和移动。只扩展列，保留旧怪的生死、血量、位置和原有路线。
+-- 部分由 init.sql 创建的库没有 move_range / patrol_mode / patrol_path。
+ALTER TABLE monsters
+  ADD COLUMN IF NOT EXISTS move_range DOUBLE PRECISION DEFAULT 10,
+  ADD COLUMN IF NOT EXISTS patrol_mode VARCHAR(20) DEFAULT 'random',
+  ADD COLUMN IF NOT EXISTS patrol_path JSONB,
+  ADD COLUMN IF NOT EXISTS motion_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS schedule_mode TEXT NOT NULL DEFAULT 'always' CHECK (schedule_mode IN ('always', 'window', 'daily')),
+  ADD COLUMN IF NOT EXISTS starts_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS ends_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS daily_start TEXT,
+  ADD COLUMN IF NOT EXISTS daily_end TEXT,
+  ADD COLUMN IF NOT EXISTS round_started_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS respawn_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS kill_count INTEGER NOT NULL DEFAULT 0;
+
+-- database/migrations/add_custom_npc_studio.sql
+-- 定制 NPC 工作室。兼容原 UUID 表与早期 init.sql 的 SERIAL 表。
+CREATE TABLE IF NOT EXISTS custom_npcs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name VARCHAR(100) NOT NULL
+);
+
+ALTER TABLE custom_npcs
+  ADD COLUMN IF NOT EXISTS avatar_emoji VARCHAR(10) DEFAULT '🤖',
+  ADD COLUMN IF NOT EXISTS description TEXT,
+  ADD COLUMN IF NOT EXISTS world_name VARCHAR(100),
+  ADD COLUMN IF NOT EXISTS tag VARCHAR(100),
+  ADD COLUMN IF NOT EXISTS position JSONB,
+  ADD COLUMN IF NOT EXISTS position_set BOOLEAN,
+  ADD COLUMN IF NOT EXISTS ai_provider VARCHAR(50),
+  ADD COLUMN IF NOT EXISTS ai_model VARCHAR(200),
+  ADD COLUMN IF NOT EXISTS ai_endpoint TEXT,
+  ADD COLUMN IF NOT EXISTS ai_key TEXT,
+  ADD COLUMN IF NOT EXISTS system_prompt TEXT,
+  ADD COLUMN IF NOT EXISTS shape_code TEXT,
+  ADD COLUMN IF NOT EXISTS shape_desc TEXT,
+  ADD COLUMN IF NOT EXISTS detect_range INTEGER DEFAULT 10,
+  ADD COLUMN IF NOT EXISTS approach_range INTEGER DEFAULT 5,
+  ADD COLUMN IF NOT EXISTS greeting TEXT,
+  ADD COLUMN IF NOT EXISTS farewell TEXT,
+  ADD COLUMN IF NOT EXISTS greet_trigger VARCHAR(20) DEFAULT 'approach',
+  ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS roam BOOLEAN DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS face_player BOOLEAN DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS click_action VARCHAR(32),
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  ADD COLUMN IF NOT EXISTS created_by VARCHAR(100),
+  ADD COLUMN IF NOT EXISTS shape_id VARCHAR(20) NOT NULL DEFAULT 'guide',
+  ADD COLUMN IF NOT EXISTS appearance_type VARCHAR(12) NOT NULL DEFAULT 'model',
+  ADD COLUMN IF NOT EXISTS image_url TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS status VARCHAR(16),
+  ADD COLUMN IF NOT EXISTS chat_mode VARCHAR(16) NOT NULL DEFAULT 'fixed',
+  ADD COLUMN IF NOT EXISTS faq JSONB NOT NULL DEFAULT '[]',
+  ADD COLUMN IF NOT EXISTS translations JSONB NOT NULL DEFAULT '{}',
+  ADD COLUMN IF NOT EXISTS fallback_reply TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS auto_ground BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS voice_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'custom_npcs'::regclass AND attname = 'npc_id' AND NOT attisdropped) THEN
+    ALTER TABLE custom_npcs ALTER COLUMN npc_id SET DEFAULT gen_random_uuid()::text;
+    UPDATE custom_npcs SET position = jsonb_build_object('x', position_x, 'y', position_y, 'z', position_z)
+     WHERE position IS NULL;
+  END IF;
+END $$;
+
+-- 旧表的 is_active 默认真，不能用它把未发布的半成品放到世界中。保留原宠物入口。
+UPDATE custom_npcs SET
+  status = CASE WHEN click_action = 'pet_upload' THEN CASE WHEN is_active THEN 'published' ELSE 'disabled' END ELSE 'draft' END,
+  is_active = COALESCE(click_action = 'pet_upload' AND is_active, FALSE),
+  chat_mode = CASE WHEN COALESCE(ai_endpoint, '') <> '' AND COALESCE(ai_model, '') <> '' THEN 'ai' ELSE 'fixed' END
+WHERE status IS NULL;
+
+UPDATE custom_npcs SET position_set = COALESCE(click_action = 'pet_upload' OR
+  (position -> 'x') <> '0'::jsonb OR (position -> 'z') <> '0'::jsonb OR (position -> 'y') <> '0'::jsonb, FALSE)
+WHERE position_set IS NULL;
+UPDATE custom_npcs SET click_action = 'chat' WHERE click_action IS NULL OR click_action = '';
+ALTER TABLE custom_npcs
+  ALTER COLUMN position SET DEFAULT '{"x":0,"y":0,"z":0}',
+  ALTER COLUMN position_set SET DEFAULT FALSE,
+  ALTER COLUMN position_set SET NOT NULL,
+  ALTER COLUMN click_action SET DEFAULT 'chat',
+  ALTER COLUMN status SET DEFAULT 'draft',
+  ALTER COLUMN status SET NOT NULL,
+  ALTER COLUMN is_active SET DEFAULT FALSE;
+
+-- 仅统计正式模型调用，不保存对话原文、玩家信息或上游错误正文。
+-- 从主表继承编号类型，兼容 UUID 与早期的整型主键。
+DO $$
+BEGIN
+  IF to_regclass('custom_npc_usage') IS NULL THEN
+    CREATE TABLE custom_npc_usage AS SELECT id AS npc_id FROM custom_npcs WITH NO DATA;
+    ALTER TABLE custom_npc_usage
+      ADD PRIMARY KEY (npc_id),
+      ADD FOREIGN KEY (npc_id) REFERENCES custom_npcs(id) ON DELETE CASCADE,
+      ADD COLUMN calls BIGINT NOT NULL DEFAULT 0,
+      ADD COLUMN failures BIGINT NOT NULL DEFAULT 0,
+      ADD COLUMN tokens BIGINT NOT NULL DEFAULT 0,
+      ADD COLUMN metered BIGINT NOT NULL DEFAULT 0,
+      ADD COLUMN last_failure TEXT,
+      ADD COLUMN failed_at TIMESTAMPTZ;
+  END IF;
+END $$;
+
+-- database/migrations/add_portal_localization.sql
+ALTER TABLE portals
+  ADD COLUMN IF NOT EXISTS source_locale varchar(5),
+  ADD COLUMN IF NOT EXISTS translations jsonb NOT NULL DEFAULT '{}'::jsonb;
+
+DO $align_ids$
+DECLARE
+  tab text;
+  seq regclass;
+  highest bigint;
+  current_id bigint;
+  called boolean;
+BEGIN
+  FOREACH tab IN ARRAY ARRAY['admin_users','game_config','system_config','ui_controls'] LOOP
+    seq := pg_get_serial_sequence('public.' || tab, 'id')::regclass;
+    IF seq IS NULL THEN CONTINUE; END IF;
+    EXECUTE format('SELECT max(id) FROM public.%I', tab) INTO highest;
+    EXECUTE format('SELECT last_value, is_called FROM %s', seq) INTO current_id, called;
+    IF current_id < highest OR (current_id = highest AND NOT called) THEN
+      PERFORM setval(seq, highest, true);
+    END IF;
+  END LOOP;
+END $align_ids$;
+-- END GENERATED INSTALL MIGRATIONS

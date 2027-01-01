@@ -103,4 +103,5 @@ router.put('/settings', async (req, res) => {
   }
 });
 
+router.use('/studio', require('./builderStudio'));
 module.exports = router;

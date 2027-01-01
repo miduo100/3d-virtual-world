@@ -212,6 +212,7 @@ class Player {
 
     // 战斗状态机每帧更新
     this.updateCombat(delta, camera);
+    window.CharacterFoley?.end(this, wasMoving);
   }
 
   handleMovement(delta) {
@@ -225,6 +226,8 @@ class Player {
     // 松手 / 按空 / 桌面键盘 → 退回原 WASD 逻辑
     const dpad = (typeof mobileControls !== 'undefined' && mobileControls && mobileControls.getDpadInput)
       ? mobileControls.getDpadInput() : null;
+    this._sprintRequested = !!(KEYS.shift || (dpad?.dir && dpad.sprint));
+    window.CharacterFoley?.begin(this, dpad?.dir);
     if (dpad && dpad.dir !== 0) {
       return this.handleJoystickDpad(delta, dpad);
     }
@@ -415,16 +418,16 @@ class Player {
         if (!this.isFlying) {
           const prevPosition = this.position.clone(); // 移动前位置（回滚锚点）
           this.position.add(movement);
-          if (this.checkSideCollision(this.position)) {
+          if (this.checkSideCollision(this.position, prevPosition)) {
             // 完整移动被阻挡：以移动前位置为基准尝试单轴滑动
             const tryX = prevPosition.clone();
             tryX.x = this.position.x;
-            if (!this.checkSideCollision(tryX)) {
+            if (!this.checkSideCollision(tryX, prevPosition)) {
               this.position.copy(tryX);          // 允许 X 方向移动（沿墙滑动）
             } else {
               const tryZ = prevPosition.clone();
               tryZ.z = this.position.z;
-              if (!this.checkSideCollision(tryZ)) {
+              if (!this.checkSideCollision(tryZ, prevPosition)) {
                 this.position.copy(tryZ);        // 允许 Z 方向移动（沿墙滑动）
               } else {
                 this.position.copy(prevPosition); // 全挡：留在原地，绝不前进
@@ -592,16 +595,16 @@ class Player {
         if (!this.isFlying) {
           const prevPosition = this.position.clone(); // 移动前位置（回滚锚点）
           this.position.add(movement);
-          if (this.checkSideCollision(this.position)) {
+          if (this.checkSideCollision(this.position, prevPosition)) {
             // 完整移动被阻挡：以移动前位置为基准尝试单轴滑动
             const tryX = prevPosition.clone();
             tryX.x = this.position.x;
-            if (!this.checkSideCollision(tryX)) {
+            if (!this.checkSideCollision(tryX, prevPosition)) {
               this.position.copy(tryX);          // 允许 X 方向移动（沿墙滑动）
             } else {
               const tryZ = prevPosition.clone();
               tryZ.z = this.position.z;
-              if (!this.checkSideCollision(tryZ)) {
+              if (!this.checkSideCollision(tryZ, prevPosition)) {
                 this.position.copy(tryZ);        // 允许 Z 方向移动（沿墙滑动）
               } else {
                 this.position.copy(prevPosition); // 全挡：留在原地，绝不前进
@@ -685,15 +688,15 @@ class Player {
         // 与 WASD 分支相同的碰撞回滚 + 单轴滑动，绝不穿墙
         const prevPosition = this.position.clone();
         this.position.add(movement);
-        if (this.checkSideCollision(this.position)) {
+        if (this.checkSideCollision(this.position, prevPosition)) {
           const tryX = prevPosition.clone();
           tryX.x = this.position.x;
-          if (!this.checkSideCollision(tryX)) {
+          if (!this.checkSideCollision(tryX, prevPosition)) {
             this.position.copy(tryX);
           } else {
             const tryZ = prevPosition.clone();
             tryZ.z = this.position.z;
-            if (!this.checkSideCollision(tryZ)) {
+            if (!this.checkSideCollision(tryZ, prevPosition)) {
               this.position.copy(tryZ);
             } else {
               this.position.copy(prevPosition);
@@ -713,7 +716,7 @@ class Player {
    * @param {THREE.Vector3} position - 玩家位置
    * @returns {boolean} 是否发生碰撞
    */
-  checkSideCollision(position) {
+  checkSideCollision(position, previous) {
     const playerRadius = 0.3;  // 玩家碰撞半径
     const playerHeight = 1.8;  // 玩家总高度
     // 脚底高度：GLB 角色 position.y 即脚底；方块人 position.y 在脚底上方 1.5
@@ -721,6 +724,21 @@ class Player {
     const feetY = position.y - (isGlb ? 0 : 1.5);
     // 登步容差：与 getGroundHeight 的 (topHeight - 1) 一致，顶面在此范围内视为可踏面
     const STEP_UP_TOLERANCE = 1.0;
+    // Actors move independently of the static building collision tree.
+    const blocks = (group, radius, height, offset) => {
+      if (!group.actorEdit?.collision) return false;
+      const p = group.position, s = group.scale, bottom = p.y - offset;
+      if (feetY >= bottom + height*s.y || feetY + playerHeight <= bottom) return false;
+      const r = playerRadius + radius*Math.max(s.x,s.z);
+      const d = (position.x-p.x)**2 + (position.z-p.z)**2;
+      return d < r*r && (!previous || d < (previous.x-p.x)**2 + (previous.z-p.z)**2);
+    };
+    for (const m of this.world.monsters.values()) {
+      if (blocks(m.group, m.radius || .55, m.visualHeight || 2, 1)) return true;
+    }
+    for (const a of window.WorldCustomNpcs?.actors() || []) {
+      if (blocks(a.group, .42, 2, 0)) return true;
+    }
 
     for (const obj of this.world.collisionObjects) {
       if (!obj.position || !obj.size) continue;
@@ -827,6 +845,7 @@ class Player {
           this.velocity.y = 0.8;  // Increased from 0.5 to 0.8 for higher jump
           this.position.y += this.velocity.y * fs;  // Apply velocity immediately
           this.isGrounded = false;  // Player is now jumping
+          window.CharacterFoley?.jumped(this);
         } else {
           // Only snap to ground if not jumping
           this.position.y = targetY;
@@ -847,7 +866,7 @@ class Player {
       this.isGrounded = false;
       console.warn('[Player] 掉出世界边界，已送回出生点:', sp);
       if (typeof UI !== 'undefined' && UI.addChatMessage) {
-        UI.addChatMessage('系统', '你掉出了世界边界，已送回出生点');
+        PortalLocale.system(PortalLocale.t('你掉出了世界边界，已送回出生点', 'You left the world boundary and returned to spawn.'));
       }
     }
   }
@@ -857,7 +876,7 @@ class Player {
 
     // GLB角色：使用独立动画GLB切换
     if (this.worldObject.userData.glbModel && window.gameWorld) {
-      const isSprint = KEYS.shift;
+      const isSprint = this._sprintRequested;
       // 跳跃状态优先
       if (!this.isGrounded) {
         window.gameWorld._switchPlayerAnim(GAME_STATE.characterId, 'jump');
@@ -868,45 +887,14 @@ class Player {
         window.gameWorld._switchPlayerAnim(GAME_STATE.characterId, 'death');
         return;
       }
-      // 战斗攻击中不覆盖攻击动画
-      if (this.combatState === 'attacking' && this.isAttackingCombo) return;
+      // 追击与连击由战斗状态机切换动画，避免每帧先切 idle 又切 run。
+      if (this.combatState === 'chasing' || (this.combatState === 'attacking' && this.isAttackingCombo)) return;
       const mode = isMoving ? (isSprint ? 'run' : 'walk') : 'idle';
       window.gameWorld._switchPlayerAnim(GAME_STATE.characterId, mode);
       return;
     }
 
-    // 方块人：原有四肢动画逻辑
-    if (!this.worldObject.userData.leftArm) return;
-    if (this.worldObject.userData.isAttacking) return;
-    
-    if (isMoving) {
-      if (!this.worldObject.userData.animTime) {
-        this.worldObject.userData.animTime = 0;
-      }
-      const animSpeed = (KEYS.shift ? 0.45 : 0.3) * (this._fs || 1);
-      this.worldObject.userData.animTime += animSpeed;
-      const time = this.worldObject.userData.animTime;
-      const swingMultiplier = KEYS.shift ? 1.3 : 1.0;
-      const armSwing = Math.sin(time) * 0.6 * swingMultiplier;
-      const legSwing = Math.sin(time) * 0.5 * swingMultiplier;
-      this.worldObject.userData.leftArm.rotation.x = armSwing;
-      this.worldObject.userData.rightArm.rotation.x = -armSwing;
-      this.worldObject.userData.leftElbow.rotation.x = -Math.abs(armSwing) * 0.3;
-      this.worldObject.userData.rightElbow.rotation.x = -Math.abs(armSwing) * 0.3;
-      this.worldObject.userData.leftLeg.rotation.x = -legSwing;
-      this.worldObject.userData.rightLeg.rotation.x = legSwing;
-      this.worldObject.userData.leftKnee.rotation.x = Math.max(0, legSwing * 0.8);
-      this.worldObject.userData.rightKnee.rotation.x = Math.max(0, -legSwing * 0.8);
-    } else {
-      this.worldObject.userData.leftArm.rotation.x = 0;
-      this.worldObject.userData.rightArm.rotation.x = 0;
-      this.worldObject.userData.leftLeg.rotation.x = 0;
-      this.worldObject.userData.rightLeg.rotation.x = 0;
-      this.worldObject.userData.leftElbow.rotation.x = 0;
-      this.worldObject.userData.rightElbow.rotation.x = 0;
-      this.worldObject.userData.leftKnee.rotation.x = 0;
-      this.worldObject.userData.rightKnee.rotation.x = 0;
-    }
+    this.world.updateBlockGait(this.worldObject.userData, isMoving, this._sprintRequested, this._fs || 1);
   }
 
   // 触发受击动画（外部调用）
@@ -934,6 +922,8 @@ class Player {
           window.gameWorld._switchPlayerAnim(GAME_STATE.characterId, 'idle');
         }
       }, dur);
+    } else {
+      window.CharacterFoley?.swing(this.characterId, comboKey);
     }
   }
 
@@ -1471,23 +1461,33 @@ class Player {
       if (this.worldObject && this.worldObject.userData.glbModel) {
         animMode = this.worldObject.userData.currentAnimMode || 'idle';
       }
-      WSClient.send({
-        type: 'POSITION_UPDATE',
-        payload: {
-          characterId: this.characterId,
-          position: {
-            x: Math.round(this.position.x * 100) / 100,
-            y: Math.round(this.position.y * 100) / 100,
-            z: Math.round(this.position.z * 100) / 100,
-          },
-          animMode,
-          rotation: this.worldObject ? Math.round(this.worldObject.rotation.y * 1000) / 1000 : 0,
-        },
-      });
+      const now = performance.now();
+      const x = Math.round(this.position.x * 100) / 100;
+      const y = Math.round(this.position.y * 100) / 100;
+      const z = Math.round(this.position.z * 100) / 100;
+      const rotation = this.worldObject ? Math.round(this.worldObject.rotation.y * 1000) / 1000 : 0;
+      const last = this._motionSample;
+      const moving = !!last && (last.x !== x || last.y !== y || last.z !== z || last.rotation !== rotation);
+      const snap = !last || last.socket !== WSClient.ws ||
+        (last.x-x)**2 + (last.y-y)**2 + (last.z-z)**2 > 25;
+      // 用现有字段同步木棍人的步速，原地转向、垂直移动和传送不触发迈步。
+      if (this.worldObject?.userData.blockAvatarBody && !snap && (last.x !== x || last.z !== z)) {
+        animMode = this._sprintRequested ? 'run' : 'walk';
+      }
+      const changed = snap || last.moving !== moving || last.animMode !== animMode;
+      this._motionSample = { x, y, z, rotation, moving, animMode, socket: WSClient.ws };
+      if (!changed && now - this._motionSentAt < (moving ? 1000 / 15 : 2000)) return;
+      this._motionSentAt = now;
+      WSClient.send({ type: 'POSITION_UPDATE', payload: {
+        characterId: this.characterId, position: { x, y, z }, animMode, rotation, snap, moving
+      } });
+    } else {
+      this._motionSample = null;
     }
   }
 
   takeDamage(damage) {
+    window.CharacterFoley?.hurt(this, damage);
     this.health -= damage;
     if (this.health < 0) this.health = 0;
 
@@ -1506,7 +1506,7 @@ class Player {
       || this.world.getSpawnPosition();
     this.position.set(respawnPoint.x, respawnPoint.y, respawnPoint.z);
     this.health = this.maxHealth;
-    UI.addChatMessage('系统', '你已在重生点复活！');
+    PortalLocale.system(PortalLocale.t('你已在重生点复活！', 'You have respawned!'));
   }
 
   attack(target) {
@@ -1552,7 +1552,7 @@ class Player {
   enableFlying() {
     this.isFlying = true;
     this.velocity.y = 0;
-    UI.addChatMessage('系统', '飞行技能已启用！');
+    PortalLocale.system(PortalLocale.t('飞行技能已启用！', 'Flight enabled!'));
   }
 
   disableFlying() {
@@ -1568,7 +1568,7 @@ class Player {
         startTime: Date.now(),
         duration: duration,
       };
-      UI.addChatMessage('系统', `攻击力提升！持续${duration / 1000}秒`);
+      PortalLocale.system(PortalLocale.t(`攻击力提升！持续${duration / 1000}秒`, `Attack power increased for ${duration / 1000}s!`));
     }
   }
 
@@ -1648,7 +1648,7 @@ class Player {
       }
       
       // 远程/跨服传送门才显示确认对话框
-      this.showPortalHint(portal.name, distance, portalId, portal);
+      this.showPortalHint(PortalLocale.field(portal), distance, portalId, portal);
     } else {
       if (this.nearPortal) {
         this.hidePortalHint();
@@ -1685,7 +1685,7 @@ class Player {
       document.body.appendChild(hint);
     }
     const hint = document.getElementById('guest-portal-hint');
-    hint.innerHTML = '⚠️ 游客模式限制<br><span style="font-size:18px;">请注册后使用传送门功能</span>';
+    hint.textContent = PortalLocale.t('⚠️ 游客模式限制，请注册后使用传送门功能', '⚠️ Register or sign in to use portals.');
   }
 
   /**
@@ -1723,7 +1723,9 @@ class Player {
         z-index: 1000;
         pointer-events: auto;
         text-align: center;
-        min-width: 280px;
+        width: min(460px, 92vw);
+        box-sizing: border-box;
+        overflow-wrap: anywhere;
         font-family: 'Microsoft YaHei', sans-serif;
       `;
       document.body.appendChild(hint);
@@ -1732,8 +1734,9 @@ class Player {
     const hint = document.getElementById('portal-hint');
     
     // ====== 构建目标描述 ======
+    portalName = PortalLocale.escape(portalName);
     let targetDesc = `<span style="font-size: 18px; color: #00ccff;">${portalName}</span>`;
-    let actionText = '确定传送';
+    let actionText = PortalLocale.t('确定传送', 'Teleport');
     let actionColor = 'linear-gradient(135deg, #00cc66, #00aa55)';
     
     if (portal._isAdSlot && portal._meta) {
@@ -1742,17 +1745,17 @@ class Player {
         try {
           const urlObj = new URL(meta.target_url);
           targetDesc = `<span style="font-size: 18px; color: #00ccff;">${portalName}</span><br><span style="font-size: 14px; color: #aaa;">${urlObj.hostname}</span>`;
-          actionText = '🔗 打开链接';
+          actionText = PortalLocale.t('🔗 打开链接', '🔗 Open link');
           actionColor = 'linear-gradient(135deg, #ff6600, #cc5500)';
         } catch(e) {
-          actionText = '🔗 打开链接';
+          actionText = PortalLocale.t('🔗 打开链接', '🔗 Open link');
         }
       } else if (meta.portal_type === 'world') {
         targetDesc = `<span style="font-size: 18px; color: #ff00ff;">${portalName}</span>`;
-        actionText = '🌍 开始传送';
+        actionText = PortalLocale.t('🌍 开始传送', '🌍 Teleport');
         actionColor = 'linear-gradient(135deg, #cc00ff, #8800cc)';
       } else if (meta.portal_type === 'app') {
-        actionText = '📱 打开应用';
+        actionText = PortalLocale.t('📱 打开应用', '📱 Open app');
         actionColor = 'linear-gradient(135deg, #0099ff, #0066cc)';
       }
     }
@@ -1767,11 +1770,11 @@ class Player {
     if (isOnCooldown) {
       newHtml = `
         🌀 ${portalName}<br>
-        <span style="font-size: 16px; color: #ff9900;">⏳ 冷却中，请等待 ${cooldownRemaining} 秒</span>
+        <span style="font-size: 16px; color: #ff9900;">⏳ ${PortalLocale.t(`冷却中，请等待 ${cooldownRemaining} 秒`, `Ready in ${cooldownRemaining}s`)}</span>
       `;
     } else {
       newHtml = `
-        🌀 是否传送到？<br>
+        🌀 ${PortalLocale.t('是否传送到？', 'Teleport to this destination?')}<br>
         ${targetDesc}<br>
         <div style="margin-top: 18px; display: flex; justify-content: center;">
           <button id="portal-confirm-btn" style="
@@ -1789,8 +1792,9 @@ class Player {
     }
     
     // 内容相同则跳过（离远再靠近不重建 DOM）
-    if (this._lastPortalHintHash !== newHtml) {
+    if (this._lastPortalHintHash !== newHtml || hint.dataset.portalId !== String(portalId)) {
       hint.innerHTML = newHtml;
+      hint.dataset.portalId = String(portalId);
       this._lastPortalHintHash = newHtml;
     }
     
@@ -1829,7 +1833,7 @@ class Player {
     }
     // 游客总门闩：后台开关关闭时，任何路径都不允许游客传送
     if (GAME_STATE && GAME_STATE.isGuest && !GAME_STATE.allowGuestTeleport) {
-      UI.addChatMessage('系统', '⚠️ 游客模式无法使用传送功能，请注册后使用');
+      PortalLocale.system(PortalLocale.t('⚠️ 游客模式无法使用传送功能，请注册后使用', '⚠️ Register or sign in to use portals.'));
       this.isTeleporting = false;
       return;
     }
@@ -1849,7 +1853,7 @@ class Player {
       // AI 场景入口（portal_type='scene'）：页内覆盖进入，主世界暂停，退出回原位
       if (portalData.portalType === 'scene' && portalData.targetSceneSlug) {
         if (typeof window.openSceneOverlay === 'function') {
-          window.openSceneOverlay(portalData.targetSceneSlug, { portalId: portalData.id || portalId, name: portalData.name });
+          window.openSceneOverlay(portalData.targetSceneSlug, { portalId: portalData.id || portalId, name: PortalLocale.field(portalData) });
         } else {
           window.location.href = '/play/' + encodeURIComponent(portalData.targetSceneSlug);
         }
@@ -1866,7 +1870,7 @@ class Player {
           if (meta.portal_type === 'link' && meta.target_url) {
             // 打开外部链接（新标签页）
             window.open(meta.target_url, '_blank');
-            UI.addChatMessage('系统', `🔗 正在打开: ${meta.name}`);
+            PortalLocale.system(`🔗 ${PortalLocale.t('正在打开: ', 'Opening: ')}${PortalLocale.sign(meta.name)}`);
           } else if (meta.portal_type === 'world') {
             // 跳转到其他世界
             if (meta.target_world_url) {
@@ -1875,14 +1879,14 @@ class Player {
               if (typeof GAME_STATE !== 'undefined' && !GAME_STATE.isGuest && GAME_STATE.characterId) {
                 worldUrl.searchParams.set('characterId', GAME_STATE.characterId);
               }
-              UI.addChatMessage('系统', `🌍 正在传送到: ${meta.target_world_name || meta.name}`);
+              PortalLocale.system(`🌍 ${PortalLocale.t('正在传送到: ', 'Teleporting to ')}${meta.target_world_name || PortalLocale.sign(meta.name)}`);
               window.location.href = worldUrl.toString();
             } else if (meta.target_world_id) {
               // 通过世界ID跳转
-              UI.addChatMessage('系统', `🌍 正在传送到: ${meta.target_world_name || meta.name}`);
+              PortalLocale.system(`🌍 ${PortalLocale.t('正在传送到: ', 'Teleporting to ')}${meta.target_world_name || PortalLocale.sign(meta.name)}`);
               window.location.href = `/?worldId=${meta.target_world_id}`;
             } else {
-              UI.addChatMessage('系统', `⚠️ 目标世界未配置`);
+              PortalLocale.system(PortalLocale.t('⚠️ 目标世界未配置', '⚠️ No destination world is set.'));
             }
           } else if (meta.portal_type === 'app' && meta.deep_link) {
             // 尝试拉起应用
@@ -1890,9 +1894,9 @@ class Player {
             setTimeout(() => {
               if (meta.target_url) window.open(meta.target_url, '_blank');
             }, 2000);
-            UI.addChatMessage('系统', `📱 正在打开: ${meta.name}`);
+            PortalLocale.system(`📱 ${PortalLocale.t('正在打开: ', 'Opening: ')}${PortalLocale.sign(meta.name)}`);
           } else {
-            UI.addChatMessage('系统', `⚠️ 未知的传送门类型: ${meta.portal_type}`);
+            PortalLocale.system(`⚠️ ${PortalLocale.t('未知的传送门类型: ', 'Unknown portal type: ')}${meta.portal_type}`);
           }
           this.isTeleporting = false;
         }, 800);
@@ -1909,18 +1913,18 @@ class Player {
         // 目标世界 bootGame 无令牌 → initializeGameAsGuest() → 游客态 + 出生点。
         // 登录用户仍走下方联邦令牌链路，一字未改。
         if (GAME_STATE && GAME_STATE.isGuest) {
-          UI.addChatMessage('系统', `🌍 正在进入：${portalData.targetWorldName || '远程世界'}…`);
+          PortalLocale.system(`🌍 ${PortalLocale.t('正在进入：', 'Entering ')}${portalData.targetWorldName || PortalLocale.t('远程世界', 'Remote world')}…`);
           try {
             window.location.href = portalData.targetWorldUrl;
           } catch (e) {
             console.error('[Portal] 游客跳转目标地址非法:', portalData.targetWorldUrl, e);
-            UI.addChatMessage('系统', '⚠️ 目标世界地址无效');
+            PortalLocale.system(PortalLocale.t('⚠️ 目标世界地址无效', '⚠️ Invalid world address.'));
             this.isTeleporting = false;
           }
           return;
         }
 
-        UI.addChatMessage('系统', `正在传送到 ${portalData.targetWorldName || '远程世界'}…`);
+        PortalLocale.system(`${PortalLocale.t('正在传送到 ', 'Teleporting to ')}${portalData.targetWorldName || PortalLocale.t('远程世界', 'Remote world')}…`);
 
         let fed = null;
         try {
@@ -1936,14 +1940,14 @@ class Player {
               : undefined
           });
         } catch (err) {
-          const msg = err && err.message ? err.message : '无法生成传送凭证';
-          UI.addChatMessage('系统', `⚠️ ${msg}`);
+          const msg = err && err.message ? err.message : PortalLocale.t('无法生成传送凭证', 'Unable to create a teleport pass.');
+          PortalLocale.system(`⚠️ ${PortalLocale.error(msg)}`);
           console.warn('[Portal] 联邦传送凭证生成失败:', err);
           return;
         }
 
         if (!fed || !fed.success || !fed.teleportToken || !fed.targetUrl) {
-          UI.addChatMessage('系统', '⚠️ 传送凭证生成失败，请稍后再试');
+          PortalLocale.system(PortalLocale.t('⚠️ 传送凭证生成失败，请稍后再试', '⚠️ Unable to create a teleport pass. Try again later.'));
           return;
         }
 
@@ -1952,14 +1956,14 @@ class Player {
           const u = new URL(fed.targetUrl);
           u.searchParams.set('teleport', 'true');
           u.searchParams.set('token', fed.teleportToken);
-          UI.addChatMessage('系统', `🌍 正在进入：${fed.targetWorldName || '远程世界'}`);
+          PortalLocale.system(`🌍 ${PortalLocale.t('正在进入：', 'Entering ')}${fed.targetWorldName || PortalLocale.t('远程世界', 'Remote world')}`);
           const _jumpUrl = u.toString();
           // 诊断：token 走 URL 参数，Nginx 默认 8KB 上限，超了会 414（Express 直连约 16KB）
           console.log('[Portal] 联邦 token 长度:', fed.teleportToken.length, '| 跳转 URL 总长:', _jumpUrl.length);
           window.location.href = _jumpUrl;
         } catch (e) {
           console.error('[Portal] 目标地址非法:', fed.targetUrl, e);
-          UI.addChatMessage('系统', `⚠️ 目标世界地址无效：${fed.targetUrl}`);
+          PortalLocale.system(`⚠️ ${PortalLocale.t('目标世界地址无效：', 'Invalid world address: ')}${fed.targetUrl}`);
         }
         return;
       }
@@ -1975,12 +1979,12 @@ class Player {
         if (targetPos && [targetPos.x, targetPos.y, targetPos.z].every((v) => Number.isFinite(Number(v)))) {
           this.position.set(Number(targetPos.x), Number(targetPos.y), Number(targetPos.z));
           setTimeout(() => {
-            if (window.UI && UI.addChatMessage) UI.addChatMessage('系统', `✨ 已传送到: ${portalData.name}`);
+            if (window.UI && UI.addChatMessage) PortalLocale.system(`✨ ${PortalLocale.t('已传送到: ', 'Teleported to ')}${PortalLocale.field(portalData)}`);
             if (this.world && this.world.createTeleportEffect) this.world.createTeleportEffect(this.position);
           }, 100);
           console.log('✅ [游客] 本世界门瞬移:', portalData.name, targetPos);
         } else {
-          if (window.UI && UI.addChatMessage) UI.addChatMessage('系统', '⚠️ 该传送门未配置目标坐标');
+          if (window.UI && UI.addChatMessage) PortalLocale.system(PortalLocale.t('⚠️ 该传送门未配置目标坐标', '⚠️ This portal has no destination coordinates.'));
         }
         this.isTeleporting = false;
         return;
@@ -2016,23 +2020,23 @@ class Player {
           }
         }, 100);
         
-        UI.addChatMessage('系统', `✨ 已传送到: ${portalData.name}`);
+        PortalLocale.system(`✨ ${PortalLocale.t('已传送到: ', 'Teleported to ')}${PortalLocale.field(portalData)}`);
         console.log('✅ 传送成功:', targetPos);
       } else {
         console.error('❌ 响应中没有目标位置');
-        UI.addChatMessage('系统', '传送失败：没有目标位置');
+        PortalLocale.system(PortalLocale.t('传送失败：没有目标位置', 'Teleport failed. No destination is set.'));
       }
     } catch (error) {
       console.error('❌ 传送失败，详细错误:', error);
       
       if (error.message.includes('401')) {
-        UI.addChatMessage('系统', '传送失败：身份验证过期，请重新登录');
+        PortalLocale.system(PortalLocale.t('传送失败：身份验证过期，请重新登录', 'Teleport failed. Please sign in again.'));
       } else if (error.message.includes('403')) {
-        UI.addChatMessage('系统', '传送失败：等级不足或权限不够');
+        PortalLocale.system(PortalLocale.t('传送失败：等级不足或权限不够', 'Teleport failed. Check your level and access.'));
       } else if (error.message.includes('429')) {
-        UI.addChatMessage('系统', '传送失败：冷却中');
+        PortalLocale.system(PortalLocale.t('传送失败：冷却中', 'Please wait before teleporting again.'));
       } else {
-        UI.addChatMessage('系统', `传送失败：${error.message || '未知错误'}`);
+        PortalLocale.system(`${PortalLocale.t('传送失败：', 'Teleport failed: ')}${PortalLocale.error(error.message) || PortalLocale.t('未知错误', 'Unknown error')}`);
       }
     } finally {
       // 延迟解锁（防止立即再次触发）
@@ -2083,13 +2087,8 @@ class Player {
     if (this.combatTarget && window.gameWorld) {
       window.gameWorld.hideMonsterSelected(this.combatTarget.id);
     }
-    // 清除旧超时
-    if (this.combatChaseTimer) { clearTimeout(this.combatChaseTimer); this.combatChaseTimer = null; }
-    if (this.comboTimeoutHandle) { clearTimeout(this.comboTimeoutHandle); this.comboTimeoutHandle = null; }
-
     this.combatTarget = { id: monsterId, data: monsterData };
-    this.combatState = 'chasing';
-    this.isAttackingCombo = false;
+    this._beginChase();
     this.comboIndex = 0;
 
     // 显示选中光圈
@@ -2098,15 +2097,18 @@ class Player {
     // 显示头顶血条 HUD
     this._showMonsterHud(monsterData);
 
-    // 5秒追不到则放弃
-    this.combatChaseTimer = setTimeout(() => {
-      if (this.combatState === 'chasing') {
-        console.log('[Combat] 追击超时，放弃目标');
-        this.clearCombat();
-      }
-    }, 5000);
-
     console.log(`[Combat] 锁定目标: ${monsterId}`);
+  }
+
+  _beginChase() {
+    this.combatState = 'chasing';
+    this.isAttackingCombo = false;
+    clearTimeout(this.comboTimeoutHandle);
+    this.comboTimeoutHandle = null;
+    clearTimeout(this.combatChaseTimer);
+    this.combatChaseTimer = setTimeout(() => {
+      if (this.combatState === 'chasing') this.clearCombat();
+    }, 5000);
   }
 
   /**
@@ -2145,15 +2147,7 @@ class Player {
     } else if (this.combatState === 'attacking') {
       if (distance > Player.ATTACK_RANGE + 1.5) {
         // 目标跑远了，重新追击
-        this.isAttackingCombo = false;
-        if (this.comboTimeoutHandle) { clearTimeout(this.comboTimeoutHandle); this.comboTimeoutHandle = null; }
-        this.combatState = 'chasing';
-        if (window.gameWorld) window.gameWorld._switchPlayerAnim(this.characterId, 'run');
-        // 重置超时计时器
-        if (this.combatChaseTimer) clearTimeout(this.combatChaseTimer);
-        this.combatChaseTimer = setTimeout(() => {
-          if (this.combatState === 'chasing') this.clearCombat();
-        }, 5000);
+        this._beginChase();
       }
       // 面向怪物
       this._faceTarget(monsterPos);
@@ -2182,14 +2176,19 @@ class Player {
     if (dist < 0.1) return;
 
     // 目标停止点：距怪物中心 ATTACK_RANGE * 0.9，停在面前而不是中心
-    const stopDist = Player.ATTACK_RANGE * 0.9;
+    const dy = monsterPos.y - this.position.y;
+    const stopDist = Math.sqrt(Math.max(0, Player.ATTACK_RANGE ** 2 - dy ** 2)) * 0.9;
     if (dist <= stopDist) return;
 
-    const speed = this.moveSpeed * 1.5; // 追击时用跑步速度
-    // 每帧最多移动到停止点，不超过
-    const maxStep = Math.min((dist - stopDist), speed * delta);
+    // moveSpeed 是 60fps 下每帧步长，delta 为毫秒，与手动移动使用相同换算。
+    const maxStep = Math.min(dist - stopDist, this.moveSpeed * 1.5 * Math.min(delta, 100) / 16.667);
+    const prevX = this.position.x, prevZ = this.position.z;
     this.position.x += (dx / dist) * maxStep;
     this.position.z += (dz / dist) * maxStep;
+    if (!this.isFlying && this.checkSideCollision(this.position, {x:prevX,z:prevZ})) {
+      this.position.x = prevX;
+      this.position.z = prevZ;
+    }
 
     // 只旋转模型朝向目标，不覆盖相机
     const angle = Math.atan2(dx, dz);
@@ -2227,9 +2226,7 @@ class Player {
     const dist = this.position.distanceTo(monsterData.group.position);
     if (dist > Player.ATTACK_RANGE + 1.0) {
       // 超出范围 → 转追击，动画由 chasing 分支处理
-      this.isAttackingCombo = false;
-      this.combatState = 'chasing';
-      if (window.gameWorld) window.gameWorld._switchPlayerAnim(this.characterId, 'run');
+      this._beginChase();
       return;
     }
 
@@ -2295,42 +2292,46 @@ class Player {
   /**
    * 对锁定目标造成伤害
    */
-  _dealDamageToTarget() {
-    if (!this.combatTarget) return;
-    const monsterId = this.combatTarget.id;
-    const damage = Math.floor(this.getAttackPower() * (0.9 + Math.random() * 0.3));
-
-    // 本地先更新血量（驱动血条）
-    let monsterDied = false;
-    if (window.gameWorld && window.gameWorld.monsters.has(monsterId)) {
-      const md = window.gameWorld.monsters.get(monsterId);
-      md.health = Math.max(0, (md.health != null ? md.health : (md.maxHealth || 50)) - damage);
-      this._updateMonsterHudHp(md);
-
-      if (md.health <= 0) {
-        console.log(`[Combat] 怪物 ${monsterId} 死亡`);
-        monsterDied = true;
-        this.clearCombat();
-        window.gameWorld.removeMonster(monsterId);
-      }
-    }
-
-    // REST API 发送伤害，携带 characterId 和 userId 供后端记录击杀者
-    if (typeof API !== 'undefined' && API.monsterTakeDamage) {
+  async _dealDamageToTarget() {
+    const target = this.combatTarget;
+    const world = window.gameWorld;
+    const monster = target?.data;
+    if (!monster || monster.pendingHit || world?.monsters.get(target.id) !== monster) return;
+    const monsterId = target.id;
+    const damage = Math.max(1, Math.floor(this.getAttackPower() * (0.9 + Math.random() * 0.3)));
+    // 同一只怪物只允许一个在途请求。重生、编辑或快照更新会使旧响应失效。
+    const hit = monster.pendingHit = { id: monsterId };
+    const current = () => world.monsters.get(monsterId) === monster && monster.pendingHit === hit;
+    try {
       const characterId = this.characterId || GAME_STATE.characterId || localStorage.getItem('characterId');
       const userId = GAME_STATE.userId || localStorage.getItem('userId');
-      API.monsterTakeDamage(monsterId, damage, characterId, userId)
-        .then(result => {
-          if (!result) return;
-          // 处理掉落奖励
-          if (result.drop && result.drop.dropId) {
-            this._autoPickDrop(result.drop, userId);
-          }
-        })
-        .catch(() => {});
+      const result = await API.monsterTakeDamage(monsterId, damage, characterId, userId);
+      window.CharacterFoley?.confirmedHit(this, monster, hit, result);
+      // 死亡广播常常比 HTTP 更早到达。即使原怪物已被移除，结算仍属于本次击杀者。
+      if (result?.drop?.dropId) this._autoPickDrop(result.drop, userId);
+      if (!result || !current()) return;
+      if (result.isDead || result.currentHealth === 0 || result.message === 'Monster defeated') {
+        world.removeMonster(monsterId);
+      } else if (result.currentHealth < monster.health) {
+        // 用服务端扣防后的血量。多人同时攻击时不让较旧的 HTTP 响应把血条抬回去。
+        world.updateMonsterHealth(monsterId, result.currentHealth, result.maxHealth);
+      }
+    } catch (err) {
+      if (!current() || err.code === 'ATTACK_COOLDOWN') return;
+      if (err.code === 'MONSTER_INACTIVE' || err.status === 404) {
+        world.removeMonster(monsterId, true);
+      } else if (this.combatTarget === target) {
+        this.clearCombat();
+        const hint = {
+          OUT_OF_RANGE: PortalLocale.t('距离太远，请靠近后再攻击', 'Move closer to attack.'),
+          PVE_DISABLED: PortalLocale.t('当前世界未开放打怪', 'Combat is disabled in this world.'),
+          PLAYER_OFFLINE: PortalLocale.t('角色尚未连接，请稍后再试', 'Your character is offline. Try again later.')
+        }[err.code];
+        UI.showNotification(PortalLocale.t('攻击中止', 'Attack stopped'), hint || PortalLocale.t('未收到攻击结果，请稍后再试', 'No attack result received. Please try again.'));
+      }
+    } finally {
+      if (monster.pendingHit === hit) monster.pendingHit = null;
     }
-
-    console.log(`[Combat] 对 ${monsterId} 造成 ${damage} 点伤害`);
   }
 
   /**
@@ -2408,9 +2409,9 @@ class Player {
           const remoteData = await remoteRes.json();
 
           if (remoteData.inserted || remoteData.message?.includes('已存在')) {
-            const itemName = itemData.rewardName || drop.rewardName || '奖励';
+            const itemName = PortalLocale.escape(PlayerText.content('reward', itemData.rewardName || drop.rewardName) || PlayerText.t('奖励'));
             if (typeof UI !== 'undefined' && UI.showNotification) {
-              UI.showNotification('🎁 获得奖励', `${itemName} 已写入家园世界背包！`, 4000);
+              UI.showNotification('🎁 ' + PlayerText.t('获得奖励'), PortalLocale.t(`${itemName} 已写入家园世界背包！`, `${itemName} was added to your home world inventory!`), 4000);
             }
             console.log('[Drop] 家园世界写入成功:', itemName, '→', homeWorldApiUrl);
           } else {
@@ -2420,7 +2421,7 @@ class Player {
           console.error('[Drop] 家园世界 remote-add 失败:', e);
           // 步骤2失败不影响步骤1（掉落物已标记拾取），仅通知用户
           if (typeof UI !== 'undefined' && UI.showNotification) {
-            UI.showNotification('⚠️ 背包同步失败', '奖励已拾取但写入家园世界失败，请稍后重试', 5000);
+            UI.showNotification(PortalLocale.t('⚠️ 背包同步失败', '⚠️ Inventory sync failed'), PortalLocale.t('奖励已拾取但写入家园世界失败，请稍后重试', 'Reward collected, but your home inventory did not sync. Try again later.'), 5000);
           }
         }
 
@@ -2439,9 +2440,9 @@ class Player {
         const data = await res.json();
 
         if (data.message === '拾取成功' && data.item) {
-          const itemName = data.item.rewardName || drop.rewardName || '奖励';
+          const itemName = PortalLocale.escape(PlayerText.content('reward', data.item.rewardName || drop.rewardName) || PlayerText.t('奖励'));
           if (typeof UI !== 'undefined' && UI.showNotification) {
-            UI.showNotification('🎁 获得奖励', `${itemName} 已加入背包！`, 4000);
+            UI.showNotification('🎁 ' + PlayerText.t('获得奖励'), PortalLocale.t(`${itemName} 已加入背包！`, `${itemName} was added to your inventory!`), 4000);
           }
           console.log('[Drop] 自动拾取成功:', itemName, data.item);
         }
@@ -2481,34 +2482,55 @@ class Player {
   _showMonsterHud(monsterData) {
     let hud = document.getElementById('monster-head-hud');
     if (!hud) return;
-    const name = monsterData.type || '怪物';
-    const hp = monsterData.health != null ? monsterData.health : (monsterData.maxHealth || 50);
-    const maxHp = monsterData.maxHealth || hp || 50;
-    hud.querySelector('.mhud-name').textContent = name;
-    const pct = Math.max(0, Math.min(100, (hp / maxHp) * 100));
-    hud.querySelector('.mhud-bar-fill').style.width = pct + '%';
+    const label = hud.querySelector('.mhud-name');
+    const kind = String(monsterData.type || '').toLowerCase();
+    label.removeAttribute('data-pt');
+    label.removeAttribute('data-i18n');
+    if (!kind) PlayerText.bind(label, '怪物');
+    else if (['slime', 'goblin', 'golem', 'ghost', 'spider', 'boss'].includes(kind)) {
+      const key = 'adminWorld.geometry' + kind[0].toUpperCase() + kind.slice(1);
+      label.dataset.i18n = key;
+      label.textContent = window.i18n?.initialized ? window.i18n.t(key) : monsterData.type;
+    } else label.textContent = monsterData.type;
+    this._updateMonsterHudHp(monsterData);
+    this._updateMonsterTime(hud, monsterData);
     hud.style.display = 'block';
   }
 
   _updateMonsterHudHp(monsterData) {
     const hud = document.getElementById('monster-head-hud');
-    if (!hud || hud.style.display === 'none') return;
+    if (!hud) return;
     const hp = monsterData.health != null ? monsterData.health : 0;
     const maxHp = monsterData.maxHealth || 50;
     const pct = Math.max(0, Math.min(100, (hp / maxHp) * 100));
     hud.querySelector('.mhud-bar-fill').style.width = pct + '%';
+    hud.querySelector('.mhud-hp').textContent = hp + '/' + maxHp;
+  }
+
+  _updateMonsterTime(hud, monsterData) {
+    const end = monsterData.activityEndsAt;
+    const seconds = end ? Math.max(0, Math.ceil((end - Date.now()) / 1000)) : null;
+    if (hud._seconds === seconds) return;
+    hud._seconds = seconds;
+    const clock = hud.querySelector('.mhud-time');
+    clock.hidden = seconds === null;
+    if (clock.hidden) return;
+    const two = n => String(n).padStart(2, '0');
+    const hours = seconds >= 3600 ? Math.floor(seconds / 3600) + ':' : '';
+    clock.textContent = '⏱ ' + hours + two(Math.floor(seconds / 60) % 60) + ':' + two(seconds % 60);
   }
 
   _updateMonsterHudPosition(monsterPos, monsterData, camera) {
     const hud = document.getElementById('monster-head-hud');
-    if (!hud || hud.style.display === 'none' || !camera) return;
+    if (!hud || !camera) return;
+    this._updateMonsterTime(hud, monsterData);
 
     // 取怪物头顶位置
-    const headPos = new THREE.Vector3(monsterPos.x, monsterPos.y + 3.2, monsterPos.z);
+    const headPos = new THREE.Vector3(monsterPos.x, monsterPos.y - 1 + (monsterData.visualHeight || 2) + .32, monsterPos.z);
     headPos.project(camera);
 
     // NDC → CSS 像素
-    const canvas = document.getElementById('gameCanvas') || document.querySelector('canvas');
+    const canvas = document.getElementById('canvas') || document.querySelector('canvas');
     if (!canvas) return;
     const w = canvas.clientWidth;
     const h = canvas.clientHeight;
@@ -2518,8 +2540,8 @@ class Player {
     // 在相机视野后方时隐藏
     if (headPos.z > 1) { hud.style.display = 'none'; return; }
     hud.style.display = 'block';
-    hud.style.left = (x - hud.offsetWidth / 2) + 'px';
-    hud.style.top = (y - hud.offsetHeight) + 'px';
+    hud.style.left = x + 'px';
+    hud.style.top = y + 'px';
   }
 
   _hideMonsterHud() {

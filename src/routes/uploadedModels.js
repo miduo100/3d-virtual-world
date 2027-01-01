@@ -462,6 +462,11 @@ router.get('/uploaded-models', async (req, res) => {
       // 表里没有 name 列：可搜字段是 display_name / file_name / path / saved_file_name
       conds.push(`(display_name ILIKE $${params.length} OR file_name ILIKE $${params.length} OR path ILIKE $${params.length} OR saved_file_name ILIKE $${params.length})`);
     }
+    const fileType = String(req.query.fileType || '').trim().toLowerCase();
+    if (fileType) {
+      params.push(fileType.slice(0, 20));
+      conds.push(`LOWER(file_type) = $${params.length}`);
+    }
     const whereSql = conds.length ? ('WHERE ' + conds.join(' AND ')) : '';
 
     const totalResult = await pool.query(
@@ -469,12 +474,18 @@ router.get('/uploaded-models', async (req, res) => {
     );
     const total = totalResult.rows[0] ? totalResult.rows[0].total : 0;
 
-    let dataSql = `SELECT * FROM uploaded_models ${whereSql} ORDER BY created_at DESC`;
+    const nameColumn = "LOWER(COALESCE(NULLIF(display_name, ''), file_name))";
+    let order = 'created_at DESC, id DESC';
+    if (req.query.sort === 'date-asc') order = 'created_at ASC, id ASC';
+    if (req.query.sort === 'name-asc') order = nameColumn + ' ASC, id ASC';
+    if (req.query.sort === 'name-desc') order = nameColumn + ' DESC, id DESC';
+    let dataSql = `SELECT * FROM uploaded_models ${whereSql} ORDER BY ${order}`;
     if (paged) dataSql += ` LIMIT ${pageSize} OFFSET ${offset}`;
 
     const result = await pool.query(dataSql, params);
     const split = await pool.query(
       `SELECT COUNT(*) FILTER (WHERE part_category = 'model')::int AS model_count,
+              COUNT(*) FILTER (WHERE part_category = 'model' AND BTRIM(description) <> '')::int AS described_count,
               COUNT(*) FILTER (WHERE part_category = 'part')::int  AS part_count
          FROM uploaded_models`);
 
@@ -655,7 +666,7 @@ router.post('/uploaded-models/:id/decimate', async (req, res) => {
 
     const decStat = await fs.stat(dec.decimatedPath);
     const newSavedName = path.basename(dec.decimatedPath);
-    const newFilePath = `/models/uploaded/${newSavedName}`;
+    const newFilePath = model.path.replace(/\.glb$/i, '_dec.glb');
 
     await pool.query(
       `UPDATE uploaded_models SET saved_file_name = $1, path = $2, file_size = $3, updated_at = NOW() WHERE id = $4`,

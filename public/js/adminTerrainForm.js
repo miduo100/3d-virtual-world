@@ -12,25 +12,25 @@
 
   const FIELDS = [
     // 地形形状
-    { g: 'shape', k: 'heightScale', label: '起伏高度 (m)', min: 0, max: 300, step: 1, hint: '0 = 纯平' },
-    { g: 'shape', k: 'roughness', label: '起伏粗糙度', min: 0, max: 1, step: 0.05 },
-    { g: 'shape', k: 'ridge', label: '山脊强度', min: 0, max: 1, step: 0.05 },
-    { g: 'shape', k: 'flatRadius', label: '中心压平半径 (m)', min: 0, max: 500, step: 10, hint: '0 = 不压平' },
+    { g: 'shape', k: 'heightScale', get label() { return adminText("起伏高度 (m)", "Height variation (m)"); }, min: 0, max: 300, step: 1, get hint() { return adminText("0 = 纯平", "0 = flat"); } },
+    { g: 'shape', k: 'roughness', get label() { return adminText("起伏粗糙度", "Roughness"); }, min: 0, max: 1, step: 0.05 },
+    { g: 'shape', k: 'ridge', get label() { return adminText("山脊强度", "Ridge strength"); }, min: 0, max: 1, step: 0.05 },
+    { g: 'shape', k: 'flatRadius', get label() { return adminText("中心压平半径 (m)", "Flat center radius (m)"); }, min: 0, max: 500, step: 10, get hint() { return adminText("0 = 不压平", "0 = no flattening"); } },
     // 生态
-    { g: 'eco', k: 'waterLevel', label: '水面高度 (m)', min: -50, max: 50, step: 0.5 },
-    { g: 'eco', k: 'snowLine', label: '雪线 (m)', min: 0, max: 400, step: 5 },
-    { g: 'eco', k: 'treeLine', label: '树线 (m)', min: 0, max: 400, step: 5 },
-    { g: 'eco', k: 'forestScale', label: '森林斑块尺度 (m)', min: 40, max: 800, step: 10 },
-    { g: 'eco', k: 'forestCover', label: '森林覆盖率', min: 0, max: 1, step: 0.01 },
-    { g: 'eco', k: 'slopeTreeMax', label: '长树最大坡度 (°)', min: 5, max: 80, step: 1 },
-    { g: 'eco', k: 'slopeRockMin', label: '露岩最小坡度 (°)', min: 5, max: 89, step: 1 },
-    { g: 'eco', k: 'grassDensity', label: '草密度 (株/m²)', min: 0, max: 3, step: 0.05 },
+    { g: 'eco', k: 'waterLevel', get label() { return adminText("水面高度 (m)", "Water level (m)"); }, min: -50, max: 50, step: 0.5 },
+    { g: 'eco', k: 'snowLine', get label() { return adminText("雪线 (m)", "Snowline (m)"); }, min: 0, max: 400, step: 5 },
+    { g: 'eco', k: 'treeLine', get label() { return adminText("树线 (m)", "Treeline (m)"); }, min: 0, max: 400, step: 5 },
+    { g: 'eco', k: 'forestScale', get label() { return adminText("森林斑块尺度 (m)", "Forest patch size (m)"); }, min: 40, max: 800, step: 10 },
+    { g: 'eco', k: 'forestCover', get label() { return adminText("森林覆盖率", "Forest cover"); }, min: 0, max: 1, step: 0.01 },
+    { g: 'eco', k: 'slopeTreeMax', get label() { return adminText("长树最大坡度 (°)", "Maximum tree slope (°)"); }, min: 5, max: 80, step: 1 },
+    { g: 'eco', k: 'slopeRockMin', get label() { return adminText("露岩最小坡度 (°)", "Minimum rock slope (°)"); }, min: 5, max: 89, step: 1 },
+    { g: 'eco', k: 'grassDensity', get label() { return adminText("草密度 (株/m²)", "Grass density (per m²)"); }, min: 0, max: 3, step: 0.05 },
     // 性能
-    { g: 'perf', k: 'chunkSize', label: '瓦片边长 (m)', enum: [[32, '32'], [48, '48'], [64, '64'], [96, '96'], [128, '128'], [192, '192'], [256, '256']] },
-    { g: 'perf', k: 'viewDistance', label: '地形视距 (m)', min: 96, max: 1024, step: 8, hint: '越大看得越远，也越吃性能' },
-    { g: 'perf', k: 'cullDistance', label: '渲染距离 (m)', min: 64, max: 4000, step: 16, hint: '离这块地形边缘超过它 → 整块不渲染（0 资源）' },
-    { g: 'perf', k: 'grassRadius', label: '草生成半径 (m)', min: 0, max: 120, step: 4 },
-    { g: 'perf', k: 'treeRadius', label: '树生成半径 (m)', min: 0, max: 600, step: 10 }
+    { g: 'perf', k: 'chunkSize', get label() { return adminText("瓦片边长 (m)", "Tile size (m)"); }, enum: [[32, '32'], [48, '48'], [64, '64'], [96, '96'], [128, '128'], [192, '192'], [256, '256']] },
+    { g: 'perf', k: 'viewDistance', get label() { return adminText("地形视距 (m)", "View distance (m)"); }, min: 96, max: 1024, step: 8, get hint() { return adminText("越大看得越远，也越吃性能", "Higher visibility costs more resources."); } },
+    { g: 'perf', k: 'cullDistance', get label() { return adminText("渲染距离 (m)", "Render distance (m)"); }, min: 64, max: 4000, step: 16, get hint() { return adminText("离这块地形边缘超过它 → 整块不渲染（0 资源）", "Beyond this boundary distance, the terrain is skipped."); } },
+    { g: 'perf', k: 'grassRadius', get label() { return adminText("草生成半径 (m)", "Grass radius (m)"); }, min: 0, max: 120, step: 4 },
+    { g: 'perf', k: 'treeRadius', get label() { return adminText("树生成半径 (m)", "Tree radius (m)"); }, min: 0, max: 600, step: 10 }
   ];
 
   const LOD_PRESETS = { low: [24, 12, 6, 4], mid: [48, 24, 12, 6], high: [64, 32, 16, 8] };
@@ -94,22 +94,22 @@
       label + (hint ? ' <span style="opacity:.7;">（' + hint + '）</span>' : '') + '</label>' +
       '<input id="' + id + '" type="number" step="' + step + '" value="' + esc(val) + '" style="width:100%;padding:6px 8px;"></div>';
     return '<details open style="margin:10px 0;border:1px solid var(--border);border-radius:8px;padding:10px 12px;">' +
-      '<summary style="cursor:pointer;font-weight:600;font-size:13px;">📍 位置与范围（这块地形放在世界哪里）</summary>' +
+      ('<summary style="cursor:pointer;font-weight:600;font-size:13px;">📍 ' + adminLabel("位置与范围（这块地形放在世界哪里）", "Location and size") + '</summary>') +
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 14px;margin-top:10px;">' +
-        row('atf-area-x', '中心 X (m)', v.x == null ? 0 : v.x, 10) +
-        row('atf-area-z', '中心 Z (m)', v.z == null ? 0 : v.z, 10) +
-        row('atf-area-width', '宽度 (m)', v.width == null ? 2000 : v.width, 100) +
-        row('atf-area-depth', '深度 (m)', v.depth == null ? 2000 : v.depth, 100) +
-        row('atf-area-baseY', '基准高度 Y (m)', v.baseY == null ? 0 : v.baseY, 10, '0 = 地面；10000 = 一万米高的浮空地形') +
-        row('atf-area-priority', '优先级', v.priority == null ? 0 : v.priority, 1, '重叠时数字大的生效') +
-        row('atf-area-grid', '网格数量', v.gridSize == null ? 100 : v.gridSize, 10, '仅编辑器显示用的参考网格') +
-        '<div style="margin-bottom:8px;"><label style="display:block;font-size:12px;color:var(--text-secondary);">地块颜色</label>' +
+        row('atf-area-x', adminText("中心 X (m)", "Center X (m)"), v.x == null ? 0 : v.x, 10) +
+        row('atf-area-z', adminText("中心 Z (m)", "Center Z (m)"), v.z == null ? 0 : v.z, 10) +
+        row('atf-area-width', adminText("宽度 (m)", "Width (m)"), v.width == null ? 2000 : v.width, 100) +
+        row('atf-area-depth', adminText("深度 (m)", "Depth (m)"), v.depth == null ? 2000 : v.depth, 100) +
+        row('atf-area-baseY', adminText("基准高度 Y (m)", "Base Y (m)"), v.baseY == null ? 0 : v.baseY, 10, adminText("0 = 地面；10000 = 一万米高的浮空地形", "0 = ground, 10000 = floating 10 km above")) +
+        row('atf-area-priority', adminText("优先级", "Priority"), v.priority == null ? 0 : v.priority, 1, adminText("重叠时数字大的生效", "Highest wins overlaps")) +
+        row('atf-area-grid', adminText("网格数量", "Grid count"), v.gridSize == null ? 100 : v.gridSize, 10, adminText("仅编辑器显示用的参考网格", "Editor reference only")) +
+        ('<div style="margin-bottom:8px;"><label style="display:block;font-size:12px;color:var(--text-secondary);">' + adminLabel("地块颜色", "Ground color") + '</label>') +
           '<input id="atf-area-color" type="color" value="' + esc(v.color || '#2d5016') + '" style="width:100%;height:34px;padding:2px;"></div>' +
       '</div>' +
       '<div id="atf-area-range" style="font-size:12px;color:var(--text-secondary);margin-top:4px;"></div>' +
       '<div style="font-size:11px;color:var(--text-secondary);margin-top:6px;line-height:1.7;">' +
-        '· 地形之间是<b>硬接</b>，边界直接切换。<br>' +
-        '· 地形范围之外没有地面：玩家走过去会按 -Y 一直下落。</div>' +
+        ('· ' + adminText("地形之间是", "Terrain uses ") + '<b>' + adminLabel("硬接", "hard boundaries") + '</b>' + adminText("，边界直接切换。", " with direct transitions.") + '<br>') +
+        ('· ' + adminText("地形范围之外没有地面：玩家走过去会按 -Y 一直下落。", "No ground outside terrain. Players fall continuously.") + '</div>') +
     '</details>';
   }
 
@@ -142,9 +142,9 @@
     const el = $('atf-area-range');
     if (!el) return;
     const a = collectArea();
-    el.innerHTML = '覆盖范围：X <b>' + (a.x - a.width / 2).toFixed(0) + '</b> ~ <b>' + (a.x + a.width / 2).toFixed(0) + '</b>' +
+    el.innerHTML = (adminText("覆盖范围：X", "Bounds: X") + ' <b>') + (a.x - a.width / 2).toFixed(0) + '</b> ~ <b>' + (a.x + a.width / 2).toFixed(0) + '</b>' +
       ' ｜ Z <b>' + (a.z - a.depth / 2).toFixed(0) + '</b> ~ <b>' + (a.z + a.depth / 2).toFixed(0) + '</b>' +
-      ' ｜ 基准 Y <b>' + a.baseY + '</b>';
+      (' ' + adminText("｜ 基准 Y", " / Base Y") + ' <b>') + a.baseY + '</b>';
   }
 
   function open(opts, cb) {
@@ -158,7 +158,7 @@
     state.seed = t ? t.seed : Math.floor(Math.random() * 2000000000) + 1;
 
     ensureLibs((err) => {
-      if (err) { alert('地形预览脚本加载失败：' + err.message); return; }
+      if (err) { alert(adminText("地形预览脚本加载失败：", "Could not load preview: ") + err.message); return; }
       renderDialog();
     });
   }
@@ -177,43 +177,43 @@
     view.innerHTML =
       '<div style="max-width:1060px;margin:0 auto;background:var(--card-bg,#1b1f27);border:1px solid var(--border);border-radius:12px;padding:18px;">' +
         '<div style="display:flex;align-items:center;gap:10px;">' +
-          '<strong style="font-size:16px;">' + (isEdit ? '编辑地形' : '新建地形') + '</strong>' +
-          '<span style="font-size:12px;color:var(--text-secondary);">与 world_editor 的「🗺️ 地形设置」是同一份数据</span>' +
+          '<strong style="font-size:16px;">' + (isEdit ? adminText("编辑地形", "Edit terrain") : adminText("新建地形", "New terrain")) + '</strong>' +
+          ('<span style="font-size:12px;color:var(--text-secondary);">' + adminLabel("与 world_editor 的「🗺️ 地形设置」是同一份数据", "Shared with Terrain in the world editor") + '</span>') +
           '<span style="flex:1"></span>' +
           '<button class="btn btn-sm" id="atf-x">✕</button>' +
         '</div>' +
         '<div style="display:grid;grid-template-columns:1fr 320px;gap:18px;margin-top:14px;">' +
           '<div>' +
             '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 14px;">' +
-              '<div style="margin-bottom:8px;"><label style="display:block;font-size:12px;color:var(--text-secondary);">名称 *</label>' +
+              ('<div style="margin-bottom:8px;"><label style="display:block;font-size:12px;color:var(--text-secondary);">' + adminLabel("名称 *", "Name *") + '</label>') +
                 '<input id="atf-name" type="text" maxlength="80" value="' + esc(state.opts.terrain ? state.opts.terrain.name : '') + '" style="width:100%;padding:6px 8px;"></div>' +
-              '<div style="margin-bottom:8px;"><label style="display:block;font-size:12px;color:var(--text-secondary);">备注</label>' +
+              ('<div style="margin-bottom:8px;"><label style="display:block;font-size:12px;color:var(--text-secondary);">' + adminLabel("备注", "Notes") + '</label>') +
                 '<input id="atf-note" type="text" maxlength="200" value="' + esc(state.opts.terrain ? state.opts.terrain.note : '') + '" style="width:100%;padding:6px 8px;"></div>' +
             '</div>' +
             areaHtml(state.area) +
             (isEdit ? '' :
               '<div style="margin-bottom:8px;display:grid;grid-template-columns:1fr 1fr;gap:0 14px;">' +
-                '<div><label style="display:block;font-size:12px;color:var(--text-secondary);">模板来源（复制参数）</label>' +
-                  '<select id="atf-from" style="width:100%;padding:6px 8px;"><option value="default">默认地形（平地）</option>' +
+                ('<div><label style="display:block;font-size:12px;color:var(--text-secondary);">' + adminLabel("模板来源（复制参数）", "Copy settings from") + '</label>') +
+                  ('<select id="atf-from" style="width:100%;padding:6px 8px;"><option value="default">' + adminText("默认地形（平地）", "Default flat terrain") + '</option>') +
                   ((window.adminTerrain && window.adminTerrain.terrains) || []).filter((x) => !x.builtin)
                     .map((x) => '<option value="' + x.id + '">' + esc(x.name) + '</option>').join('') +
                   '</select></div>' +
-                '<div><label style="display:block;font-size:12px;color:var(--text-secondary);">画质预设（LOD 分段）</label>' +
-                  '<select id="atf-preset" style="width:100%;padding:6px 8px;"><option value="mid">中（48/24/12/6）</option>' +
-                  '<option value="low">低（24/12/6/4）</option><option value="high">高（64/32/16/8）</option></select></div>' +
+                ('<div><label style="display:block;font-size:12px;color:var(--text-secondary);">' + adminLabel("画质预设（LOD 分段）", "LOD preset") + '</label>') +
+                  ('<select id="atf-preset" style="width:100%;padding:6px 8px;"><option value="mid">' + adminText("中（48/24/12/6）", "Medium (48/24/12/6)") + '</option>') +
+                  ('<option value="low">' + adminText("低（24/12/6/4）", "Low (24/12/6/4)") + '</option><option value="high">' + adminText("高（64/32/16/8）", "High (64/32/16/8)") + '</option></select></div>') +
               '</div>') +
             '<div style="margin-bottom:8px;">' +
-              '<label style="display:block;font-size:12px;color:var(--text-secondary);">世界种子 seed（同 seed = 同一地形，可分享）</label>' +
+              ('<label style="display:block;font-size:12px;color:var(--text-secondary);">' + adminLabel("世界种子 seed（同 seed = 同一地形，可分享）", "World seed (same seed, same terrain)") + '</label>') +
               '<div style="display:flex;gap:8px;">' +
                 '<input id="atf-seed" type="number" min="1" max="2147483647" value="' + esc(state.seed) + '" style="flex:1;padding:6px 8px;">' +
-                '<button class="btn btn-sm" id="atf-roll">🎲 随机</button>' +
+                ('<button class="btn btn-sm" id="atf-roll">🎲 ' + adminLabel("随机", "Random") + '</button>') +
               '</div></div>' +
-            groupHtml('② 地形形状', true, FIELDS.filter((f) => f.g === 'shape'), state.params) +
-            groupHtml('③ 生态与植被', false, FIELDS.filter((f) => f.g === 'eco'), state.params) +
-            groupHtml('④ 性能', false, FIELDS.filter((f) => f.g === 'perf'), state.params) +
+            groupHtml(adminText("② 地形形状", "② Shape"), true, FIELDS.filter((f) => f.g === 'shape'), state.params) +
+            groupHtml(adminText("③ 生态与植被", "③ Vegetation"), false, FIELDS.filter((f) => f.g === 'eco'), state.params) +
+            groupHtml(adminText("④ 性能", "④ Performance"), false, FIELDS.filter((f) => f.g === 'perf'), state.params) +
           '</div>' +
           '<div>' +
-            '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px;">俯视预览（整块地形范围）</div>' +
+            ('<div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px;">' + adminLabel("俯视预览（整块地形范围）", "Top view") + '</div>') +
             '<canvas id="atf-preview" width="300" height="300" style="width:100%;border-radius:8px;border:1px solid var(--border);background:#111;"></canvas>' +
             '<div id="atf-legend" style="font-size:11px;color:var(--text-secondary);margin-top:6px;line-height:1.7;"></div>' +
             '<div id="atf-est" style="font-size:12px;color:var(--text-secondary);margin-top:10px;line-height:1.9;background:rgba(255,255,255,.03);padding:8px;border-radius:8px;"></div>' +
@@ -221,9 +221,9 @@
         '</div>' +
         '<div id="atf-msg" style="margin-top:10px;font-size:13px;"></div>' +
         '<div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end;">' +
-          '<button class="btn" id="atf-cancel">取消</button>' +
-          '<button class="btn" id="atf-save">仅保存</button>' +
-          '<button class="btn btn-primary" id="atf-save-act">保存并启用</button>' +
+          ('<button class="btn" id="atf-cancel">' + adminLabel("取消", "Cancel") + '</button>') +
+          ('<button class="btn" id="atf-save">' + adminLabel("仅保存", "Save only") + '</button>') +
+          ('<button class="btn btn-primary" id="atf-save-act">' + adminLabel("保存并启用", "Save and activate") + '</button>') +
         '</div>' +
       '</div>';
     document.body.appendChild(view);
@@ -321,9 +321,9 @@
     const legend = $('atf-legend');
     if (legend) {
       legend.innerHTML = Math.round(spanX) + '×' + Math.round(spanZ) + 'm ｜ ' +
-        '<span style="color:#1a3a52;">■</span>水 <span style="color:#54783a;">■</span>草 ' +
-        '<span style="color:#224a28;">■</span>林 <span style="color:#84807a;">■</span>岩 ' +
-        '<span style="color:#ebf0f6;">■</span>雪';
+        ('<span style="color:#1a3a52;">■</span>' + adminText("水", "Water") + ' <span style="color:#54783a;">■</span>' + adminText("草", "Grass") + ' ') +
+        ('<span style="color:#224a28;">■</span>' + adminText("林", "Forest") + ' <span style="color:#84807a;">■</span>' + adminText("岩", "Rock") + ' ') +
+        ('<span style="color:#ebf0f6;">■</span>' + adminText("雪", "Snow"));
     }
     updateEstimate(p, a);
   }
@@ -339,16 +339,16 @@
     const est = $('atf-est');
     if (!est) return;
     const over = tris > 150000;
-    est.innerHTML = '<b>预估（粗略）</b><br>' +
-      '位置 (' + a.x + ', ' + a.z + ') · 面积 ' + a.width + '×' + a.depth + 'm · 基准 Y ' + a.baseY + '<br>' +
-      '瓦片 ≈ ' + tiles + ' 块 · 三角 ≈ ' + (tris / 1000).toFixed(0) + 'k<br>' +
-      (over ? '<span style="color:#f87171;">三角偏高，建议降低视距或画质预设</span>' : '<span style="color:var(--green);">在预算内</span>');
+    est.innerHTML = ('<b>' + adminLabel("预估（粗略）", "Estimate") + '</b><br>') +
+      adminText("位置 (", "Position (") + a.x + ', ' + a.z + (adminText(") · 面积", ") · Area ") + ' ') + a.width + '×' + a.depth + (adminText("m · 基准 Y", "m · Base Y") + ' ') + a.baseY + '<br>' +
+      (adminText("瓦片 ≈", "Tiles ≈") + ' ') + tiles + (' ' + adminText("块 · 三角 ≈", " · Triangles ≈") + ' ') + (tris / 1000).toFixed(0) + 'k<br>' +
+      (over ? ('<span style="color:#f87171;">' + adminLabel("三角偏高，建议降低视距或画质预设", "High triangle count. Reduce distance or quality.") + '</span>') : ('<span style="color:var(--green);">' + adminLabel("在预算内", "Within budget") + '</span>'));
   }
 
   function validate(p, name, a) {
-    if (!name) return '名称不能为空';
-    if (!(a.width >= 100) || !(a.depth >= 100)) return '宽度/深度至少 100m';
-    if (Number(p.treeLine) > Number(p.snowLine)) return '树线不能高于雪线';
+    if (!name) return adminText("名称不能为空", "Enter a name.");
+    if (!(a.width >= 100) || !(a.depth >= 100)) return adminText("宽度/深度至少 100m", "Minimum width and depth: 100 m");
+    if (Number(p.treeLine) > Number(p.snowLine)) return adminText("树线不能高于雪线", "Treeline cannot exceed snowline.");
     return null;
   }
 
@@ -384,7 +384,7 @@
       closeDialog();
       state.cb(terrain, !!activate);
     } catch (e) {
-      if (msgEl) { msgEl.textContent = '保存失败：' + e.message; msgEl.style.color = '#f87171'; }
+      if (msgEl) { msgEl.textContent = adminText("保存失败：", "Save failed: ") + e.message; msgEl.style.color = '#f87171'; }
     } finally {
       if (btn) btn.disabled = false;
     }

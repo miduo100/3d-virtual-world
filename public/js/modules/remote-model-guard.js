@@ -228,20 +228,28 @@ const RemoteModelGuard = (function() {
 
   function _stickman(g) {
     var m = new THREE.MeshStandardMaterial({ color: 0x888899, roughness: 0.6, metalness: 0.1 });
-    var head = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), m);
-    head.position.y = 1.65; g.add(head);
-
-    var torso = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.06, 0.55, 6), m);
-    torso.position.y = 1.25; g.add(torso);
-
-    var limbGeo = new THREE.CylinderGeometry(0.04, 0.04, 0.4, 6);
-    var positions = [[-0.18, 1.45, 0.15], [0.18, 1.45, -0.15], [-0.08, 0.78, 0], [0.08, 0.78, 0]];
-    positions.forEach(function(p) {
-      var l = new THREE.Mesh(limbGeo, m);
-      l.position.set(p[0], p[1], 0);
-      l.rotation.z = p[2];
-      g.add(l);
-    });
+    // 上半身不动，合成一个网格。双腿共用一份几何，原点分别在髋和膝。
+    var upper = THREE.BufferGeometryUtils.mergeGeometries([
+      new THREE.SphereGeometry(0.12, 8, 6).translate(0, 1.65, 0),
+      new THREE.CylinderGeometry(0.08, 0.06, 0.55, 6).translate(0, 1.25, 0),
+      new THREE.CylinderGeometry(0.04, 0.04, 0.4, 4).rotateZ(0.15).translate(-0.18, 1.45, 0),
+      new THREE.CylinderGeometry(0.04, 0.04, 0.4, 4).rotateZ(-0.15).translate(0.18, 1.45, 0)
+    ]);
+    g.add(new THREE.Mesh(upper, m));
+    var segment = new THREE.CylinderGeometry(0.04, 0.04, 0.49, 4).translate(0, -0.245, 0);
+    function addLeg(side, x) {
+      var thigh = new THREE.Mesh(segment, m);
+      var calf = new THREE.Mesh(segment, m);
+      thigh.position.set(x, 0.98, 0);
+      calf.position.y = -0.49;
+      thigh.add(calf);
+      g.add(thigh);
+      g.userData[side + 'Leg'] = thigh;
+      g.userData[side + 'Knee'] = calf;
+    }
+    addLeg('left', -0.08);
+    addLeg('right', 0.08);
+    g.userData.animTime = 0;
     return g;
   }
 

@@ -1,0 +1,120 @@
+/* Isolated from shared admin cards, forms and pagination. */
+#geometry-studio {
+  --gs-line:#303b47; --gs-mute:#a5b3c1; --gs-key:#69e5ae; --gs-field:#10171f;
+  margin:0 0 18px; padding:18px; border-radius:12px; background:var(--sidebar-bg);
+  border:1px solid var(--gs-line); font-size:13px; scroll-margin-top:80px;
+  container-type:inline-size;
+}
+#geometry-studio [hidden] { display:none!important; }
+#geometry-studio :is(button,input) {
+  min-width:0; max-width:100%; color:var(--text); font:inherit;
+  border:1px solid var(--gs-line); border-radius:7px; background:var(--gs-field); padding:8px 10px;
+}
+#geometry-studio button {
+  display:inline-flex; justify-content:center; align-items:center; gap:6px; cursor:pointer;
+  font-weight:500; transition:background .15s,border-color .15s;
+}
+#geometry-studio :is(button,input):focus-visible {outline:2px solid #57a6ff;outline-offset:2px}
+#geometry-studio button:disabled {opacity:.48;cursor:default}
+#geometry-studio button:hover:not(:disabled) {border-color:var(--gs-key)}
+#geometry-studio button[aria-pressed="true"] {background:#16362f;border-color:#439576;color:var(--gs-key)}
+#geometry-studio svg {width:16px;height:16px;flex:none}
+.gs-header,.gs-header h2,.gs-modes,.gs-actions,.gs-pick,.gs-save,.gs-field,.gs-range {display:flex;align-items:center;gap:7px}
+.gs-header {margin-bottom:16px;flex-wrap:wrap;gap:14px}
+.gs-header h2 {font-size:16px;gap:9px;letter-spacing:.02em}
+#geometry-studio h2 svg {width:23px;height:23px;color:var(--gs-key)}
+.gs-modes {gap:5px}
+#geometry-studio .gs-modes button {font-size:12px;padding:7px 12px}
+#geometry-studio [data-do=library] {margin-left:auto;background:transparent;color:var(--gs-mute);border-color:transparent}
+.gs-grid {display:grid;grid-template-columns:minmax(0,1.6fr) minmax(364px,1fr);gap:22px}
+.gs-settings,.gs-left,.gs-designed {display:flex;flex-direction:column;min-width:0}
+.gs-settings {gap:16px;justify-content:space-between}
+.gs-designed,.gs-properties {display:grid;gap:11px;grid-template-columns:minmax(0,1fr)}
+.gs-left {gap:11px}
+.gs-stage,.gs-dialog > div {
+  background:radial-gradient(ellipse at 55% 35%,#fcfdff,#e5ecf3 72%,#d5e0ec);
+  position:relative;isolation:isolate;overflow:hidden;border-radius:9px;color:#1f3649;
+}
+.gs-stage {flex:1;min-height:350px}
+.gs-model {position:absolute;inset:18px 0 16px}
+.gs-info {position:absolute;top:15px;left:16px;display:grid;gap:4px;pointer-events:none;max-width:58%}
+.gs-info strong {font-size:15px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.gs-info span,.gs-help {color:#4d6276;font-size:12px;font-variant-numeric:tabular-nums}
+.gs-help {pointer-events:none;position:absolute;bottom:11px;left:0;right:0;text-align:center}
+#geometry-studio [data-do=home] {
+  position:absolute;top:12px;right:12px;color:#264460;font-size:12px;
+  background:#fafcffd9;border:1px solid #c3d1df;padding:6px 9px;
+}
+.gs-status {position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:10px;background:#eaf0f6db}
+.gs-actions {flex-wrap:wrap}
+#geometry-studio .gs-actions button {flex:1;min-width:max-content;min-height:38px}
+#geometry-studio [data-do=batch] {color:var(--gs-key)}
+.gs-variants {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}
+.gs-note {color:var(--gs-mute);font-size:12px}
+#geometry-studio .gs-variants button {padding:0;background:#e8eef5;overflow:hidden;border:2px solid var(--gs-line)}
+#geometry-studio .gs-variants button[aria-pressed=true] {border-color:var(--gs-key);box-shadow:0 0 0 1px var(--gs-key)}
+.gs-variants canvas {width:100%;display:block}
+.gs-field>span,.gs-range,.gs-box label,.gs-save label {color:var(--gs-mute);font-size:12px}
+.gs-field>span {flex:0 0 48px}
+.gs-field>input,.gs-pick,.gs-pick button {min-width:0;flex:1}
+#geometry-studio .gs-pick button {padding:8px 4px;font-size:12px}
+.gs-category {border-bottom:1px solid var(--gs-line);gap:0}
+#geometry-studio .gs-category button {
+  padding:0 4px 10px;border:0;border-bottom:2px solid transparent;border-radius:0;
+  background:transparent;color:var(--gs-mute);font-size:14px;font-weight:600;
+}
+#geometry-studio .gs-category button[aria-pressed=true] {color:var(--gs-key);border-color:currentColor}
+#geometry-studio .gs-kind button {flex-direction:column;padding:8px 3px;gap:5px}
+#geometry-studio .gs-kind svg {width:28px;height:28px}
+.gs-dimensions {display:grid;gap:6px;border-block:1px solid var(--gs-line);padding:10px 0}
+#geometry-studio input[type=range] {cursor:pointer;min-width:0;flex:1;padding:0;accent-color:var(--gs-key);height:22px}
+.gs-range {display:grid;grid-template-columns:48px minmax(0,1fr) 46px}
+.gs-range output {text-align:right;color:var(--text);font-size:13px;font-variant-numeric:tabular-nums}
+#geometry-studio .gs-swatches button {gap:0;padding:4px}
+.gs-swatches i {height:20px;flex:1}
+.gs-swatches i:first-child {border-radius:3px 0 0 3px}
+.gs-swatches i:last-child {border-radius:0 3px 3px 0}
+.gs-save {border-top:1px solid var(--gs-line);padding-top:13px;align-items:end;gap:10px}
+.gs-save label {min-width:0;flex:1;display:grid;gap:6px}
+#geometry-studio .gs-save input {font-size:13px;width:100%;height:38px}
+#geometry-studio [data-do=save] {font-weight:650;background:var(--gs-key);color:#0d261f;min-height:38px;flex:none;padding-inline:16px}
+#geometry-studio [data-do=save]:hover:not(:disabled) {background:#87f4c5}
+.gs-templates,.gs-box {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+#geometry-studio .gs-templates button {font-size:12px;padding:9px 5px}
+.gs-box {margin-top:12px}
+.gs-box input {margin-top:6px;width:100%}
+.gs-dialog {background:var(--sidebar-bg);color:var(--text);margin:auto;width:min(660px,92vw);border:1px solid var(--border);padding:16px;border-radius:12px}
+.gs-dialog::backdrop {background:#070a10b0}
+.gs-dialog button {float:right}
+.gs-dialog h3 {font-size:15px;margin-bottom:14px;line-height:28px;overflow-wrap:anywhere}
+.gs-dialog>div {height:min(60vh,480px)}
+#geometry-library {scroll-margin-top:80px;border-color:#303b47}
+#geometry-library .card-title {color:var(--text)}
+#geometry-library .gs-inspect {color:#75e3b5;background:#1d4037}
+#geometry-library .btn-group {flex-wrap:nowrap}
+/* Keep the persistent build launcher above the controls and library pager. */
+body:has(#page-assets.active .sub-tab:first-child.active) #mbp-root .mbp-launch {
+  bottom:auto;top:12px;right:20px;min-height:32px;padding:7px 12px;border-radius:8px;
+}
+@container (max-width:760px) {
+  .gs-grid {grid-template-columns:1fr;gap:16px}
+  .gs-stage {min-height:clamp(270px,68cqw,410px)}
+  .gs-designed {gap:10px}
+  #geometry-studio .gs-actions button {font-size:12px;padding:8px 5px}
+}
+@container (max-width:480px) {
+  .gs-header {gap:8px}
+  .gs-modes {order:3;width:100%}
+  .gs-modes button {flex:1}
+  .gs-info {top:9px;left:10px}
+  .gs-info strong {font-size:13px}
+  .gs-help,.gs-info span {font-size:11px}
+  #geometry-studio [data-do=home] {font-size:11px;top:8px;right:8px;padding:5px}
+  #geometry-studio .gs-actions svg {display:none}
+  #geometry-studio .gs-pick:not(.gs-category) button {font-size:11px;padding-inline:2px}
+  .gs-pick {gap:4px}
+  .gs-field>span {flex-basis:43px}
+  .gs-range {grid-template-columns:43px minmax(0,1fr) 43px}
+  .gs-variants {gap:4px}
+}
+@media (max-width:760px) {#geometry-studio {padding:10px}}

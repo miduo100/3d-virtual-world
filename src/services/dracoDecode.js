@@ -95,17 +95,19 @@ function hasDracoCompression(absPath) {
  *   { decoded:true, decodedPath, sourceSize, decodedSize }   — 成功（decodedPath 需由调用方清理）
  *   { decoded:false, skipped:true, reason }                  — 跳过（not-draco / 失败）
  */
-async function decodeDracoToTemp(srcPath) {
+async function decodeDracoToTemp(srcPath, { tempDir = os.tmpdir(), onDecoded } = {}) {
   if (!hasDracoCompression(srcPath)) {
     return { decoded: false, skipped: true, reason: 'not-draco' };
   }
   const tmpPath = path.join(
-    os.tmpdir(),
-    'draco-dec-' + Date.now() + '-' + Math.round(Math.random() * 1e6) + '.glb'
+    tempDir,
+    'draco-dec-' + require('crypto').randomUUID() + '.glb'
   );
   try {
     const io = await _getIO();
-    const doc = await io.read(srcPath);
+    // 上传的 GLB 必须自包含，禁止按用户提供的 uri 去解析外部文件。
+    const doc = await io.readBinary(await fs.promises.readFile(srcPath));
+    if (onDecoded) onDecoded(doc);
     // 丢掉 Draco 扩展 → 写出即未压缩几何
     // v4 没有 doc.dispose()，移除扩展统一走 document.disposeExtension(name)
     const usedExts = doc.getRoot().listExtensionsUsed().map((e) => e.extensionName);

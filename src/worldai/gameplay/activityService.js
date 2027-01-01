@@ -16,16 +16,30 @@ const eventLog = require('../perception/eventLog');
 
 function bad(code, reason) { return { ok: false, code, reason }; }
 
+// 仅显式提供 startAt 时设置调度时间。旧 schedule 结构及手动开启的活动维持原行为。
+function scheduleTime(schedule) {
+  const value = schedule?.startAt;
+  if (value == null) return { ok: true, at: null };
+  const iso = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+  if (typeof value !== 'string' || !iso.test(value) || !Number.isFinite(Date.parse(value)) ||
+      new Date(value.slice(0, 10)).toISOString().slice(0, 10) !== value.slice(0, 10)) {
+    return bad('GAMEPLAY_DEF_INVALID', 'schedule.startAt 需要带时区的 ISO 8601 时间，如 2027-01-01T10:00:00+08:00');
+  }
+  return { ok: true, at: new Date(value).toISOString() };
+}
+
 /** 创建活动（scheduled；create_event / create_game 工具共用核心） */
 async function createActivity(o) {
   const p = o || {};
   const v = gameplayDefs.validateActivity(p);
   if (!v.ok) return { ok: false, code: 'GAMEPLAY_DEF_INVALID', reason: v.errors.map((e) => e.path + ' ' + e.message).join('; '), errors: v.errors };
+  const startTime = scheduleTime(p.schedule);
+  if (!startTime.ok) return startTime;
   const ins = await query(
     `INSERT INTO world_activities
        (world_id, kind, title, description, region_key, created_by, origin, status,
-        schedule, gameplay_def, gameplay_params, rules, win_when, reward, plan_step_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,'scheduled',$8::jsonb,$9,$10::jsonb,$11::jsonb,$12::jsonb,$13::jsonb,$14)
+        schedule, gameplay_def, gameplay_params, rules, win_when, reward, plan_step_id, scheduled_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,'scheduled',$8::jsonb,$9,$10::jsonb,$11::jsonb,$12::jsonb,$13::jsonb,$14,$15)
      RETURNING *`,
     [String(p.worldId || ''), String(p.kind || 'social_mixer'), String(p.title).slice(0, 200),
       p.description ? String(p.description).slice(0, 1000) : null,
@@ -34,7 +48,7 @@ async function createActivity(o) {
       JSON.stringify(p.schedule || {}), p.gameplayDef ? String(p.gameplayDef) : (p.kind || null),
       JSON.stringify(p.gameplayParams || {}), JSON.stringify(p.rules || {}),
       JSON.stringify(p.winWhen || gameplayDefs.defaultWinWhen(p.kind || 'social_mixer')),
-      JSON.stringify(p.reward || null), p.planStepId ? String(p.planStepId) : null]
+      JSON.stringify(p.reward || null), p.planStepId ? String(p.planStepId) : null, startTime.at]
   );
   return { ok: true, activity: ins.rows[0] };
 }
@@ -134,11 +148,12 @@ async function tick(id, ctx) {
   let met = true;
   for (const c of conds) {
     const where = c.where || {};
-    const args = [since];
-    let sql = `SELECT count(*)::int AS n FROM world_events WHERE created_at >= $1 AND type='` + String(c.event) + `'`;
+    const args = [since, String(c.event), a.world_id];
+    let sql = `SELECT count(*)::int AS n FROM world_events WHERE created_at >= $1 AND type=$2 AND world_id=$3`;
+    if (where.objectId != null) { args.push(String(where.objectId)); sql += ` AND world_object_id::text=$` + args.length; }
     if (where.objectTag) { args.push('%' + where.objectTag + '%'); sql += ` AND payload->>'objectTag' ILIKE $` + args.length; }
     if (where.interactionKey) { args.push(String(where.interactionKey)); sql += ` AND (target_id=$` + args.length + ` OR payload->>'interactionKey'=$` + args.length + `)`; }
-    if (where.regionKey) { args.push(String(where.regionKey)); sql += ` AND target_id=$` + args.length; }
+    if (where.regionKey) { args.push(String(where.regionKey)); sql += ` AND (target_id=$` + args.length + ` OR payload->>'regionKey'=$` + args.length + `)`; }
     const r = await query(sql, args);
     if (r.rows[0].n < Math.max(1, Number(c.count) || 1)) { met = false; break; }
   }
@@ -253,4 +268,4 @@ function logSafe(type, a, payload) {
   } catch (e) { /* 静默 */ }
 }
 
-module.exports = { createActivity, announce, start, join, tick, settle, cancel, bumpScore, listActivities, findById, onSpawnedInteract };
+module.exports = { createActivity, scheduleTime, announce, start, join, tick, settle, cancel, bumpScore, listActivities, findById, onSpawnedInteract };

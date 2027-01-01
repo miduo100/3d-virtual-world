@@ -42,7 +42,7 @@ function expandBundle(bundle, anchor, slotKeys) {
   let idx = 0;
   for (const k of slotKeys) {
     const slot = map[k];
-    if (!slot) continue;
+    if (!slot || !Object.hasOwn(map, k)) throw Object.assign(new Error('未知槽位 ' + k), { code: 'SLOT_NOT_FOUND' });
     plans.push(...expandSlot(slot, anchor, idx));
     idx += (Array.isArray(slot.layout) ? slot.layout.length : 0);
   }
@@ -51,9 +51,17 @@ function expandBundle(bundle, anchor, slotKeys) {
 
 /** 解析要摆的槽位 key 列表：parts 参数优先，否则 variant，否则 full */
 function resolveSlotKeys(bundle, parts, variant) {
-  if (Array.isArray(parts) && parts.length) return parts.map(String);
-  const v = String(variant || 'full');
-  const keys = (bundle.variants && bundle.variants[v]) || bundle.variants.full || [];
+  if (parts !== undefined && (!Array.isArray(parts) || !parts.length || new Set(parts).size !== parts.length)) {
+    throw Object.assign(new Error('parts 必须是非空、不重复的槽位列表'), { code: 'PARTS_INVALID' });
+  }
+  const v = variant ?? 'full';
+  if (!parts && !Object.hasOwn(bundle.variants, v)) {
+    throw Object.assign(new Error('未知变体 ' + v + '。可用：' + Object.keys(bundle.variants).join(', ')), { code: 'VARIANT_NOT_FOUND' });
+  }
+  const keys = parts || bundle.variants[v];
+  const valid = bundle.slots.map(s => s.key);
+  const invalid = keys.filter(k => !valid.includes(k));
+  if (invalid.length) throw Object.assign(new Error('未知槽位 ' + invalid.join(', ') + '。可用：' + valid.join(', ')), { code: 'SLOT_NOT_FOUND' });
   return keys.slice();
 }
 

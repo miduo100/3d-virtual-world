@@ -43,7 +43,7 @@
   var host = { loadTimer: null, watchTimer: null, noProgressHide: null, loadStartedAt: 0, progTimer: null };
   // 加载进度条：场景的真实进度（Genesis.loading 上报）与估算进度取大者，只前进不后退。
   // 没上报进度的场景也一直有动静；等待期间最高只爬到 95%，100% 留给真正的「已就绪」。
-  var prog = { val: 0, real: null, realAt: 0, bound: 0.55, stage: '等待场景启动…' };
+  var prog = { val: 0, real: null, realAt: 0, bound: 0.55, stage: PlayerText.t("等待场景启动…") };
   var tokenKey = null;
   var guestIdKey = null;
   var iframe = null;
@@ -59,7 +59,7 @@
 
   function ApiError(code, message) {
     this.code = code || 'ERROR';
-    this.message = message || '请求失败';
+    this.message = message || PlayerText.t("请求失败");
   }
 
   async function apiFetch(path, opts) {
@@ -76,13 +76,13 @@
     try {
       res = await fetch(path, init);
     } catch (e) {
-      throw new ApiError('OFFLINE', '网络不可用，请稍后重试');
+      throw new ApiError('OFFLINE', PlayerText.t("网络不可用，请稍后重试"));
     }
     var data = null;
     try { data = await res.json(); } catch (e) { /* 非 JSON */ }
     if (!res.ok || (data && data.success === false)) {
       var code = (data && data.code) || (res.status === 401 ? 'AUTH_REQUIRED' : 'ERROR');
-      var msg = (data && (data.error || data.message)) || ('请求失败（HTTP ' + res.status + '）');
+      var msg = (data && PlayerText.message(data.error || data.message, data.code)) || (PlayerText.t("请求失败（HTTP") + ' ' + res.status + '）');
       throw new ApiError(code, msg);
     }
     return data || {};
@@ -196,18 +196,18 @@
     prog.real = null;
     prog.realAt = 0;
     prog.bound = 0.55;
-    prog.stage = '等待场景启动…';
+    prog.stage = PlayerText.t("等待场景启动…");
     showView('viewLoading');
     showOverlay();
     renderProgress();
     if (!host.progTimer) host.progTimer = setInterval(progressTick, 120);
     var el = $('loadElapsed');
-    if (el) el.textContent = '已等待 0 秒';
+    if (el) el.textContent = PlayerText.t("已等待 0 秒");
     if (!host.loadTimer) host.loadTimer = setInterval(function () {
       if (!state.loading) return;
       var sec = Math.max(0, Math.round((Date.now() - host.loadStartedAt) / 1000));
       var e = $('loadElapsed');
-      if (e) e.textContent = '已等待 ' + sec + ' 秒';
+      if (e) e.textContent = PlayerText.t("已等待") + ' ' + sec + ' ' + PlayerText.t("秒");
     }, 500);
     if (!host.watchTimer) host.watchTimer = setInterval(watchdogTick, 1000);
   }
@@ -221,10 +221,10 @@
       // 加载态：还没 ready，心跳断了是硬故障 → 全屏错误页
       if (state.heartbeatAt) {
         if (now - state.heartbeatAt > 15000) {
-          markDead('场景在 15 秒内没有任何心跳（可能已崩溃、卡死或被浏览器终止）');
+          markDead(PlayerText.t("场景在 15 秒内没有任何心跳（可能已崩溃、卡死或被浏览器终止）"));
         }
       } else if (now - host.loadStartedAt > 30000) {
-        markDead('场景在 30 秒内没有启动（没有收到 SDK 心跳）；可能页面脚本没加载出来，或场景包不完整');
+        markDead(PlayerText.t("场景在 30 秒内没有启动（没有收到 SDK 心跳）；可能页面脚本没加载出来，或场景包不完整"));
       }
     } else if (state.running) {
       // 运行态：场景已 ready、画面可能还是好的，SDK 心跳断了不盖全屏错误页（那会毁掉可玩的画面），
@@ -243,7 +243,7 @@
   function markDead(reason) {
     if (state.dead) return;
     state.dead = true;
-    showHostError('场景没有响应', reason);
+    showHostError(PlayerText.t("场景没有响应"), reason);
   }
 
   // 运行态 SDK 心跳丢失：非阻断提示，不覆盖场景画面（画面本身可能正常，只是 SDK 脚本崩了）
@@ -254,7 +254,7 @@
     if (!el) return;
     var sec = Math.max(0, Math.round((goneMs || 0) / 1000));
     var t = $('runtimeWarnText');
-    if (t) t.textContent = '场景连接已中断约 ' + sec + ' 秒，画面可能已停止响应。可重试或点右上「返回」离开。';
+    if (t) t.textContent = PlayerText.t("场景连接已中断约") + ' ' + sec + ' ' + PlayerText.t("秒，画面可能已停止响应。可重试或点右上「返回」离开。");
     el.style.display = 'flex';
   }
 
@@ -277,7 +277,7 @@
     showOverlay();
     showView('viewError');
     var t = $('errorText');
-    if (t) t.textContent = (title || '场景出错了') + (detail ? '\n' + detail : '');
+    if (t) t.textContent = (title || PlayerText.t("场景出错了")) + (detail ? '\n' + detail : '');
   }
 
   function sceneReady() {
@@ -290,7 +290,7 @@
     prog.real = 1;
     prog.realAt = Date.now();
     prog.val = 1;
-    prog.stage = '场景已就绪';
+    prog.stage = PlayerText.t("场景已就绪");
     renderProgress();
     setTimeout(function () {
       if (state.readyShown && !state.errorShown && !state.dead) hideOverlay();
@@ -321,7 +321,7 @@
   }
 
   function askExit() {
-    if (window.confirm('退出当前场景并返回主世界？')) exitScene();
+    if (window.confirm(PlayerText.t("退出当前场景并返回主世界？"))) exitScene();
   }
 
   function handleEsc(d) {
@@ -333,7 +333,7 @@
       askExit();
     } else {
       state.lastEscAt = now;
-      showToast('再按一次 Esc 退出场景并返回主世界');
+      showToast(PlayerText.t("再按一次 Esc 退出场景并返回主世界"));
     }
   }
 
@@ -404,14 +404,14 @@
       try {
         pub = await apiFetch('/api/scene/public/' + enc(slug), { auth: false });
       } catch (e) {
-        if (e.code === 'NOT_FOUND') return showFatal('这个作品不存在或已删除');
-        return showFatal('无法读取作品配置：' + e.message);
+        if (e.code === 'NOT_FOUND') return showFatal(PlayerText.t("这个作品不存在或已删除"));
+        return showFatal(PlayerText.t("无法读取作品配置：") + e.message);
       }
       state.cfg = pub.scene;
-      document.title = state.cfg.name + ' · 创世';
-      $('sceneName').textContent = state.cfg.name;
+      document.title = PlayerText.content('scene', state.cfg.name) + ' · ' + PlayerText.t("创世");
+      $('sceneName').textContent = PlayerText.content('scene', state.cfg.name);
 
-      if (!state.cfg.enabled) return showFatal('这个作品已停用');
+      if (!state.cfg.enabled) return showFatal(PlayerText.t("这个作品已停用"));
 
       // 联邦到达：/?teleport=true&token=<联邦令牌> → 换成场景会话（成功就直接进作品）
       try {
@@ -468,10 +468,10 @@
       if (state.cfg.authMode === 'none') {
         try { await guestLogin(); return enterGame(); } catch (e) { /* 落到登录层 */ }
       }
-      showAuth(mainExpired ? '主世界登录已过期，请重新登录' : '');
+      showAuth(mainExpired ? PlayerText.t("主世界登录已过期，请重新登录") : '');
     } catch (e) {
       console.error('[playShell] boot 失败', e);
-      showFatal('初始化失败：' + ((e && e.message) || e));
+      showFatal(PlayerText.t("初始化失败：") + ((e && e.message) || e));
     }
   }
 
@@ -488,7 +488,7 @@
   function showAuth(msg) {
     showView('viewAuth');
     var mode = state.cfg.authMode || 'guestAllowed';
-    $('sceneSub').textContent = mode === 'required' ? '该作品需要登录后进入' : '登录后进入作品，或使用游客身份';
+    $('sceneSub').textContent = mode === 'required' ? PlayerText.t("该作品需要登录后进入") : PlayerText.t("登录后进入作品，或使用游客身份");
     $('guestBox').style.display = mode === 'required' ? 'none' : 'block';
     setTab('login');
     setMsg(msg || '');
@@ -515,14 +515,14 @@
       if (!qs.length) {
         var o0 = document.createElement('option');
         o0.value = '';
-        o0.textContent = '（安全问题列表未配置）';
+        o0.textContent = PlayerText.t("（安全问题列表未配置）");
         sel.appendChild(o0);
         return;
       }
       qs.forEach(function (q) {
         var o = document.createElement('option');
         o.value = String(q.id);
-        o.textContent = q.question_text;
+        PlayerText.bind(o, q.question_text);
         sel.appendChild(o);
       });
     } catch (e) {
@@ -543,6 +543,7 @@
       if (res && res.mainToken) store('token', res.mainToken);
       if (res && res.user && res.user.id) store('userId', res.user.id);
       if (res && res.characterId) store('characterId', res.characterId);
+      if (res?.mainToken && res.user?.id) window.i18n?.syncAccount?.();
     } catch (e) { /* ignore */ }
   }
 
@@ -590,6 +591,7 @@
     store('userId', null);
     store('characterId', null);
     store('userInfo', null);
+    window.i18n?.syncAccount?.();
     if (iframe) {
       try { iframe.src = 'about:blank'; } catch (e) { /* ignore */ }
       iframe.style.display = 'none';
@@ -602,8 +604,8 @@
   // ==================== 进入作品 ====================
 
   function updateHud() {
-    var name = state.user ? (state.user.nickname || state.user.username) : '玩家';
-    $('hudUser').textContent = name + (state.isGuest ? '（游客）' : '');
+    var name = state.user ? (state.user.nickname || state.user.username) : PlayerText.t("玩家");
+    $('hudUser').textContent = name + (state.isGuest ? PlayerText.t("（游客）") : '');
     $('hud').style.display = 'flex';
   }
 
@@ -615,7 +617,7 @@
         gpuOk = !!(navigator.gpu && await navigator.gpu.requestAdapter());
       } catch (e) { gpuOk = false; }
       if (!gpuOk) {
-        return showFatal('这个作品需要 WebGPU 支持\n请使用最新版 Chrome 或 Edge（113+）桌面浏览器打开\n手机、Safari、Firefox 及旧版浏览器暂不支持');
+        return showFatal(PlayerText.t("这个作品需要 WebGPU 支持\n请使用最新版 Chrome 或 Edge（113+）桌面浏览器打开\n手机、Safari、Firefox 及旧版浏览器暂不支持"));
       }
     }
     // 先盖加载层再装 iframe：场景资源再多、再慢也先看到「已等待 X 秒 + 放弃」，
@@ -629,7 +631,7 @@
     iframe.setAttribute('allow', 'fullscreen; pointer-lock');
     iframe.style.display = 'block';
     iframe.onload = function () {
-      if (state.loading && !state.readyShown) bumpProgress(0.82, '场景页面已载入，正在启动…');
+      if (state.loading && !state.readyShown) bumpProgress(0.82, PlayerText.t("场景页面已载入，正在启动…"));
     };
     iframe.src = '/scenes/' + enc(state.slug) + '/index.html' + (state.retryCount ? '?retry=' + state.retryCount : '');
   }
@@ -713,7 +715,7 @@
 
     if (d.kind === 'scene-error') {
       // 场景自己报的错：原文显示，不改写成平台统一的「加载失败」
-      showHostError('场景报告错误' + (d.code ? '（' + String(d.code) + '）' : ''), String(d.message || '场景未提供错误说明'));
+      showHostError(PlayerText.t("场景报告错误") + (d.code ? '（' + String(d.code) + '）' : ''), String(d.message || PlayerText.t("场景未提供错误说明")));
       return;
     }
 
@@ -738,6 +740,7 @@
             var mineInit = await apiFetch('/api/scene/rewards/mine');
             initPayload.claimedRewardKeys = (mineInit && mineInit.ruleKeys) || [];
           } catch (e) { initPayload.claimedRewardKeys = []; }
+          initPayload.locale = PlayerText.locale();
           reply(source, id, true, initPayload);
           return;
         }
@@ -790,7 +793,7 @@
             await claimReward(target.claimId);
             reply(source, id, true, { claimed: true, claimId: target.claimId });
           } else {
-            reply(source, id, false, { code: 'NO_PENDING', message: '当前没有可领取的奖励' });
+            reply(source, id, false, { code: 'NO_PENDING', message: PlayerText.t("当前没有可领取的奖励") });
           }
           return;
         }
@@ -853,11 +856,11 @@
         }
 
         case 'sync.join': {
-          if (!state.token) { reply(source, id, false, { code: 'AUTH_REQUIRED', message: '未登录，无法加入同场房间' }); return; }
+          if (!state.token) { reply(source, id, false, { code: 'AUTH_REQUIRED', message: PlayerText.t("未登录，无法加入同场房间") }); return; }
           var _roomId = String(params.roomId || 'default');
           ensureSceneWs();
           if (!sceneWs) {
-            reply(source, id, false, { code: 'OFFLINE', message: '同场服务不可用，请稍后重试' });
+            reply(source, id, false, { code: 'OFFLINE', message: PlayerText.t("同场服务不可用，请稍后重试") });
             return;
           }
           if (sceneWs.readyState === WebSocket.OPEN) {
@@ -877,7 +880,7 @@
         }
         case 'sync.send': {
           if (!sceneWsSend({ type: 'state', payload: { state: params.state } })) {
-            reply(source, id, false, { code: 'OFFLINE', message: '尚未加入同场房间' });
+            reply(source, id, false, { code: 'OFFLINE', message: PlayerText.t("尚未加入同场房间") });
             return;
           }
           reply(source, id, true, { ok: true });
@@ -885,7 +888,7 @@
         }
         case 'sync.chat': {
           if (!sceneWsSend({ type: 'chat', payload: { text: params.text } })) {
-            reply(source, id, false, { code: 'OFFLINE', message: '尚未加入同场房间' });
+            reply(source, id, false, { code: 'OFFLINE', message: PlayerText.t("尚未加入同场房间") });
             return;
           }
           reply(source, id, true, { ok: true });
@@ -909,10 +912,10 @@
         }
 
         default:
-          reply(source, id, false, { code: 'UNSUPPORTED', message: '暂不支持该能力：' + method });
+          reply(source, id, false, { code: 'UNSUPPORTED', message: PlayerText.t("暂不支持该能力：") + method });
       }
     } catch (e) {
-      reply(source, id, false, { code: e.code || 'ERROR', message: e.message || '请求失败' });
+      reply(source, id, false, { code: e.code || 'ERROR', message: e.message || PlayerText.t("请求失败") });
     }
   }
 
@@ -939,7 +942,7 @@
       saveMainSession(res);
       await afterAuthSuccess();
     } catch (e) {
-      setMsg(e.message || '登录失败');
+      setMsg(e.message || PlayerText.t("登录失败"));
     } finally {
       btn.disabled = false;
     }
@@ -966,7 +969,7 @@
       saveMainSession(res);
       await afterAuthSuccess();
     } catch (e) {
-      setMsg(e.message || '注册失败');
+      setMsg(e.message || PlayerText.t("注册失败"));
     } finally {
       btn.disabled = false;
     }
@@ -980,7 +983,7 @@
       await guestLogin();
       await afterAuthSuccess();
     } catch (e) {
-      setMsg(e.message || '游客进入失败');
+      setMsg(e.message || PlayerText.t("游客进入失败"));
     } finally {
       btn.disabled = false;
     }
@@ -1017,8 +1020,8 @@
       var le = document.getElementById('inventory-list');
       if (le) {
         le.innerHTML = '<div style="grid-column: 1 / -1; text-align: center; padding: 40px; color: #888;">' +
-          '<div style="font-size: 48px; margin-bottom: 15px;">📭</div><div>游客身份没有背包</div>' +
-          '<div style="font-size: 12px; margin-top: 10px;">登录创世账号后，在世界里获得的奖励会出现在这里</div></div>';
+          '<div style="font-size: 48px; margin-bottom: 15px;">📭</div><div data-pt="游客身份没有背包">' + PlayerText.t("游客身份没有背包") + '</div>' +
+          '<div style="font-size: 12px; margin-top: 10px;" data-pt="登录创世账号后，在世界里获得的奖励会出现在这里">' + PlayerText.t("登录创世账号后，在世界里获得的奖励会出现在这里") + '</div></div>';
       }
       setInventoryStatsCounts(0, 0, 0);
       return;
@@ -1043,7 +1046,7 @@
   async function loadInventoryData() {
     var listEl = document.getElementById('inventory-list');
     if (listEl) {
-      listEl.innerHTML = '<div style="grid-column: 1 / -1; text-align: center; padding: 40px;"><div style="font-size: 32px; margin-bottom: 10px;">⏳</div><div>加载中...</div></div>';
+      listEl.innerHTML = '<div style="grid-column: 1 / -1; text-align: center; padding: 40px;"><div style="font-size: 32px; margin-bottom: 10px;">⏳</div><div data-pt="加载中...">' + PlayerText.t("加载中...") + '</div></div>';
     }
     try {
       var data = await apiFetch('/api/scene/inventory');
@@ -1052,7 +1055,7 @@
       updateInventoryStats(items);
     } catch (e) {
       if (listEl) {
-        listEl.innerHTML = '<div style="grid-column: 1 / -1; text-align: center; padding: 40px; color: #ff4444;"><div style="font-size: 32px; margin-bottom: 10px;">❌</div><div>加载失败：' + esc(e.message || '请重试') + '</div></div>';
+        listEl.innerHTML = '<div style="grid-column: 1 / -1; text-align: center; padding: 40px; color: #ff4444;"><div style="font-size: 32px; margin-bottom: 10px;">❌</div><div>' + PlayerText.t("加载失败：") + esc(e.message || PlayerText.t("请重试")) + '</div></div>';
       }
     }
   }
@@ -1064,8 +1067,8 @@
       listEl.innerHTML =
         '<div style="grid-column: 1 / -1; text-align: center; padding: 40px; color: #888;">' +
           '<div style="font-size: 48px; margin-bottom: 15px;">📭</div>' +
-          '<div>背包空空如也</div>' +
-          '<div style="font-size: 12px; margin-top: 10px;">在虚拟世界中探索，获得丰厚奖励！</div>' +
+          '<div data-pt="背包空空如也">' + PlayerText.t("背包空空如也") + '</div>' +
+          '<div style="font-size: 12px; margin-top: 10px;" data-pt="在虚拟世界中探索，获得丰厚奖励！">' + PlayerText.t("在虚拟世界中探索，获得丰厚奖励！") + '</div>' +
         '</div>';
       return;
     }
@@ -1082,8 +1085,8 @@
       else if (nm.indexOf('VIP') >= 0) icon = '👑';
       itemEl.innerHTML =
         '<div class="inventory-item-icon">' + icon + '</div>' +
-        '<div class="inventory-item-name">' + esc(item.reward_name || '未知物品') + '</div>' +
-        '<div class="inventory-item-desc">' + (item.is_used ? '已使用' : '未使用') + '</div>';
+        '<div class="inventory-item-name">' + PlayerText.contentHtml('reward', item.reward_name, '未知物品') + '</div>' +
+        '<div class="inventory-item-desc">' + PlayerText.labelHtml(item.is_used ? '已使用' : '未使用') + '</div>';
       itemEl.addEventListener('click', function () { showItemDetail(item); });
       listEl.appendChild(itemEl);
     });
@@ -1100,23 +1103,23 @@
     var modal = document.createElement('div');
     modal.style.cssText = 'position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0, 0, 0, 0.8); display: flex; justify-content: center; align-items: center; z-index: 3000;';
     var safeUrl = /^https?:\/\//i.test(String(item.platform_url || '')) ? item.platform_url : '';
-    var acquired = item.acquired_at ? new Date(item.acquired_at).toLocaleString('zh-CN') : '-';
+    var acquired = item.acquired_at ? new Date(item.acquired_at).toLocaleString(PlayerText.locale()) : '-';
     modal.innerHTML =
       '<div style="background: rgba(0, 0, 0, 0.95); border: 3px solid #ffc107; border-radius: 15px; padding: 30px; max-width: 400px; width: 90%; color: #ffc107; font-family: \'Courier New\', monospace;">' +
         '<div style="text-align: center; margin-bottom: 20px;">' +
           '<div style="font-size: 48px; margin-bottom: 10px;">🎁</div>' +
-          '<div style="font-size: 20px; font-weight: bold;">' + esc(item.reward_name || '未知物品') + '</div>' +
+          '<div style="font-size: 20px; font-weight: bold;">' + PlayerText.contentHtml('reward', item.reward_name, '未知物品') + '</div>' +
         '</div>' +
         '<div style="background: rgba(255, 193, 7, 0.1); border-radius: 8px; padding: 15px; margin-bottom: 20px;">' +
-          '<div style="margin-bottom: 10px;"><span style="color: #888;">描述：</span><span style="color: #ffeb3b;">' + esc(item.reward_desc || '暂无描述') + '</span></div>' +
-          '<div style="margin-bottom: 10px;"><span style="color: #888;">状态：</span><span style="color: ' + (item.is_used ? '#888' : '#00ff00') + ';">' + (item.is_used ? '已使用' : '未使用') + '</span></div>' +
-          '<div style="margin-bottom: 10px;"><span style="color: #888;">获得时间：</span><span>' + esc(acquired) + '</span></div>' +
-          (safeUrl ? '<div style="margin-bottom: 10px;"><span style="color: #888;">兑换平台：</span><a href="' + esc(safeUrl) + '" target="_blank" rel="noopener" style="color: #00ffff;">点击访问</a></div>' : '') +
-          (item.code ? '<div style="margin-top: 15px; padding: 10px; background: rgba(0, 0, 0, 0.5); border-radius: 5px;"><div style="color: #888; font-size: 11px; margin-bottom: 5px;">兑换码：</div><div style="font-size: 18px; font-weight: bold; color: #00ff00; letter-spacing: 2px;">' + esc(item.code) + '</div></div>' : '') +
+          '<div style="margin-bottom: 10px;"><span style="color: #888;" data-pt="描述：">' + PlayerText.t("描述：") + '</span><span style="color: #ffeb3b;">' + PlayerText.contentHtml('reward', item.reward_desc, '暂无描述') + '</span></div>' +
+          '<div style="margin-bottom: 10px;"><span style="color: #888;" data-pt="状态：">' + PlayerText.t("状态：") + '</span><span style="color: ' + (item.is_used ? '#888' : '#00ff00') + ';">' + PlayerText.labelHtml(item.is_used ? '已使用' : '未使用') + '</span></div>' +
+          '<div style="margin-bottom: 10px;"><span style="color: #888;" data-pt="获得时间：">' + PlayerText.t("获得时间：") + '</span><span>' + esc(acquired) + '</span></div>' +
+          (safeUrl ? '<div style="margin-bottom: 10px;"><span style="color: #888;" data-pt="兑换平台：">' + PlayerText.t("兑换平台：") + '</span><a href="' + esc(safeUrl) + '" target="_blank" rel="noopener" style="color: #00ffff;" data-pt="点击访问">' + PlayerText.t("点击访问") + '</a></div>' : '') +
+          (item.code ? '<div style="margin-top: 15px; padding: 10px; background: rgba(0, 0, 0, 0.5); border-radius: 5px;"><div style="color: #888; font-size: 11px; margin-bottom: 5px;" data-pt="兑换码：">' + PlayerText.t("兑换码：") + '</div><div style="font-size: 18px; font-weight: bold; color: #00ff00; letter-spacing: 2px;">' + esc(item.code) + '</div></div>' : '') +
         '</div>' +
         '<div style="display: flex; gap: 10px;">' +
-          ((!item.is_used && item.code) ? '<button id="copy-code-btn" style="flex: 1; padding: 12px; background: #00ff00; color: #000; border: none; border-radius: 5px; font-weight: bold; cursor: pointer; font-family: \'Courier New\', monospace;">📋 复制兑换码</button>' : '') +
-          '<button id="close-detail-btn" style="flex: 1; padding: 12px; background: transparent; color: #ffc107; border: 2px solid #ffc107; border-radius: 5px; font-weight: bold; cursor: pointer; font-family: \'Courier New\', monospace;">关闭</button>' +
+          ((!item.is_used && item.code) ? '<button id="copy-code-btn" style="flex: 1; padding: 12px; background: #00ff00; color: #000; border: none; border-radius: 5px; font-weight: bold; cursor: pointer; font-family: \'Courier New\', monospace;" data-pt="📋 复制兑换码">' + PlayerText.t("📋 复制兑换码") + '</button>' : '') +
+          '<button id="close-detail-btn" style="flex: 1; padding: 12px; background: transparent; color: #ffc107; border: 2px solid #ffc107; border-radius: 5px; font-weight: bold; cursor: pointer; font-family: \'Courier New\', monospace;" data-pt="关闭">' + PlayerText.t("关闭") + '</button>' +
         '</div>' +
       '</div>';
     document.body.appendChild(modal);
@@ -1125,8 +1128,8 @@
     if (copyBtn && item.code) {
       copyBtn.addEventListener('click', function () {
         navigator.clipboard.writeText(item.code).then(function () {
-          copyBtn.textContent = '✅ 已复制！';
-          setTimeout(function () { copyBtn.textContent = '📋 复制兑换码'; }, 2000);
+          copyBtn.textContent = '✅ ' + PlayerText.t("已复制！");
+          setTimeout(function () { copyBtn.textContent = '📋 ' + PlayerText.t("复制兑换码"); }, 2000);
         }).catch(function () {});
       });
     }
@@ -1136,56 +1139,56 @@
   }
 
   async function openTeleportPanel() {
-    openPanel('🌐 传送');
-    $('panelBody').innerHTML = '<div class="panel-empty">加载中…</div>';
+    openPanel('🌐 ' + PlayerText.t("传送"));
+    $('panelBody').innerHTML = '<div class="panel-empty" data-pt="加载中…">' + PlayerText.t("加载中…") + '</div>';
     try {
       var opt = await apiFetch('/api/scene/teleport/options');
       var scenes = opt.scenes || [];
       var worlds = opt.worlds || [];
-      var html = '<div class="tp-sub">本地 / 站内（' + (1 + scenes.length) + '）</div>';
+      var html = '<div class="tp-sub">' + PlayerText.t("本地 / 站内（") + (1 + scenes.length) + '）</div>';
       // 主世界：整行金色突出卡片（主要去处，优先级最高）
       html += '<div class="tp-main">' +
         '<span class="tp-main-ico"><svg viewBox="0 0 24 24" fill="none" stroke="#ffd97f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7"/><path d="M5 10v9h14v-9"/><path d="M10 19v-5h4v5"/></svg></span>' +
-        '<div class="tp-main-tx"><b>' + esc((opt.genesis && opt.genesis.name) || '创世主世界') + '</b><span class="tp-badge">主世界</span>' +
-        '<small>回到原 3D 创世世界 · 主场景</small></div>' +
-        '<button class="tp-btn tp-btn-gold" type="button" data-tp-genesis="1">传送</button></div>';
+        '<div class="tp-main-tx"><b>' + PlayerText.contentHtml('scene', opt.genesis?.name, '创世主世界') + '</b><span class="tp-badge" data-pt="主世界">' + PlayerText.t("主世界") + '</span>' +
+        '<small data-pt="回到原 3D 创世世界 · 主场景">' + PlayerText.t("回到原 3D 创世世界 · 主场景") + '</small></div>' +
+        '<button class="tp-btn tp-btn-gold" type="button" data-tp-genesis="1" data-pt="传送">' + PlayerText.t("传送") + '</button></div>';
       // 其余小世界：两列紧凑网格，不突出
       if (scenes.length) {
         html += '<div class="tp-grid">';
         scenes.forEach(function (sc) {
-          html += '<div class="tp-cell"><div class="tx"><b>' + esc(sc.name) + '</b><small>' + esc(sc.slug) + '</small></div>' +
-            '<button class="tp-btn" type="button" data-tp-scene="' + esc(sc.slug) + '">传送</button></div>';
+          html += '<div class="tp-cell"><div class="tx"><b>' + PlayerText.contentHtml('scene', sc.name) + '</b><small>' + esc(sc.slug) + '</small></div>' +
+            '<button class="tp-btn" type="button" data-tp-scene="' + esc(sc.slug) + '" data-pt="传送">' + PlayerText.t("传送") + '</button></div>';
         });
         html += '</div>';
       } else {
-        html += '<div class="tp-empty">本世界暂无其它已上传的作品</div>';
+        html += '<div class="tp-empty" data-pt="本世界暂无其它已上传的作品">' + PlayerText.t("本世界暂无其它已上传的作品") + '</div>';
       }
 
-      html += '<div class="tp-div"></div><div class="tp-sub">跨世界（联邦）（' + worlds.length + '）</div>';
+      html += '<div class="tp-div"></div><div class="tp-sub">' + PlayerText.t("跨世界（联邦）（") + worlds.length + '）</div>';
       if (!worlds.length) {
-        html += '<div class="tp-empty">还没有已握手的世界：去创世后台「联邦与传送」和对方世界建立信任后，这里就会出现。</div>';
+        html += '<div class="tp-empty" data-pt="还没有已握手的世界：去创世后台「联邦与传送」和对方世界建立信任后，这里就会出现。">' + PlayerText.t("还没有已握手的世界：去创世后台「联邦与传送」和对方世界建立信任后，这里就会出现。") + '</div>';
       } else {
         html += '<div class="tp-grid">';
         worlds.forEach(function (w) {
           html += '<div class="tp-cell"><div class="tx"><b>' + esc(w.worldName || w.worldId) + '</b><small>' + esc(w.worldUrl || '') + '</small></div>' +
-            '<button class="tp-btn" type="button" data-tp-world="' + esc(w.worldId) + '">传送</button></div>';
+            '<button class="tp-btn" type="button" data-tp-world="' + esc(w.worldId) + '" data-pt="传送">' + PlayerText.t("传送") + '</button></div>';
         });
         html += '</div>';
       }
       $('panelBody').innerHTML = html;
     } catch (e) {
-      $('panelBody').innerHTML = '<div class="panel-empty">读取传送列表失败：' + esc(e.message || e) + '</div>';
+      $('panelBody').innerHTML = '<div class="panel-empty">' + PlayerText.t("读取传送列表失败：") + esc(e.message || e) + '</div>';
     }
   }
 
   async function doTeleport(body) {
-    panelMsg('正在准备传送…');
+    panelMsg(PlayerText.t("正在准备传送…"));
     try {
       var r = await apiFetch('/api/scene/teleport/prepare', { method: 'POST', body: body });
       if (r && r.url) { location.href = r.url; return; }
-      panelMsg('传送失败：缺少目标地址');
+      panelMsg(PlayerText.t("传送失败：缺少目标地址"));
     } catch (e) {
-      panelMsg(e.message || '传送失败');
+      panelMsg(e.message || PlayerText.t("传送失败"));
     }
   }
 
@@ -1220,9 +1223,9 @@
     }
     var next = list[0];
     state.currentRewardId = next.claimId;
-    $('rewardBarText').textContent = '🎁 ' + (next.title || '奖励') + ' 待领取' + (list.length > 1 ? '（共 ' + list.length + ' 个）' : '');
+    $('rewardBarText').textContent = '🎁 ' + (PlayerText.content('reward', next.title) || PlayerText.t('奖励')) + ' ' + PlayerText.t("待领取") + (list.length > 1 ? PlayerText.t("（共") + ' ' + list.length + ' ' + PlayerText.t("个）") : '');
     var btn = $('rewardBarClaim');
-    if (btn) { btn.disabled = false; btn.textContent = '领取'; }
+    if (btn) { btn.disabled = false; btn.textContent = PlayerText.t("领取"); }
     bar.style.display = 'flex';
   }
 
@@ -1242,23 +1245,23 @@
   async function claimReward(claimId) {
     if (!claimId) return;
     var btn = $('rewardBarClaim');
-    if (btn) { btn.disabled = true; btn.textContent = '领取中…'; }
+    if (btn) { btn.disabled = true; btn.textContent = PlayerText.t("领取中…"); }
     try {
       var r = await apiFetch('/api/scene/rewards/' + enc(claimId) + '/claim', { method: 'POST', body: {} });
       state.pendingRewards = state.pendingRewards.filter(function (x) { return x.claimId !== claimId; });
       renderRewardBar();
-      var nm = (r.item && r.item.rewardName) || r.title || '奖励';
-      showToast('🎉 已领取「' + nm + '」，已放入背包 🎒');
+      var nm = PlayerText.content('reward', (r.item && r.item.rewardName) || r.title) || PlayerText.t("奖励");
+      showToast('🎉 ' + PlayerText.t("已领取「") + nm + PlayerText.t("」，已放入背包") + ' 🎒');
       var invPage = document.getElementById('inventory-page');
       if (invPage && invPage.style.display === 'flex') loadInventoryData();
     } catch (e) {
-      if (btn) { btn.disabled = false; btn.textContent = '领取'; }
+      if (btn) { btn.disabled = false; btn.textContent = PlayerText.t("领取"); }
       if (e && (e.code === 'CLAIM_EXPIRED' || e.code === 'NOT_FOUND')) {
         state.pendingRewards = state.pendingRewards.filter(function (x) { return x.claimId !== claimId; });
         renderRewardBar();
         refreshPendingRewards();
       }
-      showToast('领取失败：' + ((e && e.message) || e));
+      showToast(PlayerText.t("领取失败：") + ((e && e.message) || e));
     }
   }
 
@@ -1306,7 +1309,7 @@
     if (!profilePage) return;
     closePanel();
     closeInventoryPage();
-    if (state.isGuest) { showToast('游客身份没有个人资料，请登录创世账号'); return; }
+    if (state.isGuest) { showToast(PlayerText.t("游客身份没有个人资料，请登录创世账号")); return; }
     profilePage.style.display = 'flex';
     var navFirst = document.querySelector('#profile-nav button[data-page="0"]');
     if (navFirst) navFirst.click();
@@ -1333,11 +1336,11 @@
       var lvEl = document.getElementById('profile-level');
       if (lvEl) lvEl.textContent = c.level || 1;
       var jdEl = document.getElementById('profile-joindate');
-      if (jdEl) jdEl.textContent = c.createdAt ? new Date(c.createdAt).toLocaleDateString('zh-CN') : '-';
+      if (jdEl) jdEl.textContent = c.createdAt ? new Date(c.createdAt).toLocaleDateString(PlayerText.locale()) : '-';
       var nameEl = document.getElementById('pf-name-text');
-      if (nameEl) nameEl.textContent = c.name || u.username || '-';
+      if (nameEl) { nameEl.removeAttribute("data-i18n"); nameEl.textContent = c.name || u.username || '-'; }
     } catch (e) {
-      showToast('加载个人资料失败：' + (e.message || e));
+      showToast(PlayerText.t("加载个人资料失败：") + (e.message || e));
     }
     await loadProfileTemplates();
   }
@@ -1355,7 +1358,7 @@
       if (!grid) return;
       grid.innerHTML = '';
       if (!templates.length) {
-        grid.innerHTML = '<div class="panel-empty" style="grid-column:1/-1">暂无可用角色模板</div>';
+        grid.innerHTML = '<div class="panel-empty" style="grid-column:1/-1" data-pt="暂无可用角色模板">' + PlayerText.t("暂无可用角色模板") + '</div>';
         return;
       }
       templates.forEach(function (tpl) {
@@ -1363,13 +1366,13 @@
         el.className = 'template-option';
         var cur = localStorage.getItem('selectedTemplateId');
         if (cur && String(cur) === String(tpl.id)) el.classList.add('on');
-        el.innerHTML = '<div class="pf-tpl-thumb">' + esc(tpl.icon || '🎭') + '</div><div class="pf-tpl-name">' + esc(tpl.name || '未命名') + '</div>';
+        el.innerHTML = '<div class="pf-tpl-thumb">' + esc(tpl.icon || '🎭') + '</div><div class="pf-tpl-name">' + PlayerText.contentHtml('character', tpl.name, '未命名') + '</div>';
         el.addEventListener('click', function () { selectProfileTemplate(tpl, el); });
         grid.appendChild(el);
       });
     } catch (e) {
       if (loadingEl) loadingEl.style.display = 'none';
-      if (grid) grid.innerHTML = '<div class="panel-empty" style="grid-column:1/-1">加载模板失败</div>';
+      if (grid) grid.innerHTML = '<div class="panel-empty" style="grid-column:1/-1" data-pt="加载模板失败">' + PlayerText.t("加载模板失败") + '</div>';
     }
   }
 
@@ -1399,8 +1402,8 @@
       localStorage.setItem('selectedTemplateWeaponConfig', JSON.stringify(tpl.weapon_config || {}));
     } catch (e) { /* ignore */ }
     var infoEl = document.getElementById('template-selected-info');
-    if (infoEl) infoEl.textContent = '已选择: ' + (tpl.name || '');
-    showToast('已选择角色模板：' + (tpl.name || ''));
+    if (infoEl) infoEl.textContent = PlayerText.t("已选择:") + ' ' + PlayerText.content('character', tpl.name || '');
+    showToast(PlayerText.t("已选择角色模板：") + PlayerText.content('character', tpl.name || ''));
   }
 
   function initProfileTabsShell() {
@@ -1442,10 +1445,10 @@
           email: val('profile-email')
         }
       });
-      showToast('个人资料已保存');
+      showToast(PlayerText.t("个人资料已保存"));
       closeProfilePanel();
     } catch (e) {
-      showToast('保存失败：' + (e.message || e));
+      showToast(PlayerText.t("保存失败：") + (e.message || e));
     }
   }
 
@@ -1465,6 +1468,41 @@
   })();
 
   // ==================== 启动 ====================
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
-  else boot();
+  function updateLanguage() {
+    const lang = PlayerText.locale();
+    $('play-locale').textContent = lang === 'zh-CN' ? 'English' : '中文';
+    for (const attr of ['data-i18n', 'data-i18n-placeholder', 'data-i18n-title']) {
+      document.querySelectorAll('[' + attr + ']').forEach(el => {
+        const key = el.getAttribute(attr);
+        const value = window.i18n.t(key);
+        if (value && value !== key) el[attr === 'data-i18n' ? 'textContent' : attr.slice(10)] = value;
+      });
+    }
+    if (state.cfg) {
+      const name = PlayerText.content('scene', state.cfg.name);
+      document.title = name + ' · ' + PlayerText.t('创世');
+      $('sceneName').textContent = name;
+      $('sceneSub').textContent = PlayerText.t(state.cfg.authMode === 'required' ? '该作品需要登录后进入' : '登录后进入作品，或使用游客身份');
+    } else {
+      document.title = PlayerText.t('创世') + ' · ' + PlayerText.t('作品');
+      $('sceneName').textContent = PlayerText.t('作品');
+      $('sceneSub').textContent = PlayerText.t('登录后进入作品');
+    }
+    if ($('hud').style.display === 'flex') updateHud();
+    if (state.pendingRewards.length && !$('rewardBarClaim').disabled) renderRewardBar();
+    if (iframe?.contentWindow) iframe.contentWindow.postMessage({ __genesis: 1, kind: 'locale', locale: lang }, '*');
+  }
+  window.addEventListener('genesis:locale', updateLanguage);
+  $('play-locale').onclick = async () => {
+    const locale = PlayerText.locale() === 'zh-CN' ? 'en-US' : 'zh-CN';
+    if (await window.i18n.setLocaleLocal(locale) && window.parent !== window) {
+      window.parent.postMessage({ __genesisHost: 1, kind: 'locale', locale }, location.origin);
+    }
+  };
+  async function startShell() {
+    try { await window.i18n.init(); }
+    finally { boot(); }
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startShell, { once: true });
+  else startShell();
 })();

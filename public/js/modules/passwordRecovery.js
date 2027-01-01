@@ -53,46 +53,46 @@
 
       if (state.step === 1) {
         html += `
-          <h2 style="color:#00ff00;margin-bottom:15px;font-size:22px;">🔑 找回密码</h2>
-          <p style="color:#88ff88;font-size:12px;margin-bottom:20px;">第1步：请输入您的账号</p>
+          <h2 style="color:#00ff00;margin-bottom:15px;font-size:22px;" data-pt="🔑 找回密码">${PlayerText.t("🔑 找回密码")}</h2>
+          <p style="color:#88ff88;font-size:12px;margin-bottom:20px;" data-pt="第1步：请输入您的账号">${PlayerText.t("第1步：请输入您的账号")}</p>
           <div style="text-align:left">
-            <label style="${labelStyle}">👤 账号</label>
-            <input type="text" id="fp-username" placeholder="请输入账号" maxlength="20" style="${inputStyle}">
+            <label style="${labelStyle}" data-pt='👤 账号'>${PlayerText.t("👤 账号")}</label>
+            <input type="text" id="fp-username" data-pt-placeholder="请输入账号" placeholder="${PlayerText.t("请输入账号")}" maxlength="20" style="${inputStyle}">
           </div>
           <div id="fp-error" style="${errorStyle}"></div>
-          <button id="fp-step1-btn" style="${primaryBtn}">下一步 →</button>
-          <button id="fp-cancel-btn" style="${secondaryBtn}">← 返回登录</button>
+          <button id="fp-step1-btn" style="${primaryBtn}" data-pt='下一步 →'>${PlayerText.t("下一步 →")}</button>
+          <button id="fp-cancel-btn" style="${secondaryBtn}" data-pt='← 返回登录'>${PlayerText.t("← 返回登录")}</button>
         `;
       } else if (state.step === 2) {
         html += `
-          <h2 style="color:#00ff00;margin-bottom:15px;font-size:22px;">🔐 身份验证</h2>
-          <p style="color:#88ff88;font-size:12px;margin-bottom:12px;">第2步：回答安全问题</p>
+          <h2 style="color:#00ff00;margin-bottom:15px;font-size:22px;" data-pt="🔐 身份验证">${PlayerText.t("🔐 身份验证")}</h2>
+          <p style="color:#88ff88;font-size:12px;margin-bottom:12px;" data-pt="第2步：回答安全问题">${PlayerText.t("第2步：回答安全问题")}</p>
           <div style="background:rgba(255,255,0,0.1);border:1px solid rgba(255,255,0,0.4);border-radius:8px;padding:14px;margin:12px 0;">
-            <span style="color:#ffff00;font-size:13px;">⚠️ 安全问题：</span>
-            <span style="color:#fff;font-size:15px;font-weight:bold;display:block;margin-top:6px;">${escapeHtml(state.questionText)}</span>
+            <span style="color:#ffff00;font-size:13px;" data-pt="⚠️ 安全问题：">${PlayerText.t("⚠️ 安全问题：")}</span>
+            <span style="color:#fff;font-size:15px;font-weight:bold;display:block;margin-top:6px;">${escapeHtml(PlayerText.t(state.questionText))}</span>
           </div>
           <div style="text-align:left">
-            <label style="${labelStyle}">📝 请输入答案</label>
-            <input type="text" id="fp-answer" placeholder="请输入您的答案" style="${inputStyle}">
+            <label style="${labelStyle}" data-pt='📝 请输入答案'>${PlayerText.t("📝 请输入答案")}</label>
+            <input type="text" id="fp-answer" data-pt-placeholder="请输入您的答案" placeholder="${PlayerText.t("请输入您的答案")}" style="${inputStyle}">
           </div>
           <div id="fp-error" style="${errorStyle}"></div>
-          <button id="fp-step2-btn" style="${primaryBtn}">验证并继续 →</button>
-          <button id="fp-back-btn" style="${secondaryBtn}">← 上一步</button>
+          <button id="fp-step2-btn" style="${primaryBtn}" data-pt='验证并继续 →'>${PlayerText.t("验证并继续 →")}</button>
+          <button id="fp-back-btn" style="${secondaryBtn}" data-pt='← 上一步'>${PlayerText.t("← 上一步")}</button>
         `;
       } else if (state.step === 3) {
         html += `
-          <h2 style="color:#00ff00;margin-bottom:15px;font-size:22px;">🔒 重置密码</h2>
-          <p style="color:#88ff88;font-size:12px;margin-bottom:20px;">第3步：设置新密码</p>
+          <h2 style="color:#00ff00;margin-bottom:15px;font-size:22px;" data-pt="🔒 重置密码">${PlayerText.t("🔒 重置密码")}</h2>
+          <p style="color:#88ff88;font-size:12px;margin-bottom:20px;" data-pt="第3步：设置新密码">${PlayerText.t("第3步：设置新密码")}</p>
           <div style="text-align:left">
-            <label style="${labelStyle}">🔑 新密码</label>
-            <input type="password" id="fp-new-password" placeholder="请输入新密码（至少6位）" style="${inputStyle}">
-            <label style="${labelStyle}">🔑 确认新密码</label>
-            <input type="password" id="fp-new-password-confirm" placeholder="再次输入新密码" style="${inputStyle}">
+            <label style="${labelStyle}" data-pt='🔑 新密码'>${PlayerText.t("🔑 新密码")}</label>
+            <input type="password" id="fp-new-password" data-pt-placeholder="请输入新密码（至少6位）" placeholder="${PlayerText.t("请输入新密码（至少6位）")}" style="${inputStyle}">
+            <label style="${labelStyle}" data-pt='🔑 确认新密码'>${PlayerText.t("🔑 确认新密码")}</label>
+            <input type="password" id="fp-new-password-confirm" data-pt-placeholder="再次输入新密码" placeholder="${PlayerText.t("再次输入新密码")}" style="${inputStyle}">
           </div>
           <div id="fp-error" style="${errorStyle}"></div>
           <div id="fp-success" style="${successStyle}"></div>
-          <button id="fp-step3-btn" style="${primaryBtn}">✅ 重置密码</button>
-          <button id="fp-back-btn" style="${secondaryBtn}">← 上一步</button>
+          <button id="fp-step3-btn" style="${primaryBtn}" data-pt='✅ 重置密码'>${PlayerText.t("✅ 重置密码")}</button>
+          <button id="fp-back-btn" style="${secondaryBtn}" data-pt='← 上一步'>${PlayerText.t("← 上一步")}</button>
         `;
       }
       html += '</div>';
@@ -116,7 +116,7 @@
       const btn = dialog.querySelector('#' + id);
       if (!btn) return;
       btn.disabled = true;
-      btn.textContent = text || '处理中...';
+      btn.textContent = text || PlayerText.t("处理中...");
       btn.style.opacity = '0.6';
     }
 
@@ -124,7 +124,7 @@
       const btn = dialog.querySelector('#' + id);
       if (!btn) return;
       btn.disabled = false;
-      btn.textContent = text || '提交';
+      btn.textContent = text || PlayerText.t("提交");
       btn.style.opacity = '1';
     }
 
@@ -162,9 +162,9 @@
         if (!btn) return;
         btn.addEventListener('click', async () => {
           const username = dialog.querySelector('#fp-username').value.trim();
-          if (!username) { setError('⚠️ 请输入账号'); return; }
+          if (!username) { setError('⚠️ ' + PlayerText.t("请输入账号")); return; }
 
-          disableBtn('fp-step1-btn', '⏳ 查询中...');
+          disableBtn('fp-step1-btn', '⏳ ' + PlayerText.t("查询中..."));
           setError('');
 
           try {
@@ -174,8 +174,8 @@
             state.step = 2;
             render();
           } catch (error) {
-            setError('❌ ' + (error.message || '查询失败'));
-            enableBtn('fp-step1-btn', '下一步 →');
+            setError('❌ ' + (PlayerText.message(error.message, error.code) || PlayerText.t("查询失败")));
+            enableBtn('fp-step1-btn', PlayerText.t("下一步") + ' →');
           }
         });
       }
@@ -186,9 +186,9 @@
         if (!btn) return;
         btn.addEventListener('click', async () => {
           const answer = dialog.querySelector('#fp-answer').value.trim();
-          if (!answer) { setError('⚠️ 请输入答案'); return; }
+          if (!answer) { setError('⚠️ ' + PlayerText.t("请输入答案")); return; }
 
-          disableBtn('fp-step2-btn', '⏳ 验证中...');
+          disableBtn('fp-step2-btn', '⏳ ' + PlayerText.t("验证中..."));
           setError('');
 
           try {
@@ -197,8 +197,8 @@
             state.step = 3;
             render();
           } catch (error) {
-            setError('❌ ' + (error.message || '验证失败'));
-            enableBtn('fp-step2-btn', '验证并继续 →');
+            setError('❌ ' + (PlayerText.message(error.message, error.code) || PlayerText.t("验证失败")));
+            enableBtn('fp-step2-btn', PlayerText.t("验证并继续") + ' →');
           }
         });
       }
@@ -214,21 +214,21 @@
           setError('');
           setSuccess('');
 
-          if (!newPassword) { setError('⚠️ 请输入新密码'); return; }
-          if (newPassword.length < 6) { setError('⚠️ 密码至少需要6个字符'); return; }
-          if (newPassword !== confirm) { setError('⚠️ 两次输入的密码不一致'); return; }
+          if (!newPassword) { setError('⚠️ ' + PlayerText.t("请输入新密码")); return; }
+          if (newPassword.length < 6) { setError('⚠️ ' + PlayerText.t("密码至少需要6个字符")); return; }
+          if (newPassword !== confirm) { setError('⚠️ ' + PlayerText.t("两次输入的密码不一致")); return; }
 
-          disableBtn('fp-step3-btn', '⏳ 重置中...');
+          disableBtn('fp-step3-btn', '⏳ ' + PlayerText.t("重置中..."));
 
           try {
             await API.resetPassword(state.resetToken, newPassword);
-            setSuccess('✅ 密码重置成功！即将返回登录页...');
+            setSuccess('✅ ' + PlayerText.t("密码重置成功！即将返回登录页..."));
             setTimeout(() => {
               dialog.remove();
             }, 1500);
           } catch (error) {
-            setError('❌ ' + (error.message || '重置失败，请重新开始'));
-            enableBtn('fp-step3-btn', '✅ 重置密码');
+            setError('❌ ' + (PlayerText.message(error.message, error.code) || PlayerText.t("重置失败，请重新开始")));
+            enableBtn('fp-step3-btn', '✅ ' + PlayerText.t("重置密码"));
           }
         });
       }

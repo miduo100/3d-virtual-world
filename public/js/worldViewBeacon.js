@@ -4,7 +4,7 @@
  *
  * worldViewBeacon.js — 视角信标上报（P0.5）（2026-12-16）
  * 管理员在世界页/编辑页时，每 1.5s 上报相机位姿 + 选中对象 id 到 /api/admin/view-context。
- * 有 adminToken（localStorage，同源共享）才启动；后台切走停发；上一条没回发下一条不发；失败静默。
+ * 当前世界页管理员通过校验才启动；后台切走停发；上一条未返回时不重复发送。
  * 旁路读取 window.gameWorld.camera / buildingManager.selectedObject，不改 world.js。
  * 诊断：window.worldViewBeacon._diag()
  */
@@ -16,16 +16,10 @@
   let timer = null;
   let inFlight = false;
   let lastSent = 0;
-  let _attempts = 0;
 
-  /** 管理员判断：后台 token 存在，或世界页登录用户 role==='admin'（buildingManager.isAdmin） */
-  function isAdmin() {
-    try { if (localStorage.getItem('adminToken')) return true; } catch (e) {}
-    const bm = window.gameWorld && window.gameWorld.buildingManager;
-    return !!(bm && bm.isAdmin === true);
+  function adminToken() {
+    return window.gameWorld?.buildingManager?.getAdminToken();
   }
-  /** 上报用的世界页用户 token（localStorage.token；世界页管理员凭它过 authenticateToken + isAdmin） */
-  function userToken() { try { return localStorage.getItem('token') || ''; } catch (e) { return ''; } }
 
   function collect() {
     const world = window.gameWorld;
@@ -62,19 +56,26 @@
   async function tick() {
     if (inFlight) return; // 上一条没回，下一条不发（防堆积）
     if (document.hidden) return;
-    if (!isAdmin()) return;
-    const token = userToken();
-    if (!token) return;
+    const token = adminToken();
+    if (!token) {
+      stop();
+      // 同页更新凭据不会触发 storage（例如传送时续期）。
+      const manager = window.gameWorld?.buildingManager;
+      if (manager?.isAdmin) manager.checkAdminPermission();
+      return;
+    }
     const payload = collect();
     if (!payload) return;
     inFlight = true;
     try {
-      await fetch('/api/admin/view-context', {
+      const response = await fetch('/api/admin/view-context', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
         body: JSON.stringify(payload),
       });
-      lastSent = Date.now();
+      if (response.status === 401 || response.status === 403) {
+        window.gameWorld.buildingManager.revokeAdminPermission(token);
+      } else if (response.ok) lastSent = Date.now();
     } catch (e) {
       /* 失败静默（仅诊断记一次） */
     } finally {
@@ -83,30 +84,24 @@
   }
 
   function start() {
-    if (timer) return;
+    if (timer || document.hidden || !adminToken()) return;
     timer = setInterval(tick, INTERVAL_MS);
   }
   function stop() {
     if (timer) { clearInterval(timer); timer = null; }
   }
 
-  function init() {
-    if (!isAdmin()) {
-      // buildingManager.isAdmin 异步确定，轮询等待
-      if (_attempts++ < 15) setTimeout(init, 2000);
-      return;
-    }
-    start();
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) stop(); else start();
-    });
+  function sync() {
+    if (document.hidden || !adminToken()) stop();
+    else start();
   }
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-  else init();
+  window.addEventListener('genesis:world-admin', sync);
+  document.addEventListener('visibilitychange', sync);
+  sync();
 
   window.worldViewBeacon = {
     start, stop,
-    _diag: () => ({ installed: true, running: !!timer, lastSent, isAdmin: isAdmin(), hidden: document.hidden }),
+    _diag: () => ({ installed: true, running: !!timer, lastSent, isAdmin: !!adminToken(), hidden: document.hidden }),
   };
 })();

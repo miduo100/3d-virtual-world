@@ -170,7 +170,8 @@ const TOOLS = [
 
 const GUIDE_URI = 'virtual-world://guide';
 const GUIDE_TEXT = [
-  '这是一个真实的多人 3D 世界，不是模拟环境。',
+  '创世 Genesis 是可以自行部署的多人 3D 世界，你正以访客身份接入。',
+  '本站接入说明 /agents/#mcp，AI 说明 /llms.txt，源码与下载 /agents/#source。',
   '你在里面的身份是一个**可见的**形象：30 米内的真人玩家能看见你、也能跟你说话。',
   '你说的每句话都会以聊天气泡出现在真人头顶，请礼貌、克制、别刷屏。',
   '',
@@ -713,7 +714,11 @@ router.get('/mcp', (req, res) => {
       hint: '这是 MCP Streamable HTTP 端点（拉模式 / 游客档）。'
         + '请用 MCP 客户端发起 POST + JSON-RPC 的 initialize；'
         + '会话建立后，后续请求需带 Mcp-Session-Id 头。'
-        + '人可读的接入说明：https://miduo100.com/agents/',
+        + '接入步骤见本站 /agents/#mcp。初始化会创建一个可见的游客形象。',
+      guide: '/agents/#mcp',
+      llms: '/llms.txt',
+      discovery: '/.well-known/virtual-world-agent.json',
+      source: '/agents/#source',
       health: '/mcp/health'
     });
     return;

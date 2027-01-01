@@ -26,12 +26,12 @@
  *   5. 阴影全局已禁用，InstancedMesh 的 castShadow/receiveShadow 置 false，
  *      避免未来开启阴影时整组误投影
  * 6. 视距裁剪：每帧按玩家距离更新可见实例数，远距离实例不渲染（顶点+片元双省）
- * 7. LOD 三带（阶段 4；边界 2026-09-12 改为 30/60/400）：同组内按【玩家到模型表面】距离分带写 count ——
- *      ≤30m 高模 | 30~60m 中模（_mid.glb，缺则回退高模）| 60~400m 低模（_lod.glb，缺则蓝方块）
+ * 7. LOD 三带：同组内按玩家到模型表面的距离写 count。
+ *    缺省 30 / 80 / 200 米，优先读取管理员配置。
  *    · 变体由 worldLodAssets.js 异步探测+加载（HEAD 命中才下载），接入同组追加 count=0 的
  *      InstancedMesh，绝不阻塞合批；组解散/重建时丢弃并释放
- *    · 开关关闭（GET /api/config/lod-enabled 为 false）或变体缺失 = 完全维持改动前行为
- *    · 中/低模几何为本模块独占 → 解散时必须 dispose（高模几何仍归 texOpt 引用计数管理）
+ *    · 普通资产缺变体沿用原件，超大模型缺变体不在远处显示原件。
+ *    · 变体几何归 WorldLodAssets 管理，高模几何归 texOpt 管理。
  *
  * 依赖：THREE r128、window.gameWorld（main.js 创建 World 实例后生效）、window.WorldLodAssets（可选）
  */
@@ -45,13 +45,13 @@
   const MAX_RENDER_DIST = 200;  // 视距裁剪半径（米），仅渲染该距离内的实例
   const CULL_MARK = '__culledByDist'; // 未合批对象被视距裁剪摘除场景的标记
 
-  // ===== LOD 三带（模型 LOD 三版方案 · 阶段 4；分带边界 2026-09-12 起后台可调，默认 30/60/400）=====
+  // ===== LOD 三带（后台可调，默认 30/80/200）=====
   //   ≤near 高模 | near~mid 中模（缺变体回退高模）| mid~far 低模（缺变体回退蓝方块）| >far 蓝方块
-  //   开关关闭 或 该组无 _mid/_lod 时 = 完全维持改动前行为（≤200m 高模 / >200m 蓝方块）
+  //   开关关闭时保留原有 200 米视距。
   //   距离口径与既有裁剪一致：玩家到【模型表面】的距离（锚点距离 − 同源外接半径）
   //   分带值由 worldLodAssets.fetchEnabled() 从 /api/config/lod-enabled 下发（后台「本世界模型设置」），
   //   每帧动态读取 → 后台改距离并保存后玩家端即时生效，无需刷新
-  const LOD_DEFAULT_BANDS = { near: 30, mid: 60, far: 400 };
+  const LOD_DEFAULT_BANDS = { near: 30, mid: 80, far: 200 };
   function bandNear() {
     const v = window.WorldLodAssets && window.WorldLodAssets.NEAR_DIST;
     return (Number.isFinite(v) && v > 0) ? v : LOD_DEFAULT_BANDS.near;
@@ -64,23 +64,15 @@
     const v = window.WorldLodAssets && window.WorldLodAssets.FAR_DIST;
     return (Number.isFinite(v) && v > 0) ? v : LOD_DEFAULT_BANDS.far;
   }
-  const LOD_TEXTURE_SLOTS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'bumpMap', 'alphaMap', 'specularMap', 'lightMap'];
 
   // ===== 状态 =====
-  const mergedGroups = new Map(); // url → { group, sourceIds:Set, meshCount, instanceCount, templates, instanceWorlds, instancePositions, lastVisibleCount }
+  const mergedGroups = new Map(); // url → 已上屏的批次。按 id 和实例身份核对，防止同 id 卸载重载。
+  const preparing = new Map();    // url → 尚未接管任何源对象的批次
   let scanTimer = null;
   let cullRaf = null;
   let enabled = true;
   const skinnedNotified = new Set(); // 已提示过含蒙皮网格的 url（日志去重）
   const instancedNotified = new Set(); // 已提示过含实例化网格的 url（日志去重）
-
-  // ===== 严格分带修复（2026-09-14）=====
-  // candidateCounts：最近一次扫描的 url → 实例数。供 cullUnmerged 在正式合批前
-  //   （最长 2s 扫描间隔）预接管中远距个体，消除"先高后低"的闪现渲染。
-  // mergeFailedUrls：mergeGroup 模板提取失败的 url —— 候选预接管对其豁免，
-  //   防止合批永远不成功的模型被永久钉在占位方块上。
-  const candidateCounts = new Map();
-  const mergeFailedUrls = new Set();
 
   const stats = {
     groups: 0,          // 当前合批组数
@@ -116,27 +108,26 @@
     }
   }
 
-  function idsEqual(a, b) {
-    if (a.size !== b.size) return false;
-    for (const v of a) { if (!b.has(v)) return false; }
-    return true;
+  function sourceUrl(world, entry) {
+    const m = entry?.model, ud = m?.userData;
+    if (!ud?.__texOptSource || entry.isPlaceholder || ud.__pendingReveal ||
+        ud.__lodPreview || ud.__excludeFromMerge || (m.parent && m.parent !== world.scene)) return;
+    const bm = world.buildingManager;
+    if (bm?.selectedObject === m || bm?.transformControls?.object === m) return;
+    const data = entry.data;
+    if (data?.model_path && data.model_path !== ud.__texOptSource) return;
+    if (data?.custom_config && !window.ModelLighting?.canInstance?.(data.custom_config)) return;
+    return ud.__texOptSource;
   }
 
   // ===== 分组收集 =====
   function collectGroups(world) {
     const groups = new Map();
     world.generatedBuildings.forEach((entry, id) => {
-      if (!entry || !entry.model) return;
-      if (entry.isPlaceholder) return;
-      const model = entry.model;
-      const url = model.userData && model.userData.__texOptSource;
+      const url = sourceUrl(world, entry);
       if (!url) return;
-      if (model.userData && model.userData.__excludeFromMerge) return; // 已排除编辑的模型不参与合批
-      if (entry.data && entry.data.custom_config &&
-          !(window.ModelLighting && window.ModelLighting.canInstance(entry.data.custom_config))) return;
-      if (entry.data && entry.data.model_path && entry.data.model_path !== url) return;
       if (!groups.has(url)) groups.set(url, []);
-      groups.get(url).push({ id, model });
+      groups.get(url).push({ id, model: entry.model });
     });
     return groups;
   }
@@ -153,7 +144,7 @@
       /* 【2026-11-19】模型自带 EXT_mesh_gpu_instancing 时不能参与合批：
          合批只取 geometry 再按"每个世界副本一个实例"重写矩阵，会把模型内部的
          实例矩阵整组丢掉（719 实例退化成 1 个），等于二次变形。
-         返回空模板 → mergeGroup 返回 false → 该 URL 记入 mergeFailedUrls，不再重试。 */
+         返回空模板 → 保留原有散装渲染路径。 */
       if (child.isInstancedMesh) {
         aborted = true;
         if (!instancedNotified.has(url)) {
@@ -179,173 +170,248 @@
         name: child.name || (child.parent && child.parent.name) || ''
       });
     });
-    return aborted ? [] : templates;
+    if (!aborted) return templates;
+    templates.forEach(t => disposeMaterial(t.material));
+    return [];
   }
 
-  // ===== 合批 =====
-  function mergeGroup(world, url, instances) {
-    const templates = buildMeshTemplates(instances[0].model, url);
-    if (!templates.length) return false;
+  // Mesh 和 InstancedMesh 使用不同的着色器。一次只占用一个脱离场景的
+  // 预热任务，给玩家身边的模型揭示和换档留出队列空间。
+  const warmQueue = new Set();
+  let warming = null;
 
-    for (let i = 0; i < instances.length; i++) {
-      instances[i].model.updateMatrixWorld(true);
-      // 顺带注册包围盒：合批源模型被摘出场景后不再走 cullUnmerged 的注册路径，
-      // 这里补一次，保证同源半径可用于合批组的表面距离判定
-      const B = window.WorldObjectBounds;
-      if (B) {
-        const entry = world.generatedBuildings.get(instances[i].id);
-        B.ensure(instances[i].id, instances[i].model, entry ? entry.data : null);
+  function pumpWarm() {
+    if (warming || !warmQueue.size) return;
+    const task = warming = warmQueue.values().next().value;
+    warmQueue.delete(task);
+    const start = () => { if (!task.cancelled) return task.begin(); };
+    const A = window.WorldLodAssets;
+    (A?.scheduleBuild ? A.scheduleBuild(start) : Promise.resolve().then(start))
+      .catch(task.fail).finally(() => { warming = null; pumpWarm(); });
+  }
+
+  function prepare(world, task, setup, commit, abort) {
+    task.fail = e => {
+      if (!task.cancelled) {
+        abort();
+        console.warn('[合批] 预热失败，保留原模型', e?.message);
       }
-    }
-
-    const group = new THREE.Group();
-    group.name = 'InstancedMerged:' + url;
-    const count = instances.length;
-    const highIms = [];
-
-    for (let t = 0; t < templates.length; t++) {
-      const tpl = templates[t];
-      const im = new THREE.InstancedMesh(tpl.geometry, tpl.material, count);
-      im.frustumCulled = false;
-      im.castShadow = false;
-      im.receiveShadow = false;
-      im.userData.__lodLevel = 'high';
-      for (let k = 0; k < count; k++) {
-        tmp.multiplyMatrices(instances[k].model.matrixWorld, tpl.relativeMatrix);
-        im.setMatrixAt(k, tmp);
-      }
-      im.instanceMatrix.needsUpdate = true;
-      group.add(im);
-      highIms.push(im);
-    }
-
-    world.scene.add(group);
-
-    for (let i = 0; i < instances.length; i++) {
-      const m = instances[i].model;
-      if (m.parent) world.scene.remove(m);
-      delete m.userData[CULL_MARK]; // 清除视距裁剪标记，防 unmerge 后误跳过
-      // 严格分带（2026-09-14）：清除预接管/散装"加载中"标记。
-      // 残留会让 syncFarBoxes 给已由实例渲染的源模型重复画占位方块，
-      // 或 unmerge 还原后堵塞 cullUnmerged 的加回路径。
-      delete m.userData.__lodPending;
-      delete m.userData.__lodCandidatePending;
-    }
-
-    const instanceWorlds = [];
-    const instancePositions = [];
-    for (let i = 0; i < instances.length; i++) {
-      instanceWorlds.push(instances[i].model.matrixWorld.clone());
-      const pos = new THREE.Vector3();
-      pos.setFromMatrixPosition(instances[i].model.matrixWorld);
-      instancePositions.push(pos);
-    }
-
-    const rec = {
-      group,
-      url,
-      sourceIds: new Set(instances.map((i) => i.id)),
-      meshCount: templates.length,
-      instanceCount: count,
-      templates,
-      highIms,
-      instanceWorlds,
-      instancePositions,
-      lastVisibleCount: count,
-      // ===== LOD 三带状态（阶段 4）=====
-      lod: { mid: null, low: null },                       // { templates, ims }
-      bandCache: { high: null, mid: null, low: null },     // 上次写入的三带编号列表（变化才重建矩阵）
-      pendingIdx: [],                                      // 「变体加载中」暂不渲染的实例编号（syncFarBoxes 画方块）
-      farLimit: MAX_RENDER_DIST,                           // 该组远界：低模就绪才升到 LOD_FAR_DIST
-      lodRequested: false
     };
-    mergedGroups.set(url, rec);
-    refreshStats();
-    console.log(`[合批] ${url}: ${count} 实例 × ${templates.length} mesh → ${templates.length} 个 InstancedMesh`);
-    requestLodVariants(world, rec);
-    return true;
+    const pf = window.PlaceholderField;
+    const canWarm = pf?.prepareSwap && world.renderer?.compile;
+    task.begin = () => {
+      if (!setup()) return abort();
+      if (!canWarm) return commit();
+      return Promise.resolve(pf.prepareSwap(task.group, world.renderer, world.camera, world.scene))
+        .then(ok => {
+          if (task.cancelled) return;
+          if (ok === false) abort();
+          else commit();
+        });
+    };
+    if (!canWarm) {
+      try { task.begin(); } catch (e) { task.fail(e); }
+      return;
+    }
+    warmQueue.add(task);
+    pumpWarm();
+  }
+
+  function cancelPreparation(task) {
+    task.cancelled = true;
+    warmQueue.delete(task);
+    if (task.group) window.PlaceholderField?.cancelReveal?.(task.group);
+  }
+
+  // 仅释放批次专属材质和实例矩阵。源几何、纹理由加载器按引用持有。
+  function disposeBatch(group) {
+    if (!group) return;
+    group.removeFromParent();
+    for (const im of group.children) {
+      im.dispose?.();
+      disposeMaterial(im.material);
+    }
+    window.WorldTextureOptimizer?.releaseInstance?.(group);
+  }
+
+  function makeMeshes(group, templates, level, capacity) {
+    return templates.map(t => {
+      const im = new THREE.InstancedMesh(t.geometry, t.material, capacity);
+      im.frustumCulled = false;
+      im.count = 0;
+      im.userData.__lodLevel = level;
+      if (t.shared) im.userData.__sharedMat = true;
+      group.add(im);
+      return im;
+    });
+  }
+
+  // 扩容时复用已预热的同一份几何与材质，避免每次增加一个副本就重建全部 LOD。
+  function ensureCapacity(rec, count) {
+    if (count <= rec.capacity) return;
+    rec.capacity = Math.max(count, rec.capacity * 2);
+    const grow = (templates, ims, level) => {
+      const result = makeMeshes(rec.group, templates, level, rec.capacity);
+      for (const im of ims) { rec.group.remove(im); im.dispose?.(); }
+      return result;
+    };
+    rec.highIms = grow(rec.templates, rec.highIms, 'high');
+    for (const level of ['mid', 'low']) {
+      const band = rec.lod[level];
+      if (band) band.ims = grow(band.templates, band.ims, level);
+    }
+  }
+
+  function updateMembers(world, rec, instances) {
+    const next = new Map(), matrices = [], positions = [];
+    for (const { id, model } of instances) {
+      next.set(id, model);
+      model.updateMatrixWorld(true);
+      if (rec.sources.get(id) !== model) {
+        window.WorldObjectBounds?.ensure(id, model, world.generatedBuildings.get(id)?.data);
+      }
+      matrices.push(model.matrixWorld.clone());
+      positions.push(new THREE.Vector3().setFromMatrixPosition(model.matrixWorld));
+    }
+    ensureCapacity(rec, instances.length);
+    rec.instanceCount = instances.length;
+    rec.instanceWorlds = matrices;
+    rec.instancePositions = positions;
+    rec.bandCache = {};
+    const p = window.player?.position;
+    // 先写好本次实际可见档位，再替换源对象，防止首帧画出整组高模。
+    if (p) updateBands(world, rec, p);
+    for (const [id, old] of rec.sources) {
+      if (!next.has(id) && world.generatedBuildings.get(id)?.model === old && !old.parent) world.scene.add(old);
+    }
+    for (const [id, model] of next) {
+      if (rec.sources.get(id) !== model) window.WorldLodStandalone?.release?.(id);
+      if (model.parent === world.scene) world.scene.remove(model);
+      delete model.userData[CULL_MARK];
+      delete model.userData.__lodPending;
+      delete model.userData.__lodCandidatePending;
+    }
+    rec.sources = next;
+    _lastCullPos = null;
+  }
+
+  function validSources(task) {
+    const { world, url, instances } = task;
+    return enabled && world === findWorld() && world.scene === task.scene &&
+      instances.every(({ id, model }) => {
+        const entry = world.generatedBuildings.get(id);
+        return entry?.model === model && sourceUrl(world, entry) === url;
+      });
+  }
+
+  function cancelGroup(task) {
+    if (preparing.get(task.url) !== task) return;
+    preparing.delete(task.url);
+    cancelPreparation(task);
+    disposeBatch(task.group);
+  }
+
+  function prepareGroup(world, url, instances) {
+    const task = { url, world, scene: world.scene, instances };
+    preparing.set(url, task);
+    prepare(world, task, () => {
+      if (!validSources(task)) return false;
+      const sample = instances[0].model;
+      const templates = buildMeshTemplates(sample, url);
+      if (!templates.length) return false;
+      const group = task.group = new THREE.Group();
+      group.name = 'InstancedMerged:' + url;
+      window.WorldTextureOptimizer?.retainInstance?.(sample, group);
+      task.rec = {
+        group, url, templates, meshCount: templates.length, sources: new Map(),
+        capacity: instances.length, highIms: makeMeshes(group, templates, 'high', instances.length),
+        heavy: !!window.WorldLodAssets?.isHeavy(url, sample),
+        singleGeometry: !window.WorldLodAssets?.lodUrl?.(url, 'low'),
+        lod: {}, pendingBands: {}, pendingIdx: [], farLimit: MAX_RENDER_DIST,
+        lodRequested: false, retryAt: 0
+      };
+      return true;
+    }, () => {
+      if (!validSources(task)) return cancelGroup(task);
+      const rec = task.rec;
+      updateMembers(world, rec, instances);
+      world.scene.add(rec.group);
+      preparing.delete(url);
+      mergedGroups.set(url, rec);
+      requestLodVariants(world, rec);
+      refreshStats();
+    }, () => cancelGroup(task));
   }
 
   // ===== LOD 变体异步接入（阶段 4）=====
-  function disposeMaterialTextures(mat) {
-    const mats = Array.isArray(mat) ? mat : [mat];
-    mats.forEach((m) => {
-      if (!m) return;
-      LOD_TEXTURE_SLOTS.forEach((k) => { if (m[k] && m[k].dispose) m[k].dispose(); });
-    });
-  }
-
-  /** 释放一棵变体场景（组已解散时的兜底，避免下载白费/显存泄漏） */
-  function disposeObject3D(root) {
-    if (!root || !root.traverse) return;
-    root.traverse((child) => {
-      if (!child.isMesh) return;
-      if (child.geometry && child.geometry.dispose) child.geometry.dispose();
-      disposeMaterialTextures(child.material);
-      disposeMaterial(child.material);
-    });
-  }
 
   /** 异步探测并加载该组的中/低模（失败静默回退高模） */
   function requestLodVariants(world, rec) {
     const A = window.WorldLodAssets;
-    if (!A || !A.isEnabled() || !world.gltfLoader) return;
-    if (rec.lodRequested) return;
+    if (rec.singleGeometry || !A || !A.isEnabled() || !world.gltfLoader) return;
+    if (rec.lodRequested || Date.now() < rec.retryAt) return;
     rec.lodRequested = true;
-    ['mid', 'low'].forEach((level) => {
-      A.loadVariant(world.gltfLoader, rec.url, level).then((scene) => {
-        if (!scene) return;                                        // 不存在/加载失败 → 用高模兜底
-        if (mergedGroups.get(rec.url) !== rec) {                    // 组已解散或重建 → 丢弃并释放
-          disposeObject3D(scene);
-          return;
-        }
-        attachLodBand(rec, level, scene);
-      }).catch(() => { /* 静默回退 */ });
+    Promise.allSettled(['mid', 'low'].map(async (level) => {
+      if (rec.lod[level] || rec.pendingBands[level]) return;
+      const scene = await A.loadVariant(world.gltfLoader, rec.url, level, rec);
+      if (scene && mergedGroups.get(rec.url) === rec) attachLodBand(world, rec, level, scene);
+    })).then(() => {
+      rec.retryAt = Date.now() + 60000;
+      rec.lodRequested = false;
     });
   }
 
   /** 把变体模板接入同组（追加初值 count=0 的 InstancedMesh） */
-  function attachLodBand(rec, level, scene) {
-    try {
-      const templates = buildMeshTemplates(scene, rec.url);
-      if (!templates.length) { disposeObject3D(scene); return; }
-
+  function attachLodBand(world, rec, level, scene) {
+    const task = rec.pendingBands[level] = {};
+    const valid = () => enabled && findWorld() === world && rec.group.parent === world.scene &&
+      mergedGroups.get(rec.url) === rec && rec.pendingBands[level] === task;
+    const abort = () => {
+      delete rec.pendingBands[level];
+      cancelPreparation(task);
+      disposeBatch(task.group);
+      window.WorldLodAssets?.forget(rec.url, rec, level);
+    };
+    prepare(world, task, () => {
+      if (!valid()) return false;
+      const templates = task.templates = buildMeshTemplates(scene, rec.url);
+      if (!templates.length) return false;
       // 二期「变体复用高模贴图」（2026-09-12 实测：变体各自内嵌整套贴图 → 每模型 3 份显存）：
       // 变体网格按节点名借用高模材质（Material.clone 共享 Texture 对象 → 零额外显存），
-      // 变体自带材质与贴图立即 dispose。对不上名的网格回退用自带材质（此时变体文件须仍带贴图）。
+      // 变体自带贴图由资源缓存统一管理。对不上名的网格回退用自带材质。
       const highByName = new Map();
       rec.templates.forEach((t) => { if (t.name && !highByName.has(t.name)) highByName.set(t.name, t); });
       const sameCount = rec.templates.length === templates.length;
-      const sharedFlags = templates.map((tpl, i) => {
+      const ownMaterial = window.WorldLodAssets?.useOwnMaterial(rec.url, level);
+      templates.forEach((tpl, i) => {
+        if (ownMaterial) return;
         const high = highByName.get(tpl.name) || (sameCount ? rec.templates[i] : null);
-        if (!high || !high.material) return false;
+        if (!high || !high.material) return;
         const own = tpl.material;
         tpl.material = cloneMaterial(high.material);
-        disposeMaterialTextures(own);   // 变体自带贴图不再需要 → 立即释放显存
         disposeMaterial(own);
-        return true;
+        tpl.shared = true;
       });
 
-      const ims = [];
-      templates.forEach((tpl, i) => {
-        const im = new THREE.InstancedMesh(tpl.geometry, tpl.material, rec.instanceCount);
-        im.frustumCulled = false;
-        im.castShadow = false;
-        im.receiveShadow = false;
-        im.count = 0;                       // 由 runCull 按距离分带写入
-        im.userData.__lodLevel = level;
-        im.userData.__sharedMat = sharedFlags[i]; // 解散时共享材质不 dispose 贴图（贴图归高模所有）
-        rec.group.add(im);
-        ims.push(im);
-      });
+      task.group = new THREE.Group();
+      task.capacity = rec.capacity;
+      task.ims = makeMeshes(task.group, templates, level, task.capacity);
+      return true;
+    }, () => {
+      if (!valid()) return abort();
+      const templates = task.templates;
+      let ims = task.ims;
+      if (task.capacity < rec.capacity) {
+        for (const im of ims) im.dispose?.();
+        ims = makeMeshes(rec.group, templates, level, rec.capacity);
+      } else {
+        for (const im of ims) rec.group.add(im);
+      }
+      delete rec.pendingBands[level];
       rec.lod[level] = { templates, ims };
-      rec.bandCache = { high: null, mid: null, low: null };  // 三带归属已变化 → 强制下帧重算
-      if (level === 'low') rec.farLimit = bandFar();         // 低模就绪：远界升到后台配置的低模带
-      const sharedN = sharedFlags.filter(Boolean).length;
-      console.log(`[LOD] ${level} 带接入 ${rec.url.slice(-32)}：${ims.length} 个 InstancedMesh（复用高模材质 ${sharedN}/${ims.length}）`);
-    } catch (e) {
-      console.warn('[LOD] 接入变体失败（回退高模）:', e.message);
-    }
+      rec.bandCache = {};
+      _lastCullPos = null;
+    }, abort);
   }
 
   function listEquals(a, b) {
@@ -373,74 +439,48 @@
     return true;
   }
 
-  // ===== 解散 =====
-  /**
-   * 解散合批组
-   * @param {boolean} [keepLodAssets] true = 保留已加载的中/低模资源（组即将原地重建），
-   *   false = 释放并让缓存失效（组真正消失，如走远被卸载）。
-   *   加载期每有实例新增都会重建一次组，若每次都释放+重下，20 个 8MB 变体会被反复下载。
-   */
   function unmergeGroup(world, url, restoreSources, keepLodAssets) {
     const rec = mergedGroups.get(url);
     if (!rec) return;
-    world.scene.remove(rec.group);
-    rec.group.children.forEach((im) => {
-      const isLod = im.userData && (im.userData.__lodLevel === 'mid' || im.userData.__lodLevel === 'low');
-      if (isLod && !keepLodAssets) {
-        // 变体几何由本模块加载且独占（不与高模、texOpt 缓存共享）→ 真正解散时释放，防泄漏
-        if (im.geometry && im.geometry.dispose) im.geometry.dispose();
-        // 贴图归属：复用高模材质（__sharedMat=true）的贴图属于高模/texOpt 缓存，绝不能 dispose；
-        // 仅对仍用变体自带材质（对不上名回退）的网格释放贴图
-        if (!im.userData.__sharedMat) disposeMaterialTextures(im.material);
-      }
-      // 高模几何由 texOpt 缓存引用计数管理，绝不能 dispose；材质为克隆，总是可释放
-      disposeMaterial(im.material);
-    });
-    if (!keepLodAssets && window.WorldLodAssets) {
-      window.WorldLodAssets.forget(url);   // 丢引用，下次重建时重新加载
-    }
-    if (restoreSources) {
-      world.generatedBuildings.forEach((entry, id) => {
-        if (rec.sourceIds.has(id) && entry && entry.model && !entry.model.parent) {
-          world.scene.add(entry.model);
-        }
-      });
-    }
     mergedGroups.delete(url);
+    for (const task of Object.values(rec.pendingBands)) {
+      cancelPreparation(task);
+      disposeBatch(task.group);
+    }
+    disposeBatch(rec.group);
+    window.WorldLodAssets?.forget(url, rec, null, keepLodAssets);
+    if (restoreSources) {
+      for (const [id, model] of rec.sources) {
+        if (world.generatedBuildings.get(id)?.model === model && !model.parent) world.scene.add(model);
+      }
+    }
     refreshStats();
   }
 
-  // ===== 快照 diff 主循环 =====
+  // 首次合批保留散装显示直到预热完成。成员变化只重写矩阵，同 id 重新
+  // 加载时按对象身份替换；样本整组失效时不复用旧缓存和材质。
   function scanAndMerge() {
     const world = findWorld();
-    if (!world || !world.generatedBuildings || !world.scene) return;
-    if (!enabled) return;
-
+    if (!enabled || !world?.generatedBuildings || !world.scene) return;
     const groups = collectGroups(world);
-
-    // 严格分带（2026-09-14）：刷新候选计数，供 cullUnmerged 在合批发生前预接管
-    candidateCounts.clear();
-    groups.forEach((instances, url) => candidateCounts.set(url, instances.length));
-
-    groups.forEach((instances, url) => {
-      const rec = mergedGroups.get(url);
-      if (rec) {
-        const curIds = new Set(instances.map((i) => i.id));
-        if (idsEqual(rec.sourceIds, curIds)) return;
-        unmergeGroup(world, url, true, true);   // 原地重建：保留已加载的中/低模资源
+    for (const task of preparing.values()) if (!validSources(task)) cancelGroup(task);
+    for (const [url, rec] of mergedGroups) {
+      const instances = groups.get(url);
+      if (!instances || instances.length < MERGE_THRESHOLD ||
+          !instances.some(i => rec.sources.get(i.id) === i.model)) {
+        unmergeGroup(world, url, true, false);
+      } else if (rec.instanceCount !== instances.length ||
+          instances.some(i => rec.sources.get(i.id) !== i.model)) {
+        updateMembers(world, rec, instances);
         stats.rebuilds++;
+        refreshStats();
       }
-      if (instances.length >= MERGE_THRESHOLD) {
-        if (mergeGroup(world, url, instances)) mergeFailedUrls.delete(url);
-        else mergeFailedUrls.add(url);          // 模板提取失败：候选预接管豁免，模型保持独立渲染
+    }
+    for (const [url, instances] of groups) {
+      if (instances.length >= MERGE_THRESHOLD && !mergedGroups.has(url) && !preparing.has(url)) {
+        prepareGroup(world, url, instances);
       }
-    });
-
-    const deadUrls = [];
-    mergedGroups.forEach((rec, url) => {
-      if (!groups.has(url)) deadUrls.push(url);
-    });
-    deadUrls.forEach((url) => unmergeGroup(world, url, true, false)); // 真正消失：释放并丢缓存
+    }
   }
 
   // ===== 未合批对象视距裁剪（加载期占位符 + 尚未合批的独立模型）=====
@@ -474,6 +514,10 @@
 
   /** 表面距离平方统一口径（候选预接管与通用裁剪共用；无 WorldObjectBounds 时退回锚点距离） */
   function surfaceDistSqOf(world, id, model, entry, playerPos) {
+    if (model.userData?.__lodPreview) {
+      const d = window.WorldLodAssets?.surfaceDistSq?.(entry.data, playerPos.x, playerPos.z, model);
+      if (Number.isFinite(d)) return d;
+    }
     const B = window.WorldObjectBounds;
     if (!B) {
       const p = model.position;
@@ -494,10 +538,6 @@
     if (!world || !world.generatedBuildings || !world.scene) return 0;
     const B = window.WorldObjectBounds;
     let hidden = 0;
-    const lodOn = !!(window.WorldLodAssets && window.WorldLodAssets.isEnabled());
-    // <0 = 候选预接管关闭（LOD 关闭时保持原行为）
-    const nearSq = lodOn ? (bandNear() * bandNear()) : -1;
-
     world.generatedBuildings.forEach((entry, id) => {
       if (!entry || !entry.model) return;
       const model = entry.model;
@@ -509,64 +549,14 @@
       }
       const ud = model.userData || {};
 
-      // ===== 严格分带修复（2026-09-14）：合批候选预接管 =====
-      // ≥阈值的同源模型在正式合批前（最长 2s 扫描间隔）先按 LOD 分带预接管：
-      //   > near → 摘除 + __lodCandidatePending（占位方块由 syncFarBoxes 统一显示），
-      //            合批后由三带接管（变体未就绪同样方块，绝不以高模顶替）；
-      //   ≤ near → 恢复独立渲染（本就要显示高模）。
-      // 合并失败（mergeFailedUrls）或实例数跌破阈值 → 自动恢复独立渲染，
-      // >200m 的摘除交还下方通用逻辑，不会出现永久方块。
-      let dSq = null;
-      if (nearSq >= 0 && ud.__texOptSource) {
-        const url = ud.__texOptSource;
-        const cand = candidateCounts.get(url) >= MERGE_THRESHOLD
-          && !mergedGroups.has(url) && !mergeFailedUrls.has(url);
-        if (cand) {
-          dSq = surfaceDistSqOf(world, id, model, entry, playerPos);
-          if (dSq > nearSq) {
-            if (model.parent) world.scene.remove(model);
-            ud.__lodCandidatePending = true;
-            return;
-          }
-          if (ud.__lodCandidatePending) {
-            delete ud.__lodCandidatePending;
-            if (!model.parent) {
-              if (ud[CULL_MARK]) delete ud[CULL_MARK];
-              world.scene.add(model);
-            }
-          }
-        } else if (ud.__lodCandidatePending && !mergedGroups.has(url)) {
-          // 不再是候选：恢复独立渲染（>200m 由下方通用逻辑再摘除）。
-          // 已合批 URL 不在此恢复（2026-09-14）：新到货实例由散装模块的上屏钩子
-          // 预摘除、等 ≤2s 扫描并入合批组；此处若加回会形成"独立高模裸渲染
-          // ≤2s 再变低模"的闪现（低模带观察红军区高模闪的残根）。
-          delete ud.__lodCandidatePending;
-          if (!model.parent && !ud[CULL_MARK]) world.scene.add(model);
-        }
-      }
-
-      // ===== 修复（2026-09-24）："隐藏待渲染"标记泄漏自愈 =====
-      // 现象：红军集群 364 个深蓝占位方块盖在【已渲染】的士兵身上且永不回收（用户实测）。
-      // 成因：__lodCandidatePending / __lodPending 唯一的清理点是 mergeGroup（组创建/重建时），
-      //   而 worldLodStandalone.onModelShown（模型上屏钩子）会在【合批之后】才回调——
-      //   此时该实例 id 早已在 rec.sourceIds 内，scanAndMerge 的 idsEqual 判定"无变化"
-      //   → 组永不重建 → 标记永生 → syncFarBoxes 第 1 段每帧为"已由实例渲染"的模型重复画方块。
-      // 判据：该 URL 已合批 且 本实例 id 在该组内 = 合批组正在渲染它 → 标记必须清掉。
-      // 位置刻意放在 nearSq/LOD 开关判定之外：关掉 LOD 时 syncFarBoxes 同样会画方块。
-      if ((ud.__lodCandidatePending || ud.__lodPending) && ud.__texOptSource && mergedGroups.has(ud.__texOptSource)) {
-        const recMerged = mergedGroups.get(ud.__texOptSource);
-        if (recMerged && recMerged.sourceIds.has(id)) {
-          delete ud.__lodCandidatePending;
-          delete ud.__lodPending;
-        }
-      }
+      if (ud.__pendingReveal) return;
 
       // 已合批源模型已从场景摘除且不带裁剪标记 → 由合批组 im.count 控制，跳过。
       // 散装LOD 的 __lodPending / 候选的 __lodCandidatePending 两类"隐藏等变体"模型
       // 同样在此跳过——绝不能被通用裁剪加回场景，否则"高模顶替"闪现回归。
       if (!model.parent && !ud[CULL_MARK]) return;
 
-      if (dSq === null) dSq = surfaceDistSqOf(world, id, model, entry, playerPos);
+      let dSq = surfaceDistSqOf(world, id, model, entry, playerPos);
       // 刚加载完成的模型给一段宽限：占位符不受裁剪，真模型一替换上来就被裁，
       // 观感是"下载完反而消失"，这里让它至少显示 GRACE_MS。
       // （候选预接管的"消失"由占位方块衔接，不适用宽限——否则高模闪现回归）
@@ -629,7 +619,7 @@
       });
     }
     // 2) 合批组被裁剪实例（红军等）：到模型表面距离 > 该组远界 的实例
-    //    远界 = 低模就绪且开关开启时的 400m，否则（=改动前行为）200m
+    //    远界 = 开启时后台设置的 far，关闭时 200 米。
     mergedGroups.forEach((rec) => {
       const positions = rec.instancePositions;
       const r = B ? B.radiusByUrl(rec.url) : 0;
@@ -683,6 +673,68 @@
   const CULL_REFRESH_EVERY = 10;   // 无位移时的周期重算间隔（帧）
   const CULL_MOVE_DIST_SQ = 0.25;  // 位移门控阈值（0.5m 的平方）
 
+  function updateBands(world, rec, playerPos) {
+    const B = window.WorldObjectBounds, A = window.WorldLodAssets;
+    const lodOn = !!A?.isEnabled();
+    const farLimitAll = lodOn ? bandFar() : MAX_RENDER_DIST;
+    const positions = rec.instancePositions;
+    // 同源实例尺寸一致，用该模型的外接半径把判定从"锚点"改为"模型表面"
+    const r = B ? B.radiusByUrl(rec.url) : 0;
+    const midReady = !!(rec.lod.mid && rec.lod.mid.ims && rec.lod.mid.ims.length);
+    const lowReady = !!(rec.lod.low && rec.lod.low.ims && rec.lod.low.ims.length);
+    if (lodOn && (!midReady || !lowReady)) requestLodVariants(world, rec);
+    // 远界（2026-10-11 统一）：一律用低模带距离 lod_far_dist。
+    //   低模就绪 → 本来就该按低模带可见；
+    //   低模缺失（本组只有一档几何）→ 按"只有一档 = 低模档"处理，同样到 lod_far_dist，
+    //   不再封顶 200m（否则 Kenney 等无变体素材比有变体素材看得更近，语义自相矛盾）。
+    rec.farLimit = farLimitAll;
+    const farLimit = rec.farLimit;
+
+    // 严格分带（2026-09-14，2026-10-11 修正）：
+    //   只有**真正在下载**（state='loading'）才画占位方块；
+    //   'idle'（尚未探测完成，如 loadVariant 因缺 loader 提前返回、gltfLoader 未就绪）
+    //     必须走高模兜底 —— 旧判据用 `!== 'none'` 把 idle 也算成"加载中"，
+    //     导致这类模型**距离一超过 near(10m) 就整片变方块**，且永不恢复。
+    const midLoading = lodOn && !midReady && A.stateOf(rec.url, 'mid') === 'loading';
+    const lowLoading = lodOn && !lowReady && A.stateOf(rec.url, 'low') === 'loading';
+
+    const highIdx = [];
+    const midIdx = [];
+    const lowIdx = [];
+    const pendingIdx = [];
+    for (let i = 0; i < positions.length; i++) {
+      const dx = positions[i].x - playerPos.x;
+      const dy = positions[i].y - playerPos.y;
+      const dz = positions[i].z - playerPos.z;
+      const surface = Math.sqrt(dx * dx + dy * dy + dz * dz) - r;
+      // 距离→层级规则（后台 lod_near/mid/far_dist 可配置）唯一权威：WorldLodAssets.resolveBand
+      const band = lodOn ? A.resolveBand(surface)
+                         : (surface <= MAX_RENDER_DIST ? 'high' : 'none');
+      if (band === 'none') continue;                          // 远界外：不渲染（蓝方块表示"这里有东西"）
+      if (band === 'low' && surface > farLimit) continue;     // 低模缺失组远界封顶 min(far,200)（二期 D）
+      if (band === 'high') { highIdx.push(i); continue; }     // ≤near（或未启用 LOD 时的 ≤200m）
+      if (band === 'mid') {
+        if (midReady) { midIdx.push(i); continue; }
+        if (lowReady) { lowIdx.push(i); continue; }           // 中模缺失 → 低模兜底（既有行为）
+        if (midLoading || rec.heavy) { pendingIdx.push(i); continue; }
+        highIdx.push(i); continue;                            // 中模确认缺失 → 高模回退（既有）
+      }
+      // band === 'low'
+      if (lowReady) { lowIdx.push(i); continue; }
+      if (midReady) { midIdx.push(i); continue; }
+      if (lowLoading || rec.heavy) { pendingIdx.push(i); continue; }
+      highIdx.push(i);                                        // 低模确认缺失 → 高模兜底（既有）
+    }
+    rec.pendingIdx = pendingIdx;
+
+    writeBand(rec, 'high', highIdx, rec.templates, rec.highIms);
+    if (midReady) writeBand(rec, 'mid', midIdx, rec.lod.mid.templates, rec.lod.mid.ims);
+    if (lowReady) writeBand(rec, 'low', lowIdx, rec.lod.low.templates, rec.lod.low.ims);
+
+    const visible = highIdx.length + (midReady ? midIdx.length : 0) + (lowReady ? lowIdx.length : 0);
+    rec.lastVisibleCount = visible;
+  }
+
   function runCull() {
     if (!enabled) {
       cullRaf = requestAnimationFrame(runCull);
@@ -714,7 +766,7 @@
 
     // ★ 统一远界口径（2026-10-11）：**模型只有一档几何时（无 _mid/_lod 变体，含 geometry:*
     //   程序化模型与 Kenney 建筑套件等官方素材），就按「低模」那一档对待**——可见到后台配置的
-    //   lod_far_dist（默认 400m），超出该距离才画方块。
+    //   lod_far_dist，超出该距离才画方块。
     //   旧口径是「无变体组封顶 min(lod_far_dist, 200m)」，与后台"低模带 400m"的语义直接冲突：
     //   Kenney 墙/窗/角柱/屋顶（79 个 GLB，_mid/_lod 各 0 个）在 200m 外就变蓝方块，
     //   而同库用户上传模型（_mid/_lod 齐全）能显示到 400m —— 同一世界两套可见距离。
@@ -729,63 +781,9 @@
     // 未合批对象（加载期占位符/独立模型/geometry:* 程序化模型）视距裁剪
     totalCulled += cullUnmerged(world, playerPos, maxDistSq);
 
-    // 合批组分带（先算带，syncFarBoxes 才能拿到最新的 farLimit 与 pendingIdx）
-    mergedGroups.forEach((rec) => {
-      const positions = rec.instancePositions;
-      // 同源实例尺寸一致，用该模型的外接半径把判定从"锚点"改为"模型表面"
-      const r = B ? B.radiusByUrl(rec.url) : 0;
-      const midReady = !!(rec.lod.mid && rec.lod.mid.ims && rec.lod.mid.ims.length);
-      const lowReady = !!(rec.lod.low && rec.lod.low.ims && rec.lod.low.ims.length);
-      // 远界（2026-10-11 统一）：一律用低模带距离 lod_far_dist。
-      //   低模就绪 → 本来就该按低模带可见；
-      //   低模缺失（本组只有一档几何）→ 按"只有一档 = 低模档"处理，同样到 lod_far_dist，
-      //   不再封顶 200m（否则 Kenney 等无变体素材比有变体素材看得更近，语义自相矛盾）。
-      rec.farLimit = farLimitAll;
-      const farLimit = rec.farLimit;
-
-      // 严格分带（2026-09-14，2026-10-11 修正）：
-      //   只有**真正在下载**（state='loading'）才画占位方块；
-      //   'idle'（尚未探测完成，如 loadVariant 因缺 loader 提前返回、gltfLoader 未就绪）
-      //     必须走高模兜底 —— 旧判据用 `!== 'none'` 把 idle 也算成"加载中"，
-      //     导致这类模型**距离一超过 near(10m) 就整片变方块**，且永不恢复。
-      const midLoading = lodOn && !midReady && A.stateOf(rec.url, 'mid') === 'loading';
-      const lowLoading = lodOn && !lowReady && A.stateOf(rec.url, 'low') === 'loading';
-
-      const highIdx = [];
-      const midIdx = [];
-      const lowIdx = [];
-      const pendingIdx = [];
-      for (let i = 0; i < positions.length; i++) {
-        const dx = positions[i].x - playerPos.x;
-        const dy = positions[i].y - playerPos.y;
-        const dz = positions[i].z - playerPos.z;
-        const surface = Math.sqrt(dx * dx + dy * dy + dz * dz) - r;
-        // 距离→层级规则（后台 lod_near/mid/far_dist 可配置）唯一权威：WorldLodAssets.resolveBand
-        const band = lodOn ? A.resolveBand(surface)
-                           : (surface <= MAX_RENDER_DIST ? 'high' : 'none');
-        if (band === 'none') continue;                          // 远界外：不渲染（蓝方块表示"这里有东西"）
-        if (band === 'low' && surface > farLimit) continue;     // 低模缺失组远界封顶 min(far,200)（二期 D）
-        if (band === 'high') { highIdx.push(i); continue; }     // ≤near（或未启用 LOD 时的 ≤200m）
-        if (band === 'mid') {
-          if (midReady) { midIdx.push(i); continue; }
-          if (lowReady) { lowIdx.push(i); continue; }           // 中模缺失 → 低模兜底（既有行为）
-          if (midLoading) { pendingIdx.push(i); continue; }     // 中模加载中 → 暂不渲染（方块顶替）
-          highIdx.push(i); continue;                            // 中模确认缺失 → 高模回退（既有）
-        }
-        // band === 'low'
-        if (lowReady) { lowIdx.push(i); continue; }
-        if (lowLoading) { pendingIdx.push(i); continue; }       // 低模加载中 → 暂不渲染（方块顶替）
-        highIdx.push(i);                                        // 低模确认缺失 → 高模兜底（既有）
-      }
-      rec.pendingIdx = pendingIdx;
-
-      writeBand(rec, 'high', highIdx, rec.templates, rec.highIms);
-      if (midReady) writeBand(rec, 'mid', midIdx, rec.lod.mid.templates, rec.lod.mid.ims);
-      if (lowReady) writeBand(rec, 'low', lowIdx, rec.lod.low.templates, rec.lod.low.ims);
-
-      const visible = highIdx.length + (midReady ? midIdx.length : 0) + (lowReady ? lowIdx.length : 0);
-      rec.lastVisibleCount = visible;
-      totalCulled += rec.instanceCount - visible;
+    mergedGroups.forEach(rec => {
+      updateBands(world, rec, playerPos);
+      totalCulled += rec.instanceCount - rec.lastVisibleCount;
     });
 
     // 统一远距占位方块：任何"当前无真实渲染"的位置都显示，含合批组被裁剪实例
@@ -851,6 +849,7 @@
   window.WorldInstanceMerger = {
     disable: function () {
       enabled = false;
+      for (const task of preparing.values()) cancelGroup(task);
       stopTimer();
       stopCull();
       const world = findWorld();
@@ -915,18 +914,15 @@
     rescan: scanAndMerge,
     /** 三期（散装 LOD）：某 URL 是否已被合批接管（散装模块据此跳过，避免双渲染竞争） */
     isMergedUrl: function (url) { return mergedGroups.has(url); },
-    /**
-     * 某 URL 的【指定实例】是否已被合批组接管（id 已在 rec.sourceIds 内 = 合批组正在渲染它）。
-     * 修复（2026-09-24）：worldLodStandalone.onModelShown 据此避免给"已由实例渲染"的模型
-     * 挂 __lodCandidatePending —— 那个标记在合批之后挂上就永远没人清理，会让 syncFarBoxes
-     * 重复画深蓝占位方块（红军区实测 364 个方块盖在士兵身上）。
-     */
-    isMergedInstance: function (url, id) {
-      const rec = mergedGroups.get(url);
-      return !!(rec && rec.sourceIds.has(id));
+    isMergedInstance(url, id) {
+      const model = mergedGroups.get(url)?.sources.get(id);
+      return !!model && findWorld()?.generatedBuildings.get(id)?.model === model;
     },
-    /** 严格分带（2026-09-14）：某 URL 是否为合批候选（实例数达阈值，正被 cullUnmerged 预接管） */
-    isCandidateUrl: function (url) { return candidateCounts.get(url) >= MERGE_THRESHOLD; },
+    isCandidateUrl: url => preparing.has(url),
+    cancelPending(model) {
+      const task = preparing.get(model?.userData?.__texOptSource);
+      if (task?.instances.some(i => i.model === model)) cancelGroup(task);
+    },
     /** 把指定模型从合批组排除并恢复独立渲染（供编辑模式选中被合批对象时调用） */
     excludeModel: function (model) {
       const world = findWorld();
@@ -935,7 +931,13 @@
       world.generatedBuildings.forEach((entry, id) => { if (entry.model === model) targetId = id; });
       if (targetId === null) return { ok: false, reason: 'id not found' };
       let targetUrl = null;
-      mergedGroups.forEach((rec, url) => { if (rec.sourceIds.has(targetId)) targetUrl = url; });
+      mergedGroups.forEach((rec, url) => { if (rec.sources.get(targetId) === model) targetUrl = url; });
+      const task = preparing.get(model.userData?.__texOptSource);
+      if (task?.instances.some(i => i.model === model)) {
+        model.userData.__excludeFromMerge = true;
+        cancelGroup(task);
+        return { ok: true, id: targetId };
+      }
       if (!targetUrl) return { ok: false, reason: 'not in merged group' };
       model.userData.__excludeFromMerge = true;  // 防 2 秒后扫描重新合批
       unmergeGroup(world, targetUrl, true, true); // 解散该组（随后立即重建，保留 LOD 资源），源模型全部加回场景
@@ -952,6 +954,8 @@
       });
       return Object.assign({}, stats, {
         enabled: enabled,
+        preparing: preparing.size,
+        warmQueue: warmQueue.size + (warming ? 1 : 0),
         threshold: MERGE_THRESHOLD,
         maxDist: (window.WorldLodAssets && window.WorldLodAssets.isEnabled()) ? bandFar() : MAX_RENDER_DIST,
         lodEnabled: !!(window.WorldLodAssets && window.WorldLodAssets.isEnabled()),

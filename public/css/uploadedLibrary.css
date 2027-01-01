@@ -1,0 +1,113 @@
+/* Uploaded-model browser. The drawer shares the generated-model canvas layout. */
+#panel-content:has(#panel-models.active) {--eg-width:clamp(330px,26.7vw,380px)}
+#nav-models.active .nav-tooltip {display:none}
+#panel-models.active {height:100%;min-height:0}
+#panel-models [hidden],:is(#uploaded-library,#code-shelf) [hidden] {display:none!important}
+:is(#uploaded-library,#code-shelf),.ul-detail,.ul-menu {
+  --ink:#213757;--muted:#60718a;--accent:#4b63d6;--stroke:#dbe2ef;--tint:#e8edff;
+  color:var(--ink);font:13px/1.4 "Segoe UI","Microsoft YaHei",sans-serif;
+}
+:is(#uploaded-library,#code-shelf) {display:flex;flex-direction:column;gap:10px;height:100%;min-width:0}
+:is(#uploaded-library,#code-shelf,.ul-detail,.ul-menu) svg {
+  display:block;width:16px;height:16px;fill:none;stroke:currentColor;
+  stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none;
+}
+:where(:is(#uploaded-library,#code-shelf),.ul-detail,.ul-menu) button {
+  background:white;border:1px solid var(--stroke);color:var(--ink);display:inline-flex;align-items:center;
+  justify-content:center;gap:4px;cursor:pointer;font:inherit;border-radius:7px;padding:6px;min-width:0;
+}
+:is(#uploaded-library,#code-shelf,.ul-detail,.ul-menu) :is(button,select,input):focus-visible {outline:2px solid #728af8;outline-offset:-2px}
+:is(#uploaded-library,#code-shelf,.ul-detail,.ul-menu) button:disabled {opacity:.45;cursor:default}
+:is(#uploaded-library,#code-shelf,.ul-detail,.ul-menu) button:hover:not(:disabled) {border-color:#8d9eef;color:var(--accent)}
+:is(#uploaded-library,#code-shelf,.ul-detail) .ul-primary {background:var(--accent);color:white;border-color:transparent;font-weight:600;padding:7px 12px}
+:is(#uploaded-library,#code-shelf,.ul-detail) .ul-primary:hover:not(:disabled) {background:#364fbf;color:white}
+:is(#uploaded-library,#code-shelf) :is(header,footer,.ul-search,.ul-search label,.ul-categories,.ul-bar,.ul-modes,.ul-select,.ul-bottom,.ul-metrics,.ul-uses) {
+  display:flex;align-items:center;gap:7px;min-width:0;
+}
+:is(#uploaded-library,#code-shelf) header {padding-right:30px;height:32px;flex:none}
+:is(#uploaded-library,#code-shelf) header>svg {width:22px;height:22px;color:var(--accent)}
+:is(#uploaded-library,#code-shelf) h2 {font-size:17px;letter-spacing:.01em}
+:is(#uploaded-library,#code-shelf) .ul-count {font-size:12px;font-weight:600;background:#e4e9f6;color:#526687;border-radius:6px;padding:1px 6px}
+:is(#uploaded-library,#code-shelf) header button {margin-left:auto;padding:5px 12px;font-size:13px}
+#panel-content:has(#panel-models.active) #panel-close-btn {top:16px}
+:is(#uploaded-library,#code-shelf) .ul-search label,:is(#uploaded-library,#code-shelf) .ul-select {
+  flex:1;position:relative;color:var(--muted);background:white;border:1px solid var(--stroke);border-radius:8px;height:35px;
+}
+:is(#uploaded-library,#code-shelf) .ul-search label:focus-within,:is(#uploaded-library,#code-shelf) .ul-select:focus-within {border-color:var(--accent)}
+:is(#uploaded-library,#code-shelf) .ul-search label>svg {margin-left:10px}
+:is(#uploaded-library,#code-shelf) .ul-search input {flex:1;background:transparent;border:0;padding:0 8px 0 0;height:100%;min-width:0;outline:none;font:inherit;color:inherit}
+:is(#uploaded-library,#code-shelf) .ul-search input::placeholder {color:#8190a5}
+:is(#uploaded-library,#code-shelf) .ul-refresh {width:35px;height:35px;color:#4c6085}
+:is(#uploaded-library,#code-shelf) .ul-categories {gap:4px;flex:none}
+:is(#uploaded-library,#code-shelf) .ul-category {flex:1;padding:6px 0;font-size:12px;border:none;background:none;color:#50607d;white-space:nowrap}
+:is(#uploaded-library,#code-shelf) .ul-category:hover {background:#e9eef9}
+:is(#uploaded-library,#code-shelf) .ul-category[aria-pressed=true] {background:var(--tint);color:#354fc2;font-weight:650}
+:is(#uploaded-library,#code-shelf) .ul-bar {gap:6px}
+:is(#uploaded-library,#code-shelf) .ul-select {height:31px;gap:0}
+:is(#uploaded-library,#code-shelf) .ul-select:nth-child(2) {flex:1.25}
+:is(#uploaded-library,#code-shelf) .ul-select svg {position:absolute;width:14px;height:14px;left:7px;pointer-events:none}
+:is(#uploaded-library,#code-shelf) .ul-select svg:last-child {left:auto;right:4px}
+:is(#uploaded-library,#code-shelf) select {appearance:none;border:0;padding:0 17px 0 24px;background:none;width:100%;height:100%;color:#405172;cursor:pointer;font:12px "Segoe UI","Microsoft YaHei",sans-serif;text-overflow:ellipsis}
+:is(#uploaded-library,#code-shelf) .ul-modes {background:#e6ebf5;border-radius:7px;padding:2px;gap:1px}
+:is(#uploaded-library,#code-shelf) .ul-modes button {padding:5px;border:0;background:none;color:#60728e;border-radius:5px}
+:is(#uploaded-library,#code-shelf) .ul-modes button[aria-pressed=true] {color:var(--accent);background:#fff;box-shadow:0 1px 4px #253e7526}
+:is(#uploaded-library,#code-shelf) .ul-results {
+  display:grid;flex:1;min-height:0;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:max-content;
+  align-content:start;gap:10px;overflow-y:auto;overscroll-behavior:contain;
+  scrollbar-width:thin;scrollbar-color:#c5cee2 transparent;
+}
+:is(#uploaded-library,#code-shelf) .ul-card {
+  display:flex;flex-direction:column;position:relative;background:white;min-width:0;
+  border:1px solid var(--stroke);border-radius:11px;overflow:hidden;box-shadow:0 2px 4px #34405c07;
+}
+:is(#uploaded-library,#code-shelf) .ul-card:is(:hover,:focus-within) {border-color:#94a5ed}
+:is(#uploaded-library,#code-shelf) .ul-thumb {
+  border:none;border-radius:0;position:relative;overflow:hidden;display:block;aspect-ratio:1.49;flex:none;
+  width:100%;padding:0;background:radial-gradient(ellipse at 45% 32%,#fcfdff,#edf1f9 68%,#e3eaf5);cursor:zoom-in;
+}
+:is(#uploaded-library,#code-shelf) .ul-image {position:absolute;inset:0;pointer-events:none}
+:is(#uploaded-library,#code-shelf) .ul-thumb.dragging {opacity:.5}
+:is(#uploaded-library,#code-shelf) .ul-format {
+  position:absolute;top:6px;left:6px;color:#566781;font-size:10px;line-height:16px;padding:0 5px;
+  font-weight:600;background:#ffffffde;border:1px solid #e3e8f2;border-radius:5px;pointer-events:none;
+}
+:is(#uploaded-library,#code-shelf) .ul-more {position:absolute;top:5px;right:5px;padding:4px;background:#fffffff5;border-radius:6px;border-color:#e2e7f1}
+:is(#uploaded-library,#code-shelf) .ul-more svg {stroke-width:3}
+:is(#uploaded-library,#code-shelf) .ul-meta {display:grid;grid-template-columns:minmax(0,1fr);padding:7px 9px 8px;gap:5px;min-width:0}
+:is(#uploaded-library,#code-shelf) .ul-name {padding:0;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;font-size:13px;font-weight:600;border:0;border-radius:0}
+:is(#uploaded-library,#code-shelf) .ul-metrics {gap:4px;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+:is(#uploaded-library,#code-shelf) .ul-metrics svg {width:13px;height:13px;color:#8091ac}
+:is(#uploaded-library,#code-shelf) .ul-uses {margin-left:auto;gap:3px}
+:is(#uploaded-library,#code-shelf) .ul-bottom {justify-content:space-between;gap:2px}
+:is(#uploaded-library,#code-shelf) .ul-add {background:var(--tint);border:0;color:#354fc2;font-size:12px;font-weight:600;padding:5px 8px;flex:none;gap:2px}
+:is(#uploaded-library,#code-shelf) .ul-add svg {width:13px;height:13px;stroke-width:2.2}
+:is(#uploaded-library,#code-shelf) .ul-add:hover:not(:disabled) {background:var(--accent);color:white}
+.ul-status {
+  display:inline-flex;align-items:center;gap:4px;border-radius:5px;background:#eef1f6;color:#67768c;white-space:nowrap;
+  padding:3px 6px;font-size:11px;font-weight:600;justify-self:start;
+}
+.ul-status:before {content:"";width:5px;height:5px;border-radius:50%;background:currentColor;flex:none}
+.ul-status[data-state=light] {color:#167455;background:#e4f6ed}
+.ul-status[data-state=lod] {color:#2363a8;background:#e7f2ff}
+.ul-status[data-state=decimated] {color:#724cba;background:#f1ebff}
+.ul-status[data-state=heavy] {color:#8d5a09;background:#fff3d7}
+.ul-status[data-state=optimize],.ul-status[data-state=missing],.ul-status[data-state=empty] {color:#ad482b;background:#ffebe3}
+:is(#uploaded-library,#code-shelf) .ul-compact {grid-template-columns:minmax(0,1fr);gap:7px}
+:is(#uploaded-library,#code-shelf) .ul-compact .ul-card {flex-direction:row}
+:is(#uploaded-library,#code-shelf) .ul-compact .ul-thumb {width:31%;aspect-ratio:auto}
+:is(#uploaded-library,#code-shelf) .ul-compact .ul-meta {flex:1}
+:is(#uploaded-library,#code-shelf) .ul-compact .ul-name {padding-right:24px}
+:is(#uploaded-library,#code-shelf) footer {flex:none;gap:7px;border-top:1px solid var(--stroke);padding-top:9px;font-size:12px;color:#586a86}
+:is(#uploaded-library,#code-shelf) footer:empty {display:none}
+:is(#uploaded-library,#code-shelf) .ul-total {margin-right:auto}
+:is(#uploaded-library,#code-shelf) footer input {appearance:textfield;width:36px;height:30px;border:1px solid var(--stroke);border-radius:6px;text-align:center;color:var(--ink)}
+:is(#uploaded-library,#code-shelf) footer input::-webkit-inner-spin-button {appearance:none}
+.ul-empty {grid-column:1/-1;text-align:center;color:#647590;padding:48px 10px}
+:is(#uploaded-library,#code-shelf) .ul-empty svg {width:34px;height:34px;margin:0 auto 12px;opacity:.55}
+:is(#uploaded-library,#code-shelf) .ul-empty button {margin-top:10px}
+@media(max-width:1260px) {
+  :is(#uploaded-library,#code-shelf) .ul-results {gap:7px}
+  :is(#uploaded-library,#code-shelf) .ul-meta {padding:6px}
+  :is(#uploaded-library,#code-shelf) .ul-category {font-size:11px}
+  :is(#uploaded-library,#code-shelf) .ul-add {padding:4px 6px}
+}

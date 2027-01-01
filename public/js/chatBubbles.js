@@ -109,7 +109,7 @@ const NearbyBubbles = {
     el.className = 'nb-bubble';
     const nameEl = document.createElement('span');
     nameEl.className = 'nb-name';
-    nameEl.textContent = (name || '玩家') + ':';
+    nameEl.textContent = (name || PlayerText.t("玩家")) + ':';
     const textEl = document.createElement('span');
     textEl.textContent = String(text).slice(0, 200);
     el.appendChild(nameEl);

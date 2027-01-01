@@ -1,84 +1,115 @@
 /**
- * worldInteractions —— 真人交互前端（AI World Brain · Phase 6 · 用户拍板②）
+ * 主世界的玩法面板、任务追踪和 F 键交互。
  * 济宁米多信息科技有限公司 版权所有 · 888@miduo100.com / 15660440944
- * ------------------------------------------------------------------
- * 能力（world.js 零改动，独立旁路模块）：
- *   ① 走近交互点（world_interactions）显示「按 F 互动」提示，F 键触发 POST /api/gameplay/interact
- *      —— 服务端判定口径与 Agent 完全一致（同一 findNearby + reachable）；
- *   ② 任务面板（T 键 / 右上按钮）：领取公开任务、查看我的任务进度、兑换码入背包（方案 A 闭环）；
- *   ③ 活动面板：可加入的活动（announced/running）一键加入；
- *   ④ 真人 reach_region / reach_position：移动时节流 POST /api/gameplay/tasks/evaluate，
- *      服务端从 websocket 实时位置判定（事件驱动，零 LLM）。
- * 诊断口：window.WorldInteractions._diag()
+ * 只展示后台已发布的任务。位置用于指路和触发检查，进度以服务器判定为准。
  */
 (function () {
   'use strict';
 
-  const VERSION = 'p6-1';
-  const POLL_MS = 1500;
-  const EVAL_MIN_GAP_MS = 4000;
+  const VERSION = 'tasks-2';
+  const POLL_MS = 2000;
+  const EVAL_MIN_GAP_MS = 1400;
   const PROMPT_RADIUS = 30;
-
   const state = {
-    started: false, lastPollAt: 0, lastEvalAt: 0,
+    started: false, lastPollAt: 0, lastEvalAt: 0, polling: false, pollAgain: false, loaded: false,
     nearby: [], nearest: null, tasks: [], mine: [], activities: [],
-    panelOpen: false, lastResult: null, errors: 0,
+    panelOpen: false, tab: 'tasks', tracked: null, lastResult: null, errors: 0,
+    interacting: false, busy: false, loadError: false, revision: 0,
   };
+  const tr = (zh, en) => PlayerText.locale() === 'en-US' ? en : zh;
+  const taskText = value => esc(PlayerText.content('task', value));
+  const step = task => task.objectives[task.objective_index];
+  const active = task => task.status === 'active' && step(task);
+  const rewardPending = task => task.status === 'completed' && task.reward && !task.reward_granted;
+  const tracked = task => String(task.id) === state.tracked;
+  const distance = (pos, obj) => Math.hypot(pos.x - obj.x, pos.z - obj.z);
+  const inRange = (pos, obj) => pos && distance(pos, obj) <= obj.radius;
 
-  // ── DOM（全注入，不改 index.html 结构）────────────────────────────────
-  let promptEl = null, panelEl = null, toastEl = null;
+  let promptEl, panelEl, toastEl, fab, tracker, listEl, codeEl;
+  let lastListKey = '';
+  let guides = [];
 
   function ensureDom() {
-    if (document.getElementById('wi-prompt')) return;
-    const style = document.createElement('style');
-    style.textContent = [
-      '#wi-prompt{position:fixed;left:50%;bottom:18%;transform:translateX(-50%);z-index:880;',
-      'background:rgba(10,18,30,.82);color:#fff;padding:10px 18px;border-radius:10px;font-size:14px;',
-      'border:1px solid rgba(120,180,255,.45);display:none;pointer-events:none;backdrop-filter:blur(4px)}',
-      '#wi-prompt b{color:#7fd0ff;margin-right:8px}',
-      '#wi-panel{position:fixed;top:70px;right:14px;width:340px;max-height:72vh;overflow:auto;z-index:880;',
-      'background:rgba(8,14,24,.92);color:#e8eef8;border-radius:12px;border:1px solid rgba(120,180,255,.35);',
-      'padding:14px;font-size:13px;display:none;box-shadow:0 8px 30px rgba(0,0,0,.45)}',
-      '#wi-panel h3{margin:6px 0 8px;font-size:14px;color:#9fd4ff}',
-      '#wi-panel .wi-item{border:1px solid rgba(255,255,255,.12);border-radius:8px;padding:8px;margin-bottom:8px}',
-      '#wi-panel button{background:#2b6cb0;border:none;color:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:12px;margin-right:6px}',
-      '#wi-panel button.sec{background:#374151}',
-      '#wi-panel input{width:100%;box-sizing:border-box;border-radius:6px;border:1px solid #456;background:#0b1420;color:#fff;padding:5px;margin:4px 0}',
-      '#wi-toast{position:fixed;left:50%;top:14%;transform:translateX(-50%);z-index:885;background:rgba(20,40,30,.95);',
-      'color:#d8ffe8;padding:10px 16px;border-radius:10px;border:1px solid rgba(120,255,180,.4);display:none;max-width:70vw;font-size:13px}',
-      '#wi-fab{position:fixed;top:70px;right:14px;z-index:880;background:rgba(10,20,35,.85);color:#cfe8ff;',
-      'border:1px solid rgba(120,180,255,.4);border-radius:20px;padding:6px 12px;cursor:pointer;font-size:12px}',
-    ].join('');
-    document.head.appendChild(style);
-
-    promptEl = document.createElement('div');
+    promptEl = document.createElement('button');
     promptEl.id = 'wi-prompt';
-    document.body.appendChild(promptEl);
+    promptEl.type = 'button';
+    promptEl.hidden = true;
+    promptEl.addEventListener('click', e => { e.stopPropagation(); doInteract(); });
 
     toastEl = document.createElement('div');
     toastEl.id = 'wi-toast';
-    document.body.appendChild(toastEl);
+    toastEl.hidden = true;
+    toastEl.setAttribute('role', 'status');
+    toastEl.addEventListener('click', () => { toastEl.hidden = true; });
 
-    const fab = document.createElement('button');
+    fab = document.createElement('button');
     fab.id = 'wi-fab';
-    fab.textContent = '🎮 玩法 (T)';
+    fab.innerHTML = '<span class="wpb-icon" aria-hidden="true">🎮 </span><span></span>';
+    PlayerText.bind(fab.lastElementChild, '玩法 (T)');
+    fab.setAttribute('aria-controls', 'wi-panel');
+    fab.setAttribute('aria-expanded', 'false');
     fab.addEventListener('click', togglePanel);
-    document.body.appendChild(fab);
 
-    // 接入后台 UI 控件配置（ui_controls.wi_fab）
-    // 本按钮动态创建，晚于 uiControlManager.init() 的首次应用，必须在这里补一次
-    if (window.uiControlManager && typeof window.uiControlManager.applyControl === 'function') {
-      window.uiControlManager.applyControl('wi_fab', fab);
-    }
+    tracker = document.createElement('div');
+    tracker.id = 'wi-tracker';
+    tracker.hidden = true;
+    tracker.innerHTML = '<button type="button" class="wi-target"><strong></strong><span></span></button>' +
+      '<button type="button" class="wi-close">×</button>';
+    tracker.firstElementChild.onclick = () => { state.tab = 'tasks'; togglePanel(); listEl.scrollTop = 0; };
+    tracker.lastElementChild.onclick = () => { state.tracked = null; tracker.hidden = true; };
 
-    panelEl = document.createElement('div');
+    // 面板结构只建一次，刷新列表或切换语言时不打断兑换码输入。
+    panelEl = document.createElement('section');
     panelEl.id = 'wi-panel';
-    document.body.appendChild(panelEl);
+    panelEl.hidden = true;
+    panelEl.setAttribute('aria-labelledby', 'wi-title');
+    panelEl.innerHTML =
+      '<header><h2 id="wi-title"></h2><button class="wi-close" data-action="close">×</button></header>' +
+      '<nav><button data-tab="tasks"></button><button data-tab="activities"></button><button data-tab="redeem"></button></nav>' +
+      '<div id="wi-list"></div>' +
+      '<form id="wi-redeem" hidden><label for="wi-code"></label><input id="wi-code" autocomplete="off" spellcheck="false"><button></button></form>';
+    listEl = panelEl.querySelector('#wi-list');
+    codeEl = panelEl.querySelector('#wi-code');
+    panelEl.addEventListener('click', panelClick);
+    codeEl.addEventListener('keydown', e => e.stopPropagation());
+    panelEl.querySelector('form').onsubmit = e => { e.preventDefault(); redeem(); };
+    document.body.append(promptEl, toastEl, fab, tracker, panelEl);
+    window.uiControlManager?.applyControl?.('wi_fab', fab);
+    localize();
+    window.addEventListener('resize', placePanel);
+    window.visualViewport?.addEventListener('resize', placePanel);
+    if (window.ResizeObserver) new ResizeObserver(placePanel).observe(panelEl);
+    window.addEventListener('genesis:locale', () => {
+      lastListKey = '';
+      localize();
+      renderPanel();
+      updateGuidance(myPos());
+    });
+  }
+
+  function localize() {
+    panelEl.querySelector('#wi-title').textContent = tr('玩法', 'Activities');
+    panelEl.querySelector('[data-tab="tasks"]').textContent = tr('任务', 'Quests');
+    panelEl.querySelector('[data-tab="activities"]').textContent = tr('活动', 'Events');
+    panelEl.querySelector('[data-tab="redeem"]').textContent = tr('兑换码', 'Redeem');
+    panelEl.querySelector('label').textContent = tr('输入兑换码', 'Enter your code');
+    codeEl.placeholder = PlayerText.t('粘贴兑换码（AI 赠送/活动奖励）');
+    panelEl.querySelector('form button').textContent = PlayerText.t('兑入背包');
+    panelEl.querySelector('.wi-close').title = PlayerText.t('关闭 (T)');
+    tracker.lastElementChild.title = tr('停止追踪', 'Stop tracking');
+    for (const button of [panelEl.querySelector('.wi-close'), tracker.lastElementChild]) {
+      button.setAttribute('aria-label', button.title);
+    }
+    toastEl.title = tr('点击关闭', 'Click to dismiss');
   }
 
   // ── 工具 ─────────────────────────────────────────────────────────────
   function token() { return localStorage.getItem('token') || ''; }
-  function loggedIn() { return !!token(); }
+  let rejectedToken = null;
+  function loggedIn() {
+    const current = token();
+    return !!current && current !== rejectedToken && !window.GAME_STATE?.isGuest;
+  }
   function myPos() {
     try {
       const p = window.player && window.player.position;
@@ -90,189 +121,459 @@
     const opt = { method: method || 'GET', headers: { 'Content-Type': 'application/json' } };
     if (token()) opt.headers['Authorization'] = 'Bearer ' + token();
     if (body) opt.body = JSON.stringify(body);
-    const r = await fetch(path, opt);
-    let j = {};
-    try { j = await r.json(); } catch (e) { /* 空 body */ }
+    let r, j;
+    try {
+      r = await fetch(path, opt);
+      j = await r.json();
+    } catch {
+      return { status: 0, ok: false, data: { error: tr('连接失败，请稍后重试。', 'Connection failed. Try again later.') } };
+    }
+    if (!r.ok && j) {
+      if (j.reason) j.reason = PlayerText.message(j.reason, j.code);
+      if (j.error) j.error = PlayerText.message(j.error, j.code);
+    }
     return { status: r.status, ok: r.ok, data: j };
   }
 
-  function toast(html, ms) {
+  function toast(html, ms = 4200) {
     if (!toastEl) return;
     toastEl.innerHTML = html;
-    toastEl.style.display = 'block';
+    toastEl.hidden = false;
     clearTimeout(toastEl._t);
-    toastEl._t = setTimeout(() => { toastEl.style.display = 'none'; }, ms || 4200);
+    toastEl._t = setTimeout(() => { toastEl.hidden = true; }, ms);
   }
 
-  // ── 轮询：附近交互点 / 公开任务 / 我的活动 ────────────────────────────
-  async function poll() {
-    if (!loggedIn() && !state.nearby.length && state.lastPollAt) return; // 游客也轮询（可看）
+  // 读请求串行调度。任务写入成功后丢弃在途的旧快照，再读取一次。
+  async function poll(force = false) {
+    if (state.polling) { if (force) state.pollAgain = true; return; }
     const pos = myPos();
     if (!pos) return;
+    const revision = state.revision;
+    const session = token();
+    state.polling = true;
     state.lastPollAt = Date.now();
     try {
-      const r = await api('/api/gameplay/nearby?x=' + pos.x + '&z=' + pos.z);
-      if (r.ok) {
-        state.nearby = (r.data.interactions || []).filter((i) => i.distance <= Math.min(i.radius, PROMPT_RADIUS));
-        state.tasks = r.data.tasks || [];
-        state.activities = r.data.activities || [];
-      }
-      if (loggedIn()) {
-        const m = await api('/api/gameplay/tasks/mine');
-        if (m.ok) state.mine = m.data.tasks || [];
-      }
-    } catch (e) { state.errors++; }
-    renderPrompt();
-    if (state.panelOpen) renderPanel();
+      const [near, mine] = await Promise.all([
+        api('/api/gameplay/nearby?x=' + pos.x + '&z=' + pos.z),
+        loggedIn() ? api('/api/gameplay/tasks/mine') : null,
+      ]);
+      if (revision !== state.revision) return;
+      if (session !== token()) { state.pollAgain = true; return; }
+      if (mine && [401, 403].includes(mine.status)) rejectedToken = session;
+      else if (mine && !mine.ok) throw new Error('gameplay');
+      if (!near.ok) throw new Error('gameplay');
+      state.nearby = (near.data.interactions || []).filter(i =>
+        i.distance <= Math.min(i.radius, PROMPT_RADIUS)).sort((a,b) => a.distance - b.distance);
+      state.mine = mine?.data.tasks || [];
+      const taken = new Set(state.mine.map(t => String(t.id)));
+      state.tasks = (near.data.tasks || []).filter(t => !taken.has(String(t.id)));
+      state.activities = near.data.activities || [];
+      if (!state.mine.some(t => tracked(t) && active(t))) state.tracked = null;
+      state.loaded = true;
+      state.loadError = false;
+    } catch (e) {
+      state.errors++;
+      state.loadError = true;
+    } finally {
+      state.polling = false;
+      if (state.pollAgain) { state.pollAgain = false; poll(); }
+    }
+    renderPanel();
+    updateGuidance(myPos());
   }
 
-  function renderPrompt() {
-    if (!promptEl) return;
-    if (!state.nearby.length) { promptEl.style.display = 'none'; state.nearest = null; return; }
-    const t = state.nearby.slice().sort((a, b) => a.distance - b.distance)[0];
-    state.nearest = t;
-    promptEl.innerHTML = '<b>F</b>' + esc(t.label || t.key || '互动') +
-      ' <span style="opacity:.6">(' + t.distance + 'm)</span>';
-    promptEl.style.display = 'block';
+  // 镜头朝前时箭头指向屏幕上方。只在前端计算两点的水平直线距离。
+  function heading() {
+    const cam = window.gameWorld?.camera;
+    if (!cam?.getWorldDirection || !window.THREE) return null;
+    const f = cam.getWorldDirection(new THREE.Vector3());
+    return Math.hypot(f.x, f.z) > 0.001 ? f : null;
+  }
+
+  function bearing(pos, obj, f) {
+    const m = distance(pos, obj);
+    let label = '';
+    if (m <= obj.radius) label = tr('已到达', 'In range');
+    else if (f) {
+      const x = obj.x - pos.x, z = obj.z - pos.z;
+      const angle = Math.atan2(f.x * z - f.z * x, f.x * x + f.z * z);
+      const i = (Math.round(angle * 4 / Math.PI) + 8) % 8;
+      label = '↑↗→↘↓↙←↖'[i] + ' ' +
+        tr(['前方','右前方','右侧','右后方','后方','左后方','左侧','左前方'],
+           ['Ahead','Ahead right','Right','Back right','Behind','Back left','Left','Ahead left'])[i];
+    }
+    return (label ? label + ' · ' : '') + m.toFixed(m < 10 ? 1 : 0) + ' m';
+  }
+
+  function updateGuidance(pos) {
+    if (!pos || !promptEl) return;
+    const target = state.mine.find(t => active(t) && tracked(t));
+    tracker.hidden = !target || state.panelOpen;
+    const showGuides = state.panelOpen && state.tab === 'tasks';
+    const forward = !tracker.hidden || showGuides ? heading() : null;
+    if (!tracker.hidden) {
+      const obj = step(target);
+      setText(tracker.querySelector('strong'), (target.objective_index + 1) + '/' + target.objectives.length +
+        ' · ' + PlayerText.content('task', obj.label));
+      setText(tracker.querySelector('span'), bearing(pos, obj, forward) + ' · ' +
+        (obj.type === 'inspect'
+          ? (inRange(pos, obj) ? tr('按 F 或点查看', 'Press F or tap Inspect') : tr('靠近后查看', 'Inspect up close'))
+          : tr('到达自动完成', 'Reach to complete')));
+    }
+    if (showGuides) {
+      for (const { obj, el, button } of guides) {
+        setText(el, bearing(pos, obj, forward));
+        if (button) button.disabled = state.busy || !inRange(pos, obj);
+      }
+    }
+
+    // 已领取任务的当前查看点优先于普通互动，多个目标重叠时优先追踪项。
+    let inspect;
+    for (const t of state.mine) {
+      if (!active(t) || step(t).type !== 'inspect' || !inRange(pos, step(t))) continue;
+      if (tracked(t)) { inspect = t; break; }
+      if (!inspect || distance(pos, step(t)) < distance(pos, step(inspect))) inspect = t;
+    }
+    const t = state.nearest = inspect
+      ? { key: 'inspect-' + inspect.id, task: inspect, label: step(inspect).label }
+      : state.nearby[0] || null;
+    promptEl.hidden = !t;
+    if (!t) return;
+    const label = t.task ? tr('查看 · ', 'Inspect · ') + PlayerText.content('task', t.label)
+      : (PlayerText.content('interaction', t.label) || t.key || PlayerText.t('互动')) + ' (' + t.distance + ' m)';
+    if (promptEl.dataset.label !== label) {
+      promptEl.dataset.label = label;
+      promptEl.innerHTML = '<b>F</b>' + esc(label);
+    }
+  }
+
+  function setText(el, text) {
+    if (el.textContent !== text) el.textContent = text;
   }
 
   // ── F 键交互（2026-10-29 由 E 统一到 F）──────────────────────────────
   async function doInteract() {
     const t = state.nearest;
-    if (!t) return;
+    if (!t || state.interacting) return;
+    if (t.task) return inspectTask(t.task.id, Number(t.task.objective_index));
     const pos = myPos() || { x: 0, z: 0 };
-    if (!loggedIn()) { toast('⚠️ 请先登录后再互动（右上角登录）'); return; }
-    const r = await api('/api/gameplay/interact', 'POST',
-      { interactionKey: t.key, x: pos.x, z: pos.z, regionKey: t.regionKey || undefined });
+    if (!loggedIn()) { toast('⚠️ ' + PlayerText.t("请先登录后再互动（右上角登录）")); return; }
+    let r;
+    state.interacting = true;
+    try {
+      r = await api('/api/gameplay/interact', 'POST',
+        { interactionId: t.id, interactionKey: t.key, x: pos.x, z: pos.z, regionKey: t.regionKey || undefined });
+    } catch (_) {
+      toast(PlayerText.t("交互请求失败，请稍后重试。"));
+      return;
+    } finally {
+      state.interacting = false;
+    }
     state.lastResult = { at: Date.now(), kind: 'interact', data: r.data };
-    if (!r.ok) { toast('❌ ' + esc((r.data && (r.data.reason || r.data.error)) || '交互失败')); return; }
-    let html = '✅ 与「' + esc(t.label || t.key) + '」互动成功';
+    if (!r.ok) { toast('❌ ' + esc((r.data && (r.data.reason || r.data.error)) || PlayerText.t("交互失败"))); return; }
+    const label = t.label ? PlayerText.contentHtml('interaction', t.label) : esc(t.key);
+    let html = '✅ ' + PlayerText.t("与「") + label + PlayerText.t("」互动成功");
+    const inspection = r.data.interaction?.type === 'inspect' && PlayerText.content('interaction', r.data.notice);
+    if (inspection) {
+      html = '<b>' + label + '</b><span class="wi-inspect">' + PlayerText.contentHtml('interaction', r.data.notice) + '</span>';
+    }
     if (r.data.reward) {
-      if (r.data.reward.deduped) html += '<br>🎁 该奖励已领取过（幂等，不重复发）';
-      else if (r.data.reward.code) html += '<br>🎁 获得兑换码：<b style="color:#ffd97f">' + esc(r.data.reward.code) + '</b>（可在玩法面板兑换进背包，或送给朋友）';
-      else html += '<br>🎁 已登记奖励';
+      if (r.data.reward.deduped) html += '<br>🎁 ' + PlayerText.t("该奖励已领取过（幂等，不重复发）");
+      else if (r.data.reward.code) html += '<br>🎁 ' + PlayerText.t("获得兑换码：") + '<b style="color:#ffd97f">' + esc(r.data.reward.code) + '</b>' + PlayerText.t("（可在玩法面板兑换进背包，或送给朋友）");
+      else html += '<br>🎁 ' + PlayerText.t("已登记奖励");
     }
     const pr = r.data.quest && r.data.quest.progressed && r.data.quest.progressed.find((x) => x.done);
-    if (pr) html += '<br>📜 任务「' + esc(pr.title) + '」已完成！';
-    toast(html, 6000);
-    poll();
+    if (pr) html += '<br>📜 ' + PlayerText.t("任务「") + esc(PlayerText.content('task', pr.title)) + PlayerText.t("」已完成！");
+    toast(html, inspection ? Math.max(8000, inspection.length * 140) : 6000);
+    poll(true);
   }
 
-  // ── 面板 ─────────────────────────────────────────────────────────────
+  function placePanel() {
+    if (!state.panelOpen) return;
+    // 玩法按钮可由后台移到任意角落。优先贴近按钮，在可见视口内翻转和限高。
+    const rect = fab.getBoundingClientRect();
+    const view = window.visualViewport;
+    const width = view?.width || window.innerWidth;
+    const height = view?.height || window.innerHeight;
+    const left = view?.offsetLeft || 0, top = view?.offsetTop || 0;
+    const above = rect.top - top - 8, below = top + height - rect.bottom - 8;
+    const flip = above > below;
+    const room = Math.max(above, below);
+    const maxHeight = Math.min(630, (room < 290 ? height : room) - 16);
+    panelEl.style.maxHeight = Math.max(100, maxHeight) + 'px';
+    panelEl.style.width = Math.min(390, width - 20) + 'px';
+    const x = rect.left < left + width / 2 ? rect.left : rect.right - panelEl.offsetWidth;
+    const y = flip ? rect.top - 8 - panelEl.offsetHeight : rect.bottom + 8;
+    panelEl.style.left = Math.max(left + 10, Math.min(x, left + width - panelEl.offsetWidth - 10)) + 'px';
+    panelEl.style.top = Math.max(top + 8, Math.min(y, top + height - panelEl.offsetHeight - 8)) + 'px';
+  }
+
   function togglePanel() {
     state.panelOpen = !state.panelOpen;
-    panelEl.style.display = state.panelOpen ? 'block' : 'none';
+    panelEl.hidden = !state.panelOpen;
+    fab.setAttribute('aria-expanded', String(state.panelOpen));
     if (state.panelOpen) {
-      // 面板跟着「玩法」按钮走：按钮位置可在后台 UI 控件管理里改，写死的 CSS 坐标会错位
-      try {
-        const btn = document.getElementById('wi-fab');
-        if (btn) {
-          const r = btn.getBoundingClientRect();
-          panelEl.style.top = Math.round(r.bottom + 6) + 'px';
-          panelEl.style.right = Math.max(8, Math.round(window.innerWidth - r.right)) + 'px';
-          panelEl.style.left = 'auto';
-          panelEl.style.bottom = 'auto';
-        }
-      } catch (e) { /* 定位失败不影响打开 */ }
-      poll(); renderPanel();
+      renderPanel();
+      placePanel();
+      if (state.tab === 'tasks' && state.mine.some(rewardPending)) {
+        listEl.scrollTop = 0;
+        listEl.querySelector('[data-action="reward"]')?.focus({ preventScroll: true });
+      }
+      poll(true);
     }
+    updateGuidance(myPos());
+  }
+
+  function panelClick(e) {
+    const button = e.target.closest('button');
+    if (!button) return;
+    const { tab, action, id, index } = button.dataset;
+    if (tab) {
+      state.tab = tab;
+      listEl.scrollTop = 0;
+    } else if (action === 'close') return togglePanel();
+    else if (action === 'claim') return claim(id);
+    else if (action === 'reward') return taskRequest('reward', id);
+    else if (action === 'inspect') return inspectTask(id, Number(index));
+    else if (action === 'join') return joinAct(id);
+    else if (action === 'track') {
+      state.tracked = state.tracked === id ? null : id;
+      if (state.tracked) listEl.scrollTop = 0;
+    } else return;
+    renderPanel();
+    updateGuidance(myPos());
+    placePanel();
+  }
+
+  function rewardRow(t) {
+    if (!t.reward) return '';
+    const label = esc(PlayerText.content('reward', t.reward.label));
+    const action = rewardPending(t)
+      ? '<button data-action="reward" data-id="' + esc(t.id) + '">' + tr('领取奖励', 'Claim reward') + '</button>'
+      : t.reward_granted ? '<strong>✓ ' + tr('已入背包', 'Claimed') + '</strong>' : '';
+    return '<div class="wi-reward"><span>' + tr('完成奖励', 'Reward') + ' · ' + label + ' × 1</span>' + action + '</div>';
+  }
+
+  function taskCard(t, targets) {
+    const done = t.status === 'completed', mine = done || active(t);
+    const idx = Number(t.objective_index) || 0;
+    const count = t.objectives.length;
+    const tag = done ? tr('已完成', 'Complete') : mine
+      ? tr('已完成 ', 'Progress ') + idx + '/' + count
+      : tr(count + ' 步', count + (count === 1 ? ' step' : ' steps'));
+    const steps = t.objectives.map((o, i) => {
+      const known = i < idx || done, current = i === idx && !done;
+      const inspect = o.type === 'inspect';
+      const notice = known && t.state?.notices?.[i];
+      let guide = '';
+      if (current) {
+        targets.push(o);
+        guide = '<div class="wi-guide"><strong class="wi-bearing"></strong>';
+        if (mine && inspect) guide += '<button disabled data-action="inspect" data-id="' + esc(t.id) +
+          '" data-index="' + idx + '">' + tr('查看 (F)', 'Inspect (F)') + '</button>';
+        guide += '</div>';
+      }
+      return '<li class="' + (known ? 'past' : current ? 'current' : '') + '">' +
+        '<span class="wi-num">' + (known ? '✓' : i + 1) + '</span><div>' +
+        '<strong>' + taskText(o.label) + '</strong>' +
+        '<small>' + (inspect ? tr('靠近后按 F 或点击查看', 'Press F or tap Inspect nearby') :
+          tr('到达自动完成', 'Reach to complete')) + '</small>' +
+        '<small>X ' + esc(o.x) + '　Z ' + esc(o.z) + ' · ' + tr('半径 ', 'Radius ') + esc(o.radius) + ' m</small>' +
+        guide + (notice ? '<p class="wi-note">' + taskText(notice) + '</p>' : '') + '</div></li>';
+    }).join('');
+    const action = done ? '' : mine
+      ? '<button class="wi-secondary" data-action="track" data-id="' + esc(t.id) + '">' +
+        (tracked(t) ? tr('停止追踪', 'Stop tracking') : tr('追踪任务', 'Track quest')) + '</button>'
+      : '<button data-action="claim" data-id="' + esc(t.id) + '">' +
+        (loggedIn() ? tr('领取并追踪', 'Accept & track') : tr('登录后领取', 'Sign in to accept')) + '</button>';
+    return '<article class="wi-item' + (tracked(t) ? ' tracked' : '') + '">' +
+      '<div class="wi-head"><h4>' + taskText(t.title) + '</h4><span>' + tag + '</span></div>' +
+      (t.description ? '<p>' + taskText(t.description) + '</p>' : '') +
+      rewardRow(t) +
+      '<ol>' + steps + '</ol>' + action + '</article>';
+  }
+
+  function taskList(targets) {
+    const running = state.mine.filter(active).sort((a,b) => Number(tracked(b)) - Number(tracked(a)));
+    const pending = state.mine.filter(rewardPending);
+    const done = state.mine.filter(t => t.status === 'completed' && !rewardPending(t));
+    const group = (title, tasks) => tasks.length
+      ? '<h3>' + title + ' <span>' + tasks.length + '</span></h3>' + tasks.map(t => taskCard(t, targets)).join('') : '';
+    if (!running.length && !state.tasks.length && !done.length && !pending.length) {
+      return '<div class="wi-empty"><strong>' + tr('暂无任务', 'No quests yet') + '</strong>' +
+        tr('新任务发布后会显示在这里。', 'New quests will appear here when published.') + '</div>';
+    }
+    return group(tr('待领奖', 'Rewards ready'), pending) +
+      group(tr('进行中', 'In progress'), running) + group(tr('可领取', 'Available'), state.tasks) +
+      group(tr('已完成', 'Completed'), done);
+  }
+
+  function activityList() {
+    return state.activities.map(a => '<article class="wi-item">' +
+      '<div class="wi-head"><h4>' + taskText(a.title) + '</h4><span>' +
+      (a.status === 'announced' ? tr('待开始', 'Upcoming') : tr('进行中', 'Live')) + '</span></div>' +
+      '<p>' + taskText(a.description) + '</p>' +
+      '<button data-action="join" data-id="' + esc(a.id) + '">' +
+      (loggedIn() ? PlayerText.t('参加') : tr('登录后参加', 'Sign in to join')) + '</button></article>'
+    ).join('') || '<div class="wi-empty">' + PlayerText.t('暂无进行中的活动') + '</div>';
   }
 
   function renderPanel() {
-    const mine = state.mine.map((t) => {
-      const objs = Array.isArray(t.objectives) ? t.objectives : [];
-      const idx = Number(t.objective_index) || 0;
-      const step = objs[idx] ? ('目标 ' + (idx + 1) + '/' + objs.length + '：' + objText(objs[idx])) : '已完成';
-      return '<div class="wi-item"><b>' + esc(t.title) + '</b><br><span style="opacity:.75">' + step +
-        (t.reward_granted ? ' · 🎁 已发奖' : '') + '</span></div>';
-    }).join('') || '<div style="opacity:.6">还没有进行中的任务</div>';
-
-    const pub = state.tasks.map((t) =>
-      '<div class="wi-item"><b>' + esc(t.title) + '</b>' +
-      '<div style="opacity:.7;margin:2px 0">' + esc(t.description || '') + '</div>' +
-      '<button onclick="window.WorldInteractions.claim(\'' + t.id + '\')">领取</button></div>'
-    ).join('') || '<div style="opacity:.6">暂无公开任务</div>';
-
-    const acts = state.activities.map((a) =>
-      '<div class="wi-item"><b>' + esc(a.title) + '</b> <span style="opacity:.6">(' + esc(a.status) + ')</span>' +
-      '<div style="opacity:.7">' + esc(a.description || '') + '</div>' +
-      '<button onclick="window.WorldInteractions.joinAct(\'' + a.id + '\')">参加</button></div>'
-    ).join('') || '<div style="opacity:.6">暂无进行中的活动</div>';
-
-    panelEl.innerHTML =
-      '<h3>📜 我的任务</h3>' + mine +
-      '<h3>🎯 可领取</h3>' + pub +
-      '<h3>🎪 活动</h3>' + acts +
-      '<h3>🎟️ 兑换码</h3>' +
-      '<input id="wi-code" placeholder="粘贴兑换码（AI 赠送/活动奖励）">' +
-      '<button onclick="window.WorldInteractions.redeem()">兑入背包</button>' +
-      '<button class="sec" onclick="window.WorldInteractions.close()">关闭 (T)</button>';
+    if (!state.panelOpen) return;
+    panelEl.querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-pressed', String(state.tab === b.dataset.tab)));
+    const isCode = state.tab === 'redeem';
+    panelEl.querySelector('form').hidden = !isCode;
+    listEl.hidden = isCode;
+    if (isCode) return;
+    // 距离和方向单独更新，避免轮询重置滚动、焦点或正在触摸的按钮。
+    const key = JSON.stringify([state.tab, PlayerText.locale(), loggedIn(), state.loaded, state.loadError,
+      state.tab === 'tasks' ? [state.mine, state.tasks, state.tracked] : state.activities]);
+    if (key === lastListKey) return;
+    lastListKey = key;
+    const targets = [];
+    let html = state.loadError
+      ? '<p class="wi-error">' + tr('暂时无法刷新，正在重试…', 'Unable to refresh. Retrying…') + '</p>' : '';
+    if (state.loaded) html += state.tab === 'tasks' ? taskList(targets) : activityList();
+    else if (!state.loadError) html = '<div class="wi-empty">' + tr('加载中…', 'Loading…') + '</div>';
+    listEl.innerHTML = html;
+    guides = Array.from(listEl.querySelectorAll('.wi-bearing'), (el, i) =>
+      ({ el, obj: targets[i], button: el.parentElement.querySelector('button') }));
+    placePanel();
   }
 
-  function objText(o) {
-    if (!o) return '';
-    if (o.type === 'reach_region') return '到达区域 ' + o.regionKey;
-    if (o.type === 'reach_position') return '到达坐标 (' + o.x + ',' + o.z + ')';
-    if (o.type === 'talk_to') return '与目标对话';
-    if (o.type === 'object_interact') return '交互 ' + (o.count || 1) + ' 次';
-    if (o.type === 'object_exists') return '世界中有 ' + (o.min || 1) + ' 个「' + o.tag + '」';
-    if (o.type === 'chat_contains') return '聊天中提到「' + (o.keywords || []).join('/') + '」';
-    return o.type;
+  function requireLogin() {
+    if (loggedIn()) return true;
+    if (rejectedToken && token() === rejectedToken && window.AuthPrompt) {
+      if (state.panelOpen) togglePanel();
+      window.AuthPrompt.prompt().then(() => window.location.reload()).catch(() => {});
+      return false;
+    }
+    const login = document.getElementById('guest-login-btn');
+    if (login) {
+      if (state.panelOpen) togglePanel();
+      login.click();
+    } else toast(PlayerText.t('请先登录后再试'));
+    return false;
   }
 
-  // ── 对外动作 ─────────────────────────────────────────────────────────
-  async function claim(taskId) {
-    const r = await api('/api/gameplay/tasks/' + taskId + '/claim', 'POST', {});
-    toast(r.ok ? '✅ 已领取任务' : ('❌ ' + esc(r.data.reason || r.data.error || '领取失败')));
-    poll(); renderPanel();
+  function taskError(error) {
+    if (!error) return tr('操作失败，请稍后重试。', 'Please try again.');
+    if (PlayerText.locale() !== 'en-US') return error;
+    const messages = {
+      '任务编号无效': 'Invalid quest ID.',
+      '任务未发布或已下架': 'This quest is no longer available.',
+      '请使用当前账号的角色': 'Use a character from the signed-in account.',
+      '角色尚未连接主世界，请稍后重试': 'Waiting for your character to connect. Try again shortly.',
+      '查看步骤无效': 'Invalid inspection step.',
+      '请确认任务已领取、仍在发布且尚未完成': 'Check that you have accepted this quest and that it is still active.',
+      '当前步骤已变化，请重新查看任务': 'The current step has changed. Check your quest again.',
+      '请再靠近目标地点后查看': 'Move closer to the target to inspect it.',
+      '请先完成任务，并确认任务仍在发布': 'Complete the quest first and check that it is still available.',
+      '此任务没有奖励': 'This quest has no reward.',
+      '奖励暂时缺货，已保留领取资格，请稍后再试': 'Out of stock. You can still claim your reward when it is restocked.',
+      '奖励未入包，请稍后重新领取': 'Could not add the reward to your inventory. Please try again.',
+      '任务操作失败，请稍后再试': 'Could not update this quest. Please try again.',
+    };
+    return Object.hasOwn(messages, error) ? messages[error] : error;
   }
+
+  // 同一时刻只发一次领取、查看或位置评估，防止长按或双击跨过任务步骤。
+  async function taskRequest(action, id, index) {
+    if (state.busy || !requireLogin()) return;
+    const claim = action === 'claim', reward = action === 'reward';
+    const path = id == null ? 'evaluate' : encodeURIComponent(id) + '/' + action;
+    const body = claim || reward ? {} : { characterId: localStorage.getItem('characterId'), index };
+    state.busy = true;
+    try {
+      const r = await api('/api/gameplay/tasks/' + path, 'POST', body);
+      if (!r.ok || !r.data.success) {
+        if (action === 'evaluate') state.lastEvalAt = Date.now() + 6000;
+        toast(esc(taskError(r.data.error || r.data.reason)));
+        return;
+      }
+      const results = (r.data.results || []).filter(x => x.advanced);
+      if (!claim && !reward && !results.length && !r.data.notice) return;
+      state.lastResult = { at: Date.now(), kind: action, data: r.data };
+      state.revision++;
+      if (reward) {
+        toast(r.data.deduped ? tr('这份奖励已领取。', 'You already claimed this reward.') :
+          tr('奖励已放入背包。', 'Reward added to your inventory.'));
+        if (document.getElementById('inventory-page')?.offsetHeight) window.loadInventoryData?.();
+      } else if (claim) {
+        state.tracked = String(id);
+        listEl.scrollTop = 0;
+        toast(tr('已领取任务，收起面板即可跟随方向提示。', 'Quest accepted. Close the panel to follow the directions.'));
+      } else {
+        let html = results.map(x => '<b>' + taskText(x.title) + '</b> · ' +
+          (x.done ? tr('任务已完成！', 'Quest complete!') :
+            tr('已完成第 ' + Number(x.objectiveIndex) + ' 步', 'Step ' + Number(x.objectiveIndex) + ' complete'))).join('<br>');
+        if (results.some(x => x.rewardAvailable)) {
+          listEl.scrollTop = 0;
+          html += '<br>' + tr('到「玩法 (T) → 任务」领取奖励。', 'Claim your reward in Activities (T) → Quests.');
+        }
+        if (r.data.notice) html += '<span class="wi-inspect">' + taskText(r.data.notice) + '</span>';
+        else if (!toastEl.hidden && toastEl.querySelector('.wi-inspect')) html = toastEl.innerHTML + '<br>' + html;
+        toast(html, r.data.notice ? 12000 : 5500);
+      }
+      await poll(true);
+    } catch (e) {
+      state.errors++;
+      if (action !== 'evaluate') toast(PlayerText.t('交互请求失败，请稍后重试。'));
+    } finally {
+      state.busy = false;
+      updateGuidance(myPos());
+    }
+  }
+
+  function claim(id) { return taskRequest('claim', id); }
+
+  function inspectTask(id, index) {
+    const t = state.mine.find(t => String(t.id) === String(id));
+    if (!t || !active(t) || Number(t.objective_index) !== index || step(t).type !== 'inspect') return;
+    if (!inRange(myPos(), step(t))) { toast(tr('请先走近目标。', 'Move closer to the target.')); return; }
+    return taskRequest('inspect', id, index);
+  }
+
   async function joinAct(id) {
-    const r = await api('/api/gameplay/activities/' + id + '/join', 'POST', {});
-    toast(r.ok ? '✅ 已加入活动' : ('❌ ' + esc(r.data.reason || r.data.error || '加入失败')));
+    if (!requireLogin()) return;
+    const r = await api('/api/gameplay/activities/' + encodeURIComponent(id) + '/join', 'POST', {});
+    toast(r.ok ? '✅ ' + PlayerText.t("已加入活动") : ('❌ ' + esc(r.data.reason || r.data.error || PlayerText.t("加入失败"))));
     poll();
   }
   async function redeem() {
-    const el = document.getElementById('wi-code');
-    const code = el ? el.value.trim() : '';
-    if (!code) { toast('⚠️ 请先粘贴兑换码'); return; }
+    if (!requireLogin()) return;
+    const code = codeEl.value.trim();
+    if (!code) { toast('⚠️ ' + PlayerText.t("请先粘贴兑换码")); return; }
     const r = await api('/api/inventory/redeem', 'POST', { code });
     state.lastResult = { at: Date.now(), kind: 'redeem', data: r.data };
-    if (!r.ok) { toast('❌ ' + esc(r.data.error || '兑换失败')); return; }
-    toast('🎉 ' + esc(r.data.message || '兑换成功') + (r.data.item ? '<br>🎁 ' + esc(r.data.item.rewardName || '') : ''), 5200);
-    const el2 = document.getElementById('wi-code');
-    if (el2) el2.value = '';
+    if (!r.ok) { toast('❌ ' + esc(r.data.error || PlayerText.t("兑换失败"))); return; }
+    toast('🎉 ' + esc(PlayerText.message(r.data.message) || PlayerText.t("兑换成功")) + (r.data.item ? '<br>🎁 ' + esc(PlayerText.content('reward', r.data.item.rewardName) || '') : ''), 5200);
+    if (codeEl.value.trim() === code) codeEl.value = '';
   }
 
-  // ── 键盘 ─────────────────────────────────────────────────────────────
-  function isTyping(e) {
-    const t = e.target && e.target.tagName;
-    return t === 'INPUT' || t === 'TEXTAREA' || (e.target && e.target.isContentEditable);
-  }
+  // 门优先，命中任务或普通交互后不再触发 NPC 或视频。
   function onKeyDown(e) {
-    if (isTyping(e)) return;
-    // 2026-10-29 统一到 F（与操作指南「F - 交互」一致）：
-    //   优先级 = 门（worldDoors 在 capture 阶段先处理，命中就吞掉）→ 交互点（这里）→ 视频声音（main.js）。
-    //   命中交互点时用 stopImmediatePropagation，避免同一次按键又把附近视频声音开起来。
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing ||
+        e.target?.matches?.('input,textarea,select') || e.target?.isContentEditable || e.target?.closest?.('dialog[open]')) return;
     if (e.key === 'f' || e.key === 'F') {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (state.nearest) {
-        e.preventDefault();
-        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
-        doInteract();
-      }
-    }
-    else if (e.key === 't' || e.key === 'T') { if (!e.ctrlKey && !e.metaKey) togglePanel(); }
+      if (!state.nearest || window.WorldDoors?._diag()?.nearest) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!e.repeat) doInteract();
+    } else if ((e.key === 't' || e.key === 'T') && !e.repeat) togglePanel();
   }
 
-  // ── 主循环 ───────────────────────────────────────────────────────────
   function loop() {
-    const now = Date.now();
     const pos = myPos();
-    if (pos && now - state.lastPollAt >= POLL_MS) poll();
-    // 真人位置评估（reach_region/reach_position）：移动时间节流
-    if (pos && loggedIn() && now - state.lastEvalAt >= EVAL_MIN_GAP_MS) {
+    if (!pos || document.hidden) return;
+    const now = Date.now();
+    if (now - state.lastPollAt >= POLL_MS) poll();
+    updateGuidance(pos);
+    if (!state.busy && now - state.lastEvalAt >= EVAL_MIN_GAP_MS &&
+        state.mine.some(t => active(t) && step(t).type === 'reach_position' && inRange(pos, step(t))) &&
+        loggedIn() && localStorage.getItem('characterId')) {
       state.lastEvalAt = now;
-      api('/api/gameplay/tasks/evaluate', 'POST', {}).catch(() => {});
+      taskRequest('evaluate');
     }
   }
 
@@ -285,8 +586,9 @@
   function start() {
     if (state.started) return;
     ensureDom();
-    document.addEventListener('keydown', onKeyDown);
-    setInterval(loop, 800);
+    document.addEventListener('keydown', onKeyDown, true);
+    setInterval(loop, 250);
+    loop();
     state.started = true;
     try { console.log('[worldInteractions] 已启动 ' + VERSION); } catch (e) { /* ignore */ }
   }
@@ -308,7 +610,7 @@
         version: VERSION, started: state.started, panelOpen: state.panelOpen,
         nearest: state.nearest && state.nearest.key, nearbyCount: state.nearby.length,
         myTasks: state.mine.length, publicTasks: state.tasks.length,
-        activities: state.activities.length, errors: state.errors,
+        activities: state.activities.length, errors: state.errors, tracked: state.tracked,
         lastResult: state.lastResult, loggedIn: loggedIn(),
       };
     },

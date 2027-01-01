@@ -26,13 +26,14 @@
   var GROUPS = {
     anim:    { label: '角色动作',   color: '#85B7EB' },
     weapon:  { label: '武器音效',   color: '#a78bfa' },
+    pet:     { label: '宠物声音', color: '#f2b7dd' },
     object:  { label: '模型声源',   color: '#5DCAA5' },
     region:  { label: '区域铺底',   color: '#888780' },
     pad:     { label: '环境声景',   color: '#EF9F27' },
     weather: { label: '天气声音',   color: '#f59e0b' },
     music:   { label: '场景背景音', color: '#e879f9' }
   };
-  var GROUP_ORDER = ['anim', 'weapon', 'object', 'pad', 'weather', 'music', 'region'];
+  var GROUP_ORDER = ['anim', 'weapon', 'pet', 'object', 'pad', 'weather', 'music', 'region'];
   var WEATHER_LABEL = { wind: '风', rain: '雨', snow: '雪', fog: '雾', thunder: '雷' };
 
   var CSS = [
@@ -69,6 +70,7 @@
       for (var i = 0; i < list.length; i++) if (list[i].key === k) return list[i].label;
       return k;
     }
+    if (g === 'pet') return ({ cat_greet:'猫 · 短喵', cat_happy:'猫 · 呼噜', dog_greet:'狗 · 轻汪', dog_happy:'狗 · 亲近' })[k] || k;
     if (g === 'weather') return WEATHER_LABEL[k] || k;
     return '';
   }
@@ -95,6 +97,8 @@
     try {
       var d = await api('/api/sound-scenes/assets');
       S.assets = d.assets || [];
+      var count = document.querySelector('[data-sec="assets"] .sl-sec-count');
+      if (count) count.textContent = S.assets.length;
     } catch (e) {
       if (box) box.innerHTML = '<div class="sa-empty" style="color:#ff6b6b">加载失败：' + esc(e.message) + '</div>';
       return;
@@ -109,7 +113,7 @@
       if (S.filter === 'unused') { if ((a.refs || []).length) return false; }
       else if (S.filter !== 'all') { if (groupsOf(a).indexOf(S.filter) < 0) return false; }
       if (S.keyword) {
-        var hay = a.name + ' ' + (a.refs || []).map(function (r) { return r.g + ' ' + r.k + ' ' + r.t; }).join(' ');
+        var hay = a.name + ' ' + (a.refs || []).map(function (r) { return r.g + ' ' + r.k + ' ' + r.t + ' ' + keyLabel(r.g, r.k); }).join(' ');
         if (hay.toLowerCase().indexOf(S.keyword.toLowerCase()) < 0) return false;
       }
       return true;
@@ -144,14 +148,16 @@
           '<td class="sa-num">' + dt + '</td>' +
           '<td style="white-space:nowrap">' +
             '<button class="btn btn-secondary btn-sm" data-url="' + esc(a.url) + '">试听</button> ' +
-            '<button class="btn btn-secondary btn-sm" data-edit="' + esc(a.name) + '">编辑</button>' +
+            (a.builtin ? '<span class="sa-num">内置</span>' : '<button class="btn btn-secondary btn-sm" data-edit="' + esc(a.name) + '">编辑</button>') +
           '</td>' +
           '</tr>';
       }).join('') + '</tbody></table>';
 
     box.querySelectorAll('button[data-url]').forEach(function (b) {
       b.addEventListener('click', function () {
-        try { new Audio(b.getAttribute('data-url')).play(); } catch (e) {}
+        if (S.preview) S.preview.pause();
+        S.preview = new Audio(b.getAttribute('data-url'));
+        S.preview.play().catch(function () { b.textContent = '无法播放'; });
       });
     });
     box.querySelectorAll('button[data-edit]').forEach(function (b) {

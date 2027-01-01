@@ -391,7 +391,7 @@ class AIProviderService {
         SELECT pal.*, p.display_name as provider_display_name, u.username 
         FROM ai_provider_audit_log pal
         LEFT JOIN ai_providers p ON pal.provider_id = p.id
-        LEFT JOIN users u ON pal.changed_by::text = u.id::text
+        LEFT JOIN admin_users u ON pal.changed_by = u.id
       `;
       
       if (providerId) {

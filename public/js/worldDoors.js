@@ -254,7 +254,7 @@
 
     state.nearest = best ? { door: best, dist: bestD } : null;
     if (!best) { promptEl.style.display = 'none'; return; }
-    promptEl.innerHTML = '<b>F</b>' + (best.open ? '关门' : '开门') +
+    promptEl.innerHTML = '<b>F</b>' + (best.open ? PlayerText.t("关门") : PlayerText.t("开门")) +
       ' <span style="opacity:.6">(' + bestD.toFixed(1) + 'm)</span>';
     promptEl.style.display = 'block';
   }
@@ -386,11 +386,11 @@
     if (!door || state.busy) return;
     const target = !door.open;
     if (!token()) {
-      toast('⚠️ 请先登录后再开关门（游客只能看）');
+      toast('⚠️ ' + PlayerText.t("请先登录后再开关门（游客只能看）"));
       return;
     }
     const cid = characterId();
-    if (!cid) { toast('⚠️ 未找到角色信息，请重新进入世界'); return; }
+    if (!cid) { toast('⚠️ ' + PlayerText.t("未找到角色信息，请重新进入世界")); return; }
 
     state.busy = true;
     const prevOpen = door.open;
@@ -405,11 +405,11 @@
       try { j = await r.json(); } catch (e) { /* 空 body */ }
       if (!r.ok || j.success === false) {
         setDoor(door, prevOpen);   // 回滚
-        toast('❌ ' + esc(j.error || ('开门失败（HTTP ' + r.status + '）')));
+        toast('❌ ' + esc(PlayerText.message(j.error, j.code) || (PlayerText.t("开门失败（HTTP") + ' ' + r.status + '）')));
       }
     } catch (e) {
       setDoor(door, prevOpen);
-      toast('❌ 网络异常，开门失败');
+      toast('❌ ' + PlayerText.t("网络异常，开门失败"));
     } finally {
       state.busy = false;
     }

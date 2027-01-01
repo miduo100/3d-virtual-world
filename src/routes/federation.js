@@ -24,6 +24,8 @@ const { upsertTrustedWorld, endpointKey, backfillEndpointKeys } = require('../se
 const { checkRegistration } = require('../services/worldReachabilityChecker');
 const { findOrCreateFederatedUser } = require('../services/federationUserProvisioner');
 const { loadTemplateBundle } = require('../services/federatedTemplateBundle');
+const fedPetService = require('../services/fedPetService');
+const petVisits = require('../services/petVisitService');
 
 // 初始化联邦系统
 let federationSystem = null;
@@ -1065,6 +1067,77 @@ router.post('/fetch-character-template', authenticateToken, fedTemplateRateLimit
   }
 });
 
+// =====================================================================
+// 🐾 宠物跨世界随行（引用式，照角色模板的 character-template / fetch-character-template）
+// =====================================================================
+
+/** 源站侧：按 petIds 返回宠物 bundle（服务端到服务端，签名四重鉴权） */
+router.get('/follow-bundle', fedTemplateRateLimit, async (req, res) => {
+  try {
+    if (!federationSystem) {
+      return res.status(503).json({ success: false, error: '联邦系统未初始化' });
+    }
+
+    const petIdsRaw = String(req.query.petIds || '').trim();
+    const worldId = String(req.query.worldId || '').trim();
+    const ts = String(req.query.ts || '').trim();
+    const sig = String(req.query.sig || '').trim();
+    const petIds = petIdsRaw ? petIdsRaw.split(',').map(x => x.trim()).filter(Boolean) : [];
+
+    if (!petIds.length || !worldId || !ts || !sig) {
+      return res.status(400).json({ success: false, code: 'FEDERATION_BAD_REQUEST', error: '缺少必要参数：petIds / worldId / ts / sig' });
+    }
+
+    // ① 信任校验
+    const caller = federationSystem.trustedWorlds.get(worldId);
+    if (!caller) {
+      console.warn(`[FedPet] 拒绝(未信任世界): ${worldId}`);
+      return res.status(403).json({ success: false, code: 'FEDERATION_SOURCE_UNTRUSTED', error: '调用方世界未在本世界信任列表中' });
+    }
+
+    // ② 验签
+    if (!fedPetService.verifyPetRequest(petIds, worldId, ts, sig, caller.publicKey)) {
+      console.warn(`[FedPet] 拒绝(验签失败): ${caller.worldName || worldId}`);
+      return res.status(403).json({ success: false, code: 'FEDERATION_BAD_SIGNATURE', error: '请求签名校验失败' });
+    }
+
+    // ③ 时间戳（防重放）
+    const tsNum = Number(ts);
+    const drift = Number.isFinite(tsNum) ? Math.abs(Math.floor(Date.now() / 1000) - tsNum) : Infinity;
+    if (drift > 60) {
+      console.warn(`[FedPet] 拒绝(时间戳过期): ${caller.worldName || worldId} drift=${drift}s`);
+      return res.status(403).json({ success: false, code: 'FEDERATION_STALE_REQUEST', error: `请求时间戳偏差过大（${drift}s）` });
+    }
+
+    // ④ 取数据（building/ready 且未 hidden），URL 绝对化
+    const raw = await fedPetService.loadLocalBundle(petIds);
+    const pets = raw.map(p => fedPetService.absolutizePet(p, federationSystem.worldUrl));
+
+    console.log(`[FedPet] 源世界响应 ${caller.worldName || worldId}: ${pets.length} 只`);
+    res.json({ success: true, pets, sourceWorldName: federationSystem.worldName });
+  } catch (error) {
+    handleError(res, error, '[FedPet] 读取宠物 bundle 失败');
+  }
+});
+
+/** 目标站侧：浏览器请求本服务器代拉源世界宠物（同源，玩家 JWT 鉴权；SSRF 信任表） */
+router.post('/fetch-follow-bundle', authenticateToken, fedTemplateRateLimit, async (req, res) => {
+  try {
+    if (!federationSystem) {
+      return res.status(503).json({ success: false, error: '联邦系统未初始化' });
+    }
+    const sourceWorldUrl = String((req.body && req.body.sourceWorldUrl) || '').trim();
+    const petIds = (req.body && req.body.petIds) || [];
+    const result = await fedPetService.fetchFollowBundle(federationSystem, sourceWorldUrl, petIds, req);
+    if (!result.ok) {
+      return res.status(result.status || 502).json({ success: false, code: result.code, error: result.error });
+    }
+    res.json({ success: true, pets: result.pets, sourceWorldUrl: result.sourceWorldUrl, sourceWorldName: result.sourceWorldName });
+  } catch (error) {
+    handleError(res, error, '[FedPet] 代拉宠物失败');
+  }
+});
+
 // 处理握手请求（其他世界建立信任）
 router.post('/handshake', securityCheck, async (req, res) => {
   try {
@@ -1281,6 +1354,31 @@ router.post('/teleport/generate', authenticateToken, securityCheck, async (req, 
     }
 
     const teleportContext = Object.assign({}, context || {}, { position: arrivalPos });
+    // 只使用服务器核实过的本地宠物与本次在场的外来副本。
+    delete teleportContext.petConfig;
+
+    // 🐾 宠物随行（引用式）：查名下已过审宠物（building/ready 未 hidden ≤5）塞 petRefs。
+    // 副本沿用 origin_* 透传 → 多跳自然指向原始世界；token 里只放引用，不塞照片/GLB。
+    try {
+      const petResult = await query(
+        `SELECT id, name, origin_world_url, origin_pet_id
+           FROM pet_profiles
+          WHERE user_id = $1 AND status IN ('building','ready') AND hidden = false
+            AND (origin_pet_id IS NULL OR id = ANY($2::uuid[]))
+          ORDER BY created_at ASC LIMIT 5`,
+        [user.id, petVisits.activeIds()]
+      );
+      if (petResult.rows.length) {
+        const petRefs = petResult.rows.map(p => ({
+          sourceWorldUrl: p.origin_pet_id != null ? p.origin_world_url : federationSystem.worldUrl,
+          petId: p.origin_pet_id != null ? p.origin_pet_id : p.id,
+          name: p.name
+        }));
+        teleportContext.petConfig = { petRefs };
+      }
+    } catch (petErr) {
+      console.warn('[teleport/generate] 查宠物失败（不影响传送）:', petErr.message);
+    }
 
     // ⑥ 签发（context 写进 token，目标世界 receive 时原样取回）
     const teleportToken = await federationSystem.generateTeleportToken(
@@ -1433,14 +1531,69 @@ router.post('/teleport/receive', securityCheck, async (req, res) => {
     try {
       await query(
         `INSERT INTO teleport_history 
-         (user_id, source_world_id, source_world_name, context, created_at)
-         VALUES ($1, $2, $3, $4, NOW())`,
-        [localUser.id, user.fromWorld.id, user.fromWorld.name, JSON.stringify(context)]
+         (user_id, source_world_id, source_world_name, target_world_id, target_world_name, context, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, NOW())`,
+        [localUser.id, user.fromWorld.id, user.fromWorld.name, federationSystem.worldId,
+          federationSystem.worldName, JSON.stringify(context)]
       );
     } catch (dbError) {
       console.error('❌ 记录传送历史失败:', dbError);
       // 传送历史记录失败不影响用户登录
     }
+
+    // 🐾 宠物随行：落本地副本（引用式回源；自引用/失败跳过，绝不阻断传送）
+    const petsResult = { brought: 0, skipped: 0 };
+    const visitCopies = [];
+    try {
+      const petRefs = (context.petConfig && Array.isArray(context.petConfig.petRefs))
+        ? context.petConfig.petRefs.slice(0, 5)
+        : [];
+      if (petRefs.length) {
+        const byWorld = {};
+        petRefs.forEach(r => {
+          if (!r || !r.petId || !r.sourceWorldUrl) return;
+          (byWorld[r.sourceWorldUrl] = byWorld[r.sourceWorldUrl] || []).push(r);
+        });
+        for (const srcUrl of Object.keys(byWorld)) {
+          const refs = byWorld[srcUrl];
+          const petIds = refs.map(r => r.petId);
+          // 自引用短路：回程（源站=本世界）不建副本
+          if (fedPetService.isSelfEndpoint(federationSystem, srcUrl, req)) {
+            petsResult.skipped += refs.length;
+            continue;
+          }
+          const bundle = await fedPetService.fetchFollowBundle(federationSystem, srcUrl, petIds, req);
+          if (!bundle.ok || !Array.isArray(bundle.pets)) {
+            petsResult.skipped += refs.length;
+            continue;
+          }
+          for (const pd of bundle.pets) {
+            const up = await fedPetService.upsertPetCopy(localUser.id, {
+              petId: pd.petId,
+              name: pd.name,
+              message: pd.message,
+              photos: pd.photos,
+              sound_profile: pd.sound_profile,
+              model_url: pd.model_url,
+              model_anims: pd.model_anims,
+              originWorldUrl: bundle.sourceWorldUrl || srcUrl,
+              originWorldName: bundle.sourceWorldName || user.fromWorld.name || null
+            });
+            if (up && up.ok) {
+              visitCopies.push(up);
+              petsResult.brought++;
+            } else petsResult.skipped++;
+          }
+        }
+        if (petsResult.brought || petsResult.skipped) {
+          console.log(`[FedPet] 到达落副本: 带过来 ${petsResult.brought} 只, 跳过 ${petsResult.skipped} 只`);
+        }
+      }
+    } catch (petErr) {
+      console.warn('[teleport/receive] 宠物随行处理失败（不影响传送）:', petErr.message);
+    }
+
+    if (visitCopies.length) petsResult.visit = petVisits.issue(localCharacter.id, visitCopies);
 
     res.json({
       success: true,
@@ -1457,7 +1610,8 @@ router.post('/teleport/receive', securityCheck, async (req, res) => {
       },
       context,
       characterConfig: context.characterConfig || null,
-      inventoryInfo:   context.inventoryInfo   || null
+      inventoryInfo:   context.inventoryInfo   || null,
+      pets: petsResult
     });
 
   } catch (error) {

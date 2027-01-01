@@ -1,0 +1,241 @@
+/* Dialogue floats beside the player on desktop and docks above the mobile keyboard. */
+#cnpc-hint, #cnpc-dialog {
+  --tint: #c8f8de;
+  --ink: #18564a;
+  color: #f2fbf8;
+  font: 14px/1.55 system-ui, "Microsoft YaHei", sans-serif;
+  border: 1px solid #cefff32e;
+  background: #0e2429f5;
+  box-shadow: 0 14px 48px #03151766, inset 0 1px #ffffff0c;
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  color-scheme: dark;
+  text-align: left;
+}
+#cnpc-hint[hidden], #cnpc-dialog [hidden], #cnpc-dialog:not([open]) { display: none !important; }
+#cnpc-hint {
+  position: fixed;
+  z-index: 875;
+  left: 50%;
+  bottom: max(19%, 115px);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: max-content;
+  max-width: min(400px, 72vw);
+  min-height: 46px;
+  border-radius: 18px;
+  padding: 9px 19px;
+  cursor: pointer;
+}
+#cnpc-hint kbd {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  font: 700 15px system-ui;
+  color: #0e2429;
+  background: var(--tint);
+  box-shadow: 0 3px #5e9286;
+}
+#cnpc-hint span, #cnpc-dialog .cnpc-id { flex: 1; min-width: 0; }
+#cnpc-hint strong, #cnpc-hint small, #cnpc-name, #cnpc-dialog .cnpc-id span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#cnpc-hint small { color: #c5dedb; font-size: 13px; }
+#cnpc-hint.cnpc-secondary { bottom: max(26%, 178px); }
+#cnpc-hint.cnpc-secondary kbd { display: none; }
+#cnpc-hint:hover, #cnpc-hint:focus-visible { border-color: var(--tint); }
+
+#cnpc-dialog {
+  position: fixed;
+  inset: 0 max(18px, 3vw) 0 auto;
+  margin: auto 0;
+  height: min(570px, 85vh);
+  height: min(570px, 85dvh);
+  width: min(405px, 94vw);
+  max-width: none;
+  max-height: none;
+  border-radius: 24px;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: linear-gradient(165deg, #193338fa, #0a1c23fa 40%);
+}
+#cnpc-dialog[open] { display: flex; flex-direction: column; }
+#cnpc-dialog.cnpc-pet-login { height: min(320px, 76dvh); }
+#cnpc-dialog::backdrop { background: linear-gradient(90deg, #06111814, #06111857); }
+#cnpc-dialog button, #cnpc-dialog input {
+  border: 1px solid transparent;
+  border-radius: 12px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+}
+#cnpc-dialog button {
+  cursor: pointer;
+  padding: 7px 10px;
+  min-height: 34px;
+  touch-action: manipulation;
+}
+#cnpc-dialog button:disabled { opacity: .45; cursor: default; }
+#cnpc-dialog button:enabled:hover { background-color: #ffffff16; }
+#cnpc-dialog button:focus-visible, #cnpc-dialog input:focus { outline: 2px solid var(--tint); outline-offset: -2px; }
+#cnpc-dialog header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 15px;
+  border-bottom: 1px solid #fff1;
+}
+#cnpc-dialog .cnpc-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  width: 46px;
+  height: 46px;
+  background: var(--tint);
+  color: var(--ink);
+  border-radius: 50%;
+  font-size: 24px;
+  font-weight: 700;
+}
+#cnpc-dialog .cnpc-avatar img { width: 100%; height: 100%; object-fit: contain; }
+#cnpc-name { font-size: 18px; line-height: 1.35; }
+#cnpc-dialog .cnpc-id span { color: #a8c9c6; font-size: 12px; }
+#cnpc-dialog .cnpc-voice, #cnpc-dialog .cnpc-sound button {
+  padding: 5px 8px;
+  font-size: 12px;
+  color: var(--tint);
+  white-space: nowrap;
+}
+#cnpc-dialog .cnpc-voice { border-color: #fff2; }
+#cnpc-dialog .cnpc-voice[aria-pressed="true"] { background: var(--tint); color: var(--ink); }
+#cnpc-dialog .cnpc-close { color: #c9d9d7; font-size: 25px; line-height: 1; }
+#cnpc-dialog .cnpc-log, #cnpc-dialog .cnpc-quick {
+  display: flex;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #bdd9de44 transparent;
+}
+#cnpc-dialog .cnpc-log {
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  min-height: 60px;
+  user-select: text;
+}
+#cnpc-dialog .cnpc-log p {
+  flex: none;
+  width: fit-content;
+  max-width: 90%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#cnpc-dialog .cnpc-answer, #cnpc-dialog .cnpc-mine {
+  padding: 10px 14px;
+  border-radius: 4px 16px 16px;
+  background: #ffffff10;
+  line-height: 1.7;
+}
+#cnpc-dialog .cnpc-mine {
+  align-self: flex-end;
+  border-radius: 16px 4px 16px 16px;
+  color: #122528;
+  background: var(--tint);
+}
+#cnpc-dialog .cnpc-notice, #cnpc-dialog .cnpc-waiting { color: #afc9c7; font-size: 13px; }
+#cnpc-dialog .cnpc-notice { align-self: center; text-align: center; }
+#cnpc-dialog .cnpc-sound, #cnpc-dialog .cnpc-guest, #cnpc-dialog form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+}
+#cnpc-dialog .cnpc-sound { color: #bbd0d2; font-size: 12px; padding: 0 12px 0 18px; }
+#cnpc-dialog .cnpc-add-pet {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 5px 16px;
+  background: var(--tint);
+  color: #102933;
+  font-weight: 650;
+}
+#cnpc-dialog .cnpc-add-pet::before { content: '+'; font-size: 18px; line-height: 1; }
+#cnpc-dialog .cnpc-add-pet:hover:enabled { background: #fff; }
+#cnpc-dialog .cnpc-quick { flex-wrap: wrap; gap: 7px; padding: 6px 16px; max-height: 22%; }
+#cnpc-dialog .cnpc-quick:empty { display: none; }
+#cnpc-dialog .cnpc-quick button {
+  color: var(--tint);
+  text-align: left;
+  border-color: #c6eaeb38;
+  font-size: 13px;
+  border-radius: 16px;
+  overflow-wrap: anywhere;
+}
+#cnpc-dialog .cnpc-guest, #cnpc-dialog form { padding: 12px 16px 16px; }
+#cnpc-dialog .cnpc-guest { color: #c6d8d8; font-size: 13px; }
+#cnpc-dialog input {
+  min-width: 0;
+  flex: 1;
+  height: 43px;
+  padding: 0 12px;
+  font-size: 16px;
+  background: #030d134d;
+  border-color: #ffffff24;
+}
+#cnpc-dialog input::placeholder { color: #94abae; }
+#cnpc-dialog form button, #cnpc-dialog .cnpc-guest button {
+  color: #0e2429;
+  background: var(--tint);
+  flex: none;
+  padding: 10px 17px;
+  font-weight: 650;
+}
+#cnpc-dialog form button:enabled:hover, #cnpc-dialog .cnpc-guest button:enabled:hover,
+#cnpc-dialog .cnpc-voice[aria-pressed="true"]:hover { background: #fff; }
+@media (pointer: coarse) {
+  #cnpc-hint kbd { display: none; }
+  #cnpc-hint { text-align: center; }
+}
+@media (max-width: 650px) {
+  #cnpc-dialog {
+    inset: auto 0 var(--keyboard-height, 0px);
+    width: 100%;
+    height: min(565px, 74vh);
+    height: min(565px, 74dvh);
+    max-height: var(--visible-height, 100dvh);
+    padding-bottom: env(safe-area-inset-bottom);
+    border-radius: 22px 22px 0 0;
+  }
+  #cnpc-dialog header { padding: 12px; gap: 7px; }
+  #cnpc-dialog .cnpc-avatar { width: 40px; height: 40px; }
+}
+@media (max-height: 480px) {
+  #cnpc-dialog {
+    height: 98vh;
+    height: 98dvh;
+    max-height: var(--visible-height, 100dvh);
+    bottom: var(--keyboard-height, 0px);
+  }
+  #cnpc-dialog header, #cnpc-dialog .cnpc-guest, #cnpc-dialog form { padding: 5px 12px; }
+  #cnpc-dialog .cnpc-log { padding: 9px 12px; }
+  #cnpc-dialog .cnpc-avatar { width: 32px; height: 32px; }
+  #cnpc-dialog .cnpc-id span { display: none; }
+  #cnpc-dialog .cnpc-quick { flex-wrap: nowrap; flex-shrink: 0; max-height: none; overflow-x: auto; }
+  #cnpc-dialog .cnpc-quick button { white-space: nowrap; }
+  #cnpc-dialog .cnpc-add-pet { margin: 1px 12px; padding: 4px; }
+}
+

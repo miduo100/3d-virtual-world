@@ -74,7 +74,7 @@ router.post('/providers/:id/config', async (req, res) => {
   try {
     const providerId = parseInt(req.params.id);
     const configs = req.body.configs || {};
-    const userId = req.user?.id;
+    const userId = req.adminUser?.id;
     const ipAddress = req.ip;
     
     const results = await aiProviderService.setProviderConfigs(providerId, configs, userId, ipAddress);
@@ -102,7 +102,7 @@ router.post('/providers/:id/toggle', async (req, res) => {
   try {
     const providerId = parseInt(req.params.id);
     const enabled = req.body.enabled;
-    const userId = req.user?.id;
+    const userId = req.adminUser?.id;
     const ipAddress = req.ip;
     
     const result = await aiProviderService.toggleProvider(providerId, enabled, userId, ipAddress);
@@ -123,7 +123,7 @@ router.post('/providers/:id/toggle', async (req, res) => {
 router.post('/providers/:id/set-default', async (req, res) => {
   try {
     const providerId = parseInt(req.params.id);
-    const userId = req.user?.id;
+    const userId = req.adminUser?.id;
     const ipAddress = req.ip;
     
     const result = await aiProviderService.setDefaultProvider(providerId, userId, ipAddress);
@@ -144,7 +144,7 @@ router.post('/providers/:id/set-default', async (req, res) => {
 router.post('/providers', async (req, res) => {
   try {
     const providerData = req.body;
-    const userId = req.user?.id;
+    const userId = req.adminUser?.id;
     const ipAddress = req.ip;
     
     const result = await aiProviderService.addCustomProvider(providerData, userId, ipAddress);

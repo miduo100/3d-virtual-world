@@ -28,12 +28,75 @@
   // 是否加载了兼容性模块（DOM/外部库/Three.js版本桥接）
   const hasCompat = typeof ThreeJSCompatibility !== 'undefined';
 
+  // 仅映射已随站点安装的示例文件，不按同名文件猜测来源，也不修改库存源码。
+  const sampleBase = 'https://z2586300277.github.io/3d-file-server/';
+  const localModels = new Map(['files/model/Fox.glb', 'models/modern_city.glb', 'models/glb/zhanguan.glb']
+    .map(path => [sampleBase + path, '/models/threejs-samples/' + path.split('/').pop()]));
+  const localTextures = new Map([
+    'threeExamples/application/flyLine/point.png','images/drei/roughness.jpg','images/drei/normal.jpg',
+    'threeExamples/shader/cloud.jpg','images/channels/lightMap.png',
+    ...Array.from({length:9}, (_, i) => 'threeExamples/application/codeCloud/' + (i+1) + '.png')
+  ].map(path => [sampleBase + path, '/models/threejs-samples/textures/' + path.split('/').pop()]));
+  function previewModels(code) {
+    const files = new Map();
+    for (const [url, path] of localModels) {
+      if (code.includes(sampleBase) && code.includes(url.slice(sampleBase.length))) files.set(path, path);
+    }
+    // 只读取站点静态模型目录里的明确路径。禁止跨域、查询参数、目录跳转。
+    const paths = /["'`]((?:\.?\/)?models\/(?:[\w-]+\/)*[\w-]+\.(?:glb|vox))["'`]/gi;
+    for (const [,name] of code.matchAll(paths)) {
+      if (files.size >= 8) break;
+      if (files.has(localModels.get(sampleBase + name))) continue;
+      files.set(name, '/' + name.replace(/^\.?\//, ''));
+    }
+    return files;
+  }
+  function previewTextures(code) {
+    const paths = [];
+    for (const [url, path] of localTextures) {
+      const cloud = 'threeExamples/application/codeCloud/';
+      if (code.includes(path) || (code.includes(sampleBase) && (code.includes(url.slice(sampleBase.length)) ||
+        (url.includes(cloud) && code.includes(cloud))))) paths.push(path);
+    }
+    return paths;
+  }
+
+  function isContent(node) {
+    if (!node || !node.geometry || !(node.isMesh || node.isLine || node.isSprite || node.isPoints)) return false;
+    if (/Helper$/.test(node.type) || (node.isInstancedMesh && !node.count)) return false;
+    const mats = Array.isArray(node.material) ? node.material : [node.material];
+    return !!node.geometry.attributes?.position?.count && node.geometry.drawRange?.count !== 0 &&
+      mats.some(m => m && m.visible !== false && !(m.transparent && m.opacity === 0));
+  }
+  function hasContent(root) {
+    let found = false;
+    root?.traverseVisible(node => { if (!found && isContent(node)) found = true; });
+    return found;
+  }
+
+  // 让依赖下一帧或回调式 loader 的初始化也有机会完成。不因空 Group 或辅助线误报成功。
+  async function waitForContent(runner, timeoutMs = 5000) {
+    const start = Date.now(), end = start + timeoutMs;
+    // Promise.then(...) 或自行调用的 async init() 未必显式返回 Promise。
+    await Promise.resolve();
+    do {
+      if (runner.error) throw runner.error;
+      runner.onFrame();
+      if (runner.error) throw runner.error;
+      if (!runner.initializing && hasContent(runner.object)) return true;
+      if (Date.now() >= end || (!runner.waiting && Date.now()-start>=100)) break;
+      await new Promise(done => setTimeout(done, 16));
+    } while (true);
+    return hasContent(runner.object);
+  }
+
   // world 模式下用于模拟 setInterval/setTimeout 的 ID 与清除状态
   let timerIdCounter = 0;
   const clearedTimers = new Set();
 
   // 去除 ESM import 行（new Function 不支持 import）
   function stripImports(code) {
+    if (global.ThreeJSCodeNormalizer?.stripImports) return global.ThreeJSCodeNormalizer.stripImports(code);
     if (hasCompat && ThreeJSCompatibility.stripImports) {
       return ThreeJSCompatibility.stripImports(code);
     }
@@ -159,12 +222,17 @@
     StubRenderer.prototype.setPixelRatio = function () {};
     StubRenderer.prototype.setClearColor = function () {};
     StubRenderer.prototype.setAnimationLoop = function (fn) {
-      if (typeof fn === 'function') captureFrameRef.cb = fn;
+      captureFrameRef.cb = typeof fn === 'function' ? fn : null;
     };
     StubRenderer.prototype.compile = function () {};
     StubRenderer.prototype.render = function () {};
     StubRenderer.prototype.dispose = function () {};
     StubRenderer.prototype.setRenderTarget = function () {};
+    StubRenderer.prototype.getRenderTarget = function () { return null; };
+    StubRenderer.prototype.getPixelRatio = function () { return 1; };
+    StubRenderer.prototype.getSize = function (v) { return v.set(800, 600); };
+    StubRenderer.prototype.getDrawingBufferSize = StubRenderer.prototype.getSize;
+    StubRenderer.prototype.clear = function () {};
     return StubRenderer;
   }
 
@@ -182,6 +250,8 @@
       this.rotateSpeed = 1;
     }
     C.prototype.update = function () {};
+    C.prototype.addEventListener = C.prototype.removeEventListener = function () {};
+    C.prototype.saveState = C.prototype.reset = function () {};
     C.prototype.dispose = function () {};
     return C;
   }
@@ -228,6 +298,8 @@
 
     const mode = options.mode === 'world' ? 'world' : 'preview';
     const frameRef = { cb: null };
+    const rafQueue = new Map();
+    let rafId = 0, disposed = false, awaitFirstFrame = false;
     let previewRAF = 0;
     let previewRunning = false;
 
@@ -237,10 +309,14 @@
 
     // requestAnimationFrame 收集器（不真正递归，交给宿主循环驱动）
     function captureRAF(cb) {
+      if (mode === 'world' && typeof cb === 'function' && !disposed) {
+        rafQueue.set(++rafId, cb);
+        return rafId;
+      }
       if (typeof cb === 'function') frameRef.cb = cb;
       return 0;
     }
-    function noopCancel() {}
+    function cancelRAF(id) { rafQueue.delete(id); }
 
     // DOM / 环境桩（优先使用兼容性模块，回退到内置简易桩）
     let compatStubs = null;
@@ -249,7 +325,7 @@
         container: options.container,
         mode: mode,
         rafStub: captureRAF,
-        cafStub: noopCancel
+        cafStub: cancelRAF
       });
     }
     const dummyEl = {
@@ -298,7 +374,7 @@
       },
       removeEventListener() {},
       requestAnimationFrame: captureRAF,
-      cancelAnimationFrame: noopCancel,
+      cancelAnimationFrame: cancelRAF,
       location: { href: '' },
       onload: null,
       THREE: THREE
@@ -394,9 +470,59 @@
     // THREE2 = 继承原型，按需覆盖
     const THREE2 = hasCompat ? ThreeJSCompatibility.patchTHREE(THREE, mode) : Object.create(THREE);
     const THREE3 = makeSmartProxy(THREE2); // P2：Smart Proxy 兜底，未知 API 不崩溃
+    // 页面脚本可能先注册回调，再声明回调要用的变量。等脚本执行完才派发。
+    const startup = [];
+    const cleanup = [];
+    let sceneCreated = false;
     if (mode === 'world') {
+      Object.defineProperty(windowStub, 'THREE', { value: THREE3, configurable: true });
+      Object.assign(windowStub, timerStubs, { document: docStub });
+      // 视频纹理不可用时仍完成依赖 loadeddata 的建模，不把替代材质当成真实视频。
+      const create = docStub.createElement.bind(docStub);
+      docStub.createElement = function (tag, ...args) {
+        if (String(tag).toLowerCase() !== 'video') return create(tag, ...args);
+        const video = create(tag, ...args);
+        const fallback = () => {
+          if (disposed || video.readyState >= 2 || video.__stillFrame) return;
+          video.__stillFrame = true;
+          options.onPartial?.('video');
+          video.dispatchEvent(new Event('loadeddata'));
+        };
+        if (options.offline) {
+          Object.defineProperty(video, 'src', {value:'', writable:true});
+          video.play = () => Promise.resolve();
+          queueMicrotask(fallback);
+        } else {
+          const timer = global.setTimeout(fallback, 2500);
+          video.addEventListener('error', fallback, {once:true});
+          video.addEventListener('loadeddata', () => global.clearTimeout(timer), {once:true});
+          cleanup.push(() => { global.clearTimeout(timer); video.pause(); video.removeAttribute('src'); video.load(); });
+        }
+        return video;
+      };
+      THREE2.VideoTexture = class extends THREE.VideoTexture {
+        constructor(video, ...args) {
+          if (video?.__stillFrame) {
+            const texture = new THREE.DataTexture(new Uint8Array([228,236,255,255]),1,1);
+            texture.needsUpdate = true;
+            return texture;
+          }
+          super(video, ...args);
+        }
+      };
+      for (const target of [windowStub, docStub]) {
+        target.addEventListener = (type, fn) => {
+          if (!['load', 'DOMContentLoaded', 'ready'].includes(type) || typeof fn !== 'function') return;
+          if (!startup.some(item => item.target === target && item.type === type && item.fn === fn))
+            startup.push({ target, type, fn });
+        };
+        target.removeEventListener = (type, fn) => {
+          const index = startup.findIndex(item => item.target === target && item.type === type && item.fn === fn);
+          if (index >= 0) startup.splice(index, 1);
+        };
+      }
       THREE2.WebGLRenderer = makeStubRenderer(frameRef);
-      THREE2.Scene = function () { return captureScene; };           // 让 new THREE.Scene() 指向捕获组
+      THREE2.Scene = function () { sceneCreated = true; return captureScene; };
       THREE2.PerspectiveCamera = function () { return makeDummyCamera(THREE); };
     } else {
       // ★ preview 模式：拦截核心构造器，捕获用户代码创建的 Scene/Renderer/Camera 实例，
@@ -482,13 +608,37 @@
       }
     }
     const ControlsStub = makeControlsStub(THREE);
-    THREE2.OrbitControls = THREE.OrbitControls || ControlsStub;
+    THREE2.OrbitControls = mode === 'world' ? ControlsStub : (THREE.OrbitControls || ControlsStub);
     THREE2.GLTFLoader = THREE.GLTFLoader || function () {
       this.setDRACOLoader = function () {};
       this.load = function (url, onLoad) { console.warn('[ThreeJSCodeRunner] GLTFLoader 不可用，跳过加载', url); };
     };
     THREE2.DRACOLoader = THREE.DRACOLoader || function () { this.setDecoderPath = function () {}; this.preload = function () {}; };
     THREE2.RoomEnvironment = THREE.RoomEnvironment || function () { return new THREE.Scene(); };
+    let loading = 0;
+    if (mode === 'world') {
+      for (const name of ['GLTFLoader', 'VOXLoader', 'FBXLoader', 'OBJLoader']) {
+        if (!THREE[name]) continue;
+        THREE2[name] = class extends THREE[name] {
+          load(url, onLoad, onProgress, onError) {
+            const path = name === 'GLTFLoader' ? localModels.get(url) || url : url;
+            loading++;
+            const failed = err => {
+              loading--;
+              if (disposed) return;
+              if (onError) onError(err);
+              else reportError(new Error(name + ' · ' + String(path).split(/[?#]/)[0].slice(-120) + ' · ' + (err?.message || '加载失败')));
+            };
+            return super.load(path, result => {
+              loading--;
+              if (disposed) return;
+              try { settle(onLoad?.(result), attach); } catch (err) { reportError(err); }
+              if (!loading && !pending) auditWorld(true);
+            }, onProgress, failed);
+          }
+        };
+      }
+    }
 
     // 资源加载器桩（由 ThreeJSCompatibility 模块提供，兜底 undefined is not a constructor）
     if (compatStubs) {
@@ -497,10 +647,15 @@
       THREE2.RGBELoader = THREE.RGBELoader || compatStubs.RGBELoader;
       THREE2.EXRLoader = THREE.EXRLoader || compatStubs.EXRLoader;
       THREE2.PMREMGenerator = THREE.PMREMGenerator || compatStubs.PMREMGenerator;
-      THREE2.OBJLoader = THREE.OBJLoader || compatStubs.OBJLoader;
-      THREE2.FBXLoader = THREE.FBXLoader || compatStubs.FBXLoader;
+      THREE2.OBJLoader = THREE2.OBJLoader || compatStubs.OBJLoader;
+      THREE2.FBXLoader = THREE2.FBXLoader || compatStubs.FBXLoader;
       THREE2.SVGLoader = THREE.SVGLoader || compatStubs.SVGLoader;
       THREE2.STLLoader = THREE.STLLoader || compatStubs.STLLoader;
+    }
+    if (mode === 'world' && THREE.TextureLoader) {
+      THREE2.TextureLoader = class extends THREE.TextureLoader {
+        load(url, ...args) { return super.load(localTextures.get(url) || url, ...args); }
+      };
     }
 
     // preview 模式下优先使用页面已加载的真实库；world 模式下始终用桩
@@ -547,6 +702,7 @@
     // 先交给 normalizer 做全量规范化（全角修正 / API 降级 / import 变量自动声明）
     // 该步骤幂等：admin 端已规范化过的代码再次执行也安全
     let codeToRun = code;
+    let normalized = false;
     let exportedEntries = [];
     if (typeof ThreeJSCodeNormalizer !== 'undefined' && ThreeJSCodeNormalizer.normalize) {
       try {
@@ -554,19 +710,20 @@
           aggressive: true, stripExports: true, stripImports: true, stripTypeScript: true
         });
         codeToRun = norm.code;
+        normalized = true;
         exportedEntries = norm.exportedEntries || [];
       } catch (ne) {
         console.warn('[ThreeJSCodeRunner] normalizer 失败，回退原始代码:', ne && ne.message);
       }
     }
 
-    const cleaned = stripImports(codeToRun);
+    const cleaned = normalized ? codeToRun : stripImports(codeToRun);
 
     // 入口函数候选列表：export 导出的函数优先；
     // 其次扫描顶层 create*/build*/make* 函数声明（兜底：兼容修复前已保存、丢失 export 信息的代码块，
     // create 组优先于 build 组，避免 buildMaterials 之类的辅助函数抢占入口）；
     // 最后是常见入口名
-    var __fnScanRe = /^function\s+((?:create|build|make)[A-Z][\w$]*)\s*\(/gm;
+    var __fnScanRe = /^\s*(?:(?:async\s+)?function\s+|(?:let|var|const)\s+)((?:create|build|make)[A-Z][\w$]*)\s*(?:\(|=)/gm;
     var __scanCreate = [], __scanBuild = [], __scanMake = [];
     var __fnm;
     while ((__fnm = __fnScanRe.exec(cleaned)) !== null) {
@@ -595,7 +752,7 @@
       'navigator', 'alertFn', 'confirmFn', 'promptFn',
       'atob', 'btoa', 'indexedDB', 'Notification',
       'document', 'window', 'requestAnimationFrame', 'cancelAnimationFrame',
-      'setInterval', 'setTimeout', 'clearInterval', 'clearTimeout'
+      'setInterval', 'setTimeout', 'clearInterval', 'clearTimeout', 'scene'
     ];
     const __execParamValues = [
       THREE3, THREE3.OrbitControls, THREE3.GLTFLoader, THREE3.DRACOLoader, THREE3.RoomEnvironment,
@@ -606,27 +763,19 @@
       securityStubs.evalFn, securityStubs.Worker, securityStubs.WebSocket, securityStubs.AudioCtor, securityStubs.ImageCtor,
       securityStubs.navigator, securityStubs.alertFn, securityStubs.confirmFn, securityStubs.promptFn,
       securityStubs.atob, securityStubs.btoa, securityStubs.indexedDB, securityStubs.Notification,
-      docStub, windowStub, captureRAF, noopCancel,
-      timerStubs.setInterval, timerStubs.setTimeout, timerStubs.clearInterval, timerStubs.clearTimeout
+      docStub, windowStub, captureRAF, cancelRAF,
+      timerStubs.setInterval, timerStubs.setTimeout, timerStubs.clearInterval, timerStubs.clearTimeout, captureScene
     ];
     const __AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     let __usedAsyncExec = false;
 
-    // 【2026-09-24 收敛】世界模式收尾（同步/异步共用一份实现）：
-    // 调用入口函数 → 问题库体检（自动修复）→ 清洗器兜底。
-    // 异步场景下由 Promise 回调再调一次：此时才知道异步代码里的入口函数（body 末尾
-    // `return __entry` 经 Promise 传回），旧实现从不调用它 → 只靠入口函数产出的
-    // 顶层 await 代码块会"什么都没有"（无报错、无内容）。
-    function finalizeWorld(silent) {
-      if (mode !== 'world') return;
-      if (typeof createGeometry === 'function') {
-        try {
-          const g = createGeometry(THREE, captureScene);
-          if (g && g !== captureScene) captureScene.add(g);
-        } catch (e) {
-          console.error('[ThreeJSCodeRunner] createGeometry 调用失败:', e);
-        }
-      }
+    function reportError(err) {
+      if (disposed || runError) return;
+      runError = err instanceof Error ? err : new Error(String(err));
+      console.warn('[ThreeJSCodeRunner]', runError.message);
+    }
+    function auditWorld(silent) {
+      if (mode !== 'world' || disposed) return;
       if (typeof ThreeJSIssueRegistry !== 'undefined' && ThreeJSIssueRegistry.auditScene) {
         try { ThreeJSIssueRegistry.auditScene(captureScene, THREE, { logarithmicDepth: true, silent: !!silent }); } catch (ie) {}
       }
@@ -634,27 +783,74 @@
         try { ThreeJSWorldSanitizer.sanitize(captureScene, THREE); } catch (se) {}
       }
     }
+    // 顶层 await、加载事件和入口函数共享同一等待状态。同步结果仍同步可见。
+    let pending = 0;
+    function settle(value, done) {
+      if (value && typeof value.then === 'function') {
+        pending++;
+        captureScene.userData.__asyncPending = true;
+        Promise.resolve(value).then(result => {
+          if (!disposed) done(result);
+        }).catch(reportError).finally(() => {
+          if (--pending === 0) {
+            captureScene.userData.__asyncPending = false;
+            if (!loading) auditWorld(true);
+          }
+        });
+      } else done(value);
+    }
+    function attach(obj) {
+      if (obj?.isObject3D === true && obj !== captureScene && !obj.parent) captureScene.add(obj);
+    }
+    function finalizeWorld(entry) {
+      if (mode !== 'world' || disposed) return;
+      try {
+        for (const target of [docStub, windowStub]) {
+          if (typeof target.onload === 'function') startup.push({target, type:'load', fn:target.onload});
+        }
+        const listeners = startup.splice(0);
+        for (const type of ['DOMContentLoaded', 'ready', 'load']) {
+          for (const item of listeners) {
+            if (item.type === type) settle(item.fn.call(item.target, {type, target:item.target}), attach);
+          }
+        }
+        // 整页通常已经调用了 init()。此时再猜一个 create*/init 会重复建模或重启加载。
+        if (typeof entry === 'function') {
+          if (!listeners.length && !hasContent(captureScene) && !rafQueue.size && !frameRef.cb && !loading &&
+              (!sceneCreated || entry.name === 'createGeometry' || !/^(?:init|main|setup|start|run)$/.test(entry.name)))
+            settle(entry(THREE3, captureScene), attach);
+        } else attach(entry);
+      } catch (err) { reportError(err); }
+      // 辅助线不参与世界尺寸计算，避免模型到达前先按相机视锥或地网缩放。
+      const helpers = [];
+      captureScene.traverse(node => { if (/^(?:Axes|Grid|Camera|PolarGrid|Box3?)Helper$/.test(node.type)) helpers.push(node); });
+      helpers.forEach(node => node.removeFromParent());
+      if (!pending && !loading && !runError) {
+        awaitFirstFrame = !!(frameRef.cb || rafQueue.size) && !hasContent(captureScene);
+        if (!awaitFirstFrame) auditWorld(false);
+      }
+    }
     const __execSource = function (src) {
-      const body = src + '\n;var __entry = null;' +
+      const body = '{\n' + src + '\n;var __entry = null;' +
         'var __ens = [];' +
         'if (typeof __export_entries !== "undefined" && Object.prototype.toString.call(__export_entries) === "[object Array]") { for (var __xi = 0; __xi < __export_entries.length; __xi++) __ens.push(__export_entries[__xi]); }' +
         'var __ns = ' + __entryListStr + ';' +
         'for (var __ei = 0; __ei < __ns.length; __ei++) { if (__ens.indexOf(__ns[__ei]) < 0) __ens.push(__ns[__ei]); }' +
         'if (typeof createGeometry === "function") __entry = createGeometry;' +
-        'else if (typeof __export_default === "function") __entry = __export_default;' +
+        'else if (typeof __export_default !== "undefined") __entry = __export_default;' +
         'else {' +
         '  for (var __ni = 0; __ni < __ens.length; __ni++) {' +
         '    try { var __fn = eval(__ens[__ni]); if (typeof __fn === "function") { __entry = __fn; break; } } catch(__ne) {}' +
         '  }' +
         '}' +
-        'return __entry;';
+        'return __entry;\n}';
       let executeCode;
       // 顶层 await 兜底（2026-09-24）：同步 Function 构造报 await 语法错误时，
       // 换 AsyncFunction 执行——world 模式捕获组是活引用，异步完成后 add 的对象照样显示
       try {
         executeCode = Function.apply(null, __execParamNames.concat([body]));
       } catch (syntaxErr) {
-        if (syntaxErr && syntaxErr.name === 'SyntaxError' && /await/.test(String(syntaxErr.message || syntaxErr))) {
+        if (syntaxErr && syntaxErr.name === 'SyntaxError' && /\bawait\b/.test(src)) {
           executeCode = __AsyncFunction.apply(null, __execParamNames.concat([body]));
           __usedAsyncExec = true;
         } else {
@@ -662,19 +858,7 @@
         }
       }
       if (__usedAsyncExec) {
-        captureScene.userData.__asyncPending = true; // 诊断/验收用标记（完成后置 false）
-        Promise.resolve(executeCode.apply(null, __execParamValues)).then(function (entry) {
-          // 异步代码的入口函数：body 末尾 `return __entry` 会作为 Promise 值传回
-          if (typeof entry === 'function') createGeometry = entry;
-          captureScene.userData.__asyncPending = false;
-          finalizeWorld(true); // 异步完成后再补一遍：调入口函数 + 体检 + 清洗
-        }, function (asyncErr) {
-          captureScene.userData.__asyncPending = false;
-          console.error('[ThreeJSCodeRunner] 异步执行失败:', asyncErr);
-        });
-        // 返回 null 只是"同步阶段拿不到入口函数"；runThreeJSCode 尾部仍会把捕获组赋给
-        // object（world 模式 object=captureScene，活引用）→ 调用方不会显示错误占位，
-        // 异步内容到达后自动可见。
+        settle(executeCode.apply(null, __execParamValues), finalizeWorld);
         return null;
       }
       return executeCode.apply(null, __execParamValues);
@@ -693,7 +877,14 @@
           ? /([A-Za-z_$][\w$]*) is not defined/.exec(__lastErr.message || String(__lastErr)) : null;
         if (!__refMatch || __injected.indexOf(__refMatch[1]) >= 0) break;
         __injected.push(__refMatch[1]);
-        const __prefix = __injected.map(function (n) { return 'var ' + n + ' = {};'; }).join('\n') + '\n';
+        const __prefix = __injected.map(function (n) {
+          return 'var ' + n + ' = ' + (n === 'scene' ? 'new THREE.Scene()' : '{}') + ';';
+        }).join('\n') + '\n';
+        startup.length = 0;
+        rafQueue.clear();
+        frameRef.cb = null;
+        sceneCreated = false;
+        captureScene.clear();
         try {
           createGeometry = __execSource(__prefix + cleaned);
           console.warn('[ThreeJSCodeRunner] 检测到未声明变量 ' + __injected.join(', ') + '，已注入空对象桩并重试成功');
@@ -711,10 +902,7 @@
 
     let object = null;
     if (mode === 'world') {
-      // 收尾统一走 finalizeWorld（与异步路径同一份实现）：
-      // 入口函数调用（含 `g === captureScene` 自添加守卫，r185 阶段 2 验收发现）
-      // → 问题库体检（ISS 自动处置）→ 清洗器兜底（灯光/反射/环境等副作用）
-      finalizeWorld(false);
+      if (!__usedAsyncExec && !runError) finalizeWorld(createGeometry);
       object = captureScene;
     }
 
@@ -877,8 +1065,28 @@
 
     return {
       object: object,
-      onFrame: function () { if (frameRef.cb) { try { frameRef.cb(nowTs()); } catch (e) {} } },
+      get initializing() { return !!(pending || loading); },
+      get waiting() { return !disposed && !!(pending || loading || rafQueue.size || frameRef.cb); },
+      onFrame: function () {
+        if (disposed || (!frameRef.cb && !rafQueue.size)) return;
+        const time = nowTs();
+        const ids = Array.from(rafQueue.keys());
+        if (frameRef.cb) { try { frameRef.cb(time); } catch (e) { reportError(e); } }
+        for (const id of ids) {
+          const fn = rafQueue.get(id);
+          rafQueue.delete(id);
+          if (fn) { try { fn(time); } catch (e) { reportError(e); } }
+        }
+        if (awaitFirstFrame && hasContent(captureScene)) {
+          awaitFirstFrame = false;
+          auditWorld(true);
+        }
+      },
       dispose: function () {
+        disposed = true;
+        cleanup.splice(0).forEach(stop => stop());
+        rafQueue.clear();
+        frameRef.cb = null;
         previewRunning = false;
         if (previewRAF && global.cancelAnimationFrame) global.cancelAnimationFrame(previewRAF);
         // 清理 preview 模式下注入的 canvas 元素（防止救援链堆积）
@@ -891,12 +1099,13 @@
           }
         }
       },
-      error: runError
+      get error() { return runError; }
     };
   }
 
   global.ThreeJSCodeRunner = {
     runThreeJSCode: runThreeJSCode,
+    previewModels, previewTextures, isContent, hasContent, waitForContent,
     cleanThreeJSCode: cleanThreeJSCode,
     stripImports: stripImports
   };

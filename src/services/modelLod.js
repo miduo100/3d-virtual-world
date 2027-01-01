@@ -1,12 +1,13 @@
 /**
- * modelLod.js — 模型 LOD 三版（中模/低模）生成服务
+ * modelLod.js — 中低模生成，极端模型额外生成近身 _high.glb，原件供编辑保留
  *
  * 规格（冻结，见《LOD三版模型方案-开发规划与规范.md》第 2 节）：
  *   基准名 = 生效文件名去掉末尾的 _dec.glb 或 .glb
  *   中模   = 基准名 + '_mid.glb'（gltfpack -si 0.25；且受绝对上限 MID_TARGET_FACES 收口，
  *          压缩标准后台可调，2026-09-14 用户决策，见 getLodGenConfig）
  *   低模   = 基准名 + '_lod.glb'（gltfpack -si 0.01 -sa 激进简化，2026-09-12 二期收尾决策）
- *   源模型面数 < 5000 → 不生成；输出面数 < 300 或未小于源 → 判无效并清理
+ *   普通源模型面数 < 5000 → 不生成；超大纹理小网格可仅降采样纹理
+ *   几何简化输出面数 < 16 或未小于源 → 判无效并清理
  *   收益闸门：低模面数 ≥ 中模面数 → 判无效（reason: no-benefit-vs-mid），不落盘
  *   幂等：已存在的中/低模文件直接跳过（force=true 才重做）
  *   不删除/不覆盖任何原始 .glb 或 _dec.glb
@@ -23,13 +24,17 @@ const path = require('path');
 const fs = require('fs');
 const { runPack } = require('./modelDecimate');
 const { stripVariantTextures } = require('./glbTextureStripper');
+const { Worker } = require('worker_threads');
+const { randomUUID } = require('crypto');
+const { analyzeGlb, publishProfile, resizeVariant, readBounds, documentBounds } = require('./lodProfile');
+const { decodeDracoToTemp } = require('./dracoDecode');
 
 const MID_RATIO = '0.25';
 // 中模样式标准（2026-09-14 用户决策）：设【绝对面数上限】，与源模型大小无关。
 // 此前中模 = 源 × 25%，超大模型（源 150 万面）的中模高达 37.5 万面，中模带多件
 // 同显时 GPU 支出仍然巨大。中模在中模带（几十米开外）观看，压到上限以内与拉近看
 // 感知差别小；需要更精细的中距观感，应调大后台「高模带距离(near)」而非放宽面数。
-// 不加 -sa / 边坍缩等变形性压缩（中模必须保留大体轮廓）；gltfpack 触底压不到上限
+// 普通模型不加 -sa，超大几何使用 -sa 防止百万面中模。gltfpack 触底压不到上限
 // 时如实落盘（同低模口径：能压多低压多少）。
 const MID_TARGET_FACES = 50000;
 // 低模样式标准（2026-09-13 用户决策）：「低模要有低模的样子——100 面以内，以后所有低模都按这个来」。
@@ -46,6 +51,8 @@ const MIN_SOURCE_TRIS = 5000;   // 源模型面数下限（低于此值不做 LO
 // 中模输出数千面，不受此值影响。
 const MIN_OUTPUT_TRIS = 16;
 const MID_SUFFIX = '_mid.glb';
+const HIGH_SUFFIX = '_high.glb';
+const HIGH_TARGET_FACES = 400000;
 const LOW_SUFFIX = '_lod.glb';
 // 低模收益余量：低模面数 ≥ 中模 × MARGIN 即判无效、不落盘。
 //
@@ -169,7 +176,7 @@ function lodPaths(absPath) {
   const name = path.basename(absPath || '');
   let base = name.replace(/_dec\.glb$/i, '');
   if (base === name) base = name.replace(/\.glb$/i, '');
-  return { base, midPath: path.join(dir, base + MID_SUFFIX), lowPath: path.join(dir, base + LOW_SUFFIX) };
+  return { base, highPath: path.join(dir, base + HIGH_SUFFIX), midPath: path.join(dir, base + MID_SUFFIX), lowPath: path.join(dir, base + LOW_SUFFIX) };
 }
 
 /** 低模「已判定无收益」标记文件路径（与 lowPath 同目录同基准名） */
@@ -183,9 +190,9 @@ function _variantKey(absPath) {
   return (path.dirname(absPath) + '|' + p.base).toLowerCase();
 }
 
-/** 中/低模文件本身不可作为生成源 */
+/** 所有派生档均不可作为新的生成源 */
 function _isVariantSource(absPath) {
-  return new RegExp(`(_mid|_lod)\\.glb$`, 'i').test(absPath || '');
+  return /_(high|mid|lod)\.glb$/i.test(absPath || '');
 }
 
 /**
@@ -215,14 +222,15 @@ async function _safeUnlink(p) {
  * @param {string[]} [extraArgs] 传给 gltfpack 的追加参数（低模 ['-sa']）
  * @returns {Promise<{status:'generated'|'exists'|'failed', path:string, tris?:number, ratio?:number, reason?:string, error?:string}>}
  */
-async function _generateOne(srcPath, dstPath, ratio, sourceTris, force, benefitRef, extraArgs) {
-  if (fs.existsSync(dstPath) && !force) {
+async function _generateOne(srcPath, dstPath, ratio, sourceTris, force, benefitRef, extraArgs, heavy, level = 'mid') {
+  if (!force && countTrisExact(dstPath) > 0) {
+    if (heavy) return { status: 'exists', path: dstPath, tris: countTrisExact(dstPath) };
     // 幂等补剥：存量变体（贴图剥离上线前生成）在再次触发生成时补一次剥离（已剥过的幂等跳过）
     const fixup = await stripVariantTextures(dstPath, { sourcePath: srcPath });
     if (fixup.ok) console.log(`[modelLod] 变体贴图补剥 ${path.basename(dstPath)}: ${fmtBytes(fixup.saved)}`);
     return { status: 'exists', path: dstPath, tris: countTrisExact(dstPath) };
   }
-  const tmpPath = dstPath + '.tmp.glb';
+  const tmpPath = dstPath + '.' + randomUUID() + '.tmp.glb';
   try {
     await _safeUnlink(tmpPath);
     await runPack(srcPath, tmpPath, ratio, extraArgs);
@@ -246,10 +254,16 @@ async function _generateOne(srcPath, dstPath, ratio, sourceTris, force, benefitR
         tris: outTris, refTris: benefitRef.tris,
       };
     }
-    // 二期「变体复用高模贴图」：变体文件只留几何，贴图由前端按节点名借用高模材质。
-    // 剥离失败（闸门拦截/解析失败）不影响变体落盘，只是该变体多带一份贴图。
-    const stripped = await stripVariantTextures(tmpPath, { sourcePath: srcPath });
-    if (stripped.ok) console.log(`[modelLod] 变体贴图已剥离 ${path.basename(dstPath)}: ${fmtBytes(stripped.saved)}`);
+    // 普通模型沿用高模贴图，超大模型带独立的小贴图以便跳过高模加载。
+    if (heavy) await resizeVariant(tmpPath, level);
+    else await stripVariantTextures(tmpPath, { sourcePath: srcPath });
+    if (level === 'high') {
+      const output = analyzeGlb(tmpPath);
+      if (!output || output.unknownTextures || output.textureBytes > 64 * 1024 ** 2 || output.maxTextureSize > 1024) {
+        await _safeUnlink(tmpPath);
+        return { status: 'failed', path: dstPath, reason: 'high-texture-budget' };
+      }
+    }
     await fs.promises.rename(tmpPath, dstPath);
     return { status: 'generated', path: dstPath, tris: outTris, ratio: +(outTris / sourceTris).toFixed(3) };
   } catch (e) {
@@ -270,17 +284,19 @@ async function _generateOne(srcPath, dstPath, ratio, sourceTris, force, benefitR
  * @param {object|null} [benefitRef] 收益参照（低模须小于中模）：{ tris, label }
  * @param {number} [targetFaces] 低模目标面数（后台 lod_low_target_faces，默认 100）
  */
-async function _generateLow(srcPath, dstPath, sourceTris, force, benefitRef, targetFaces) {
+async function _generateLow(srcPath, dstPath, sourceTris, force, benefitRef, targetFaces, heavy) {
   const lowTarget = (Number.isFinite(targetFaces) && targetFaces >= 16)
     ? Math.floor(targetFaces) : LOW_TARGET_FACES;
-  if (fs.existsSync(dstPath) && !force) {
+  if (!force && countTrisExact(dstPath) > 0) {
+    if (heavy) return { status: 'exists', path: dstPath, tris: countTrisExact(dstPath) };
     // 幂等补剥（与 _generateOne 同口径）
     const fixup = await stripVariantTextures(dstPath, { sourcePath: srcPath });
     if (fixup.ok) console.log(`[modelLod] 变体贴图补剥 ${path.basename(dstPath)}: ${fmtBytes(fixup.saved)}`);
     return { status: 'exists', path: dstPath, tris: countTrisExact(dstPath) };
   }
-  const tmpA = dstPath + '.tmp.glb';
-  const tmpB = dstPath + '.tmp2.glb';
+  const prefix = dstPath + '.' + randomUUID();
+  const tmpA = prefix + '.tmp.glb';
+  const tmpB = prefix + '.tmp2.glb';
   try {
     await _safeUnlink(tmpA);
     await _safeUnlink(tmpB);
@@ -305,11 +321,11 @@ async function _generateLow(srcPath, dstPath, sourceTris, force, benefitRef, tar
       tris = t2;
     }
     // 先剥贴图（借高模材质，二期 A 口径）——reducer 只吃纯几何/可搬运结构
-    const stripped = await stripVariantTextures(cur, { sourcePath: srcPath });
-    if (stripped.ok) console.log(`[modelLod] 变体贴图已剥离 ${path.basename(dstPath)}: ${fmtBytes(stripped.saved)}`);
+    if (heavy) await resizeVariant(cur, 'low');
+    else await stripVariantTextures(cur, { sourcePath: srcPath });
     // 最终保证阶段（会话 3 机动 2）：gltfpack 触拓扑下限仍 > 目标面数的，
     // 用 glbFaceReducer 贪心边坍缩强制压到 ≤lowTarget（失败保留 gltfpack 输出）
-    if (tris > lowTarget) {
+    if (tris > lowTarget && !heavy) {
       try {
         const red = require('./glbFaceReducer').reduceGlbFaces(cur, lowTarget);
         if (red.ok && red.trisAfter < tris) {
@@ -349,6 +365,9 @@ async function _generateLow(srcPath, dstPath, sourceTris, force, benefitRef, tar
   }
 }
 
+const activeJobs = new Map();
+let heavyQueue = Promise.resolve();
+
 /**
  * 幂等生成中/低模两个变体（绝不抛异常）
  * @param {string} absPath 生效模型文件的绝对路径（原文件或 _dec.glb）
@@ -361,66 +380,144 @@ async function _generateLow(srcPath, dstPath, sourceTris, force, benefitRef, tar
  *   { ok, skipped, reason?, source, base, sourceTris, variants:{mid,low} }
  *   skipped 时的 reason：bad-path / format / not-found / lod-variant-source / not-glb-or-empty / low-poly-source / error
  */
-async function generateLodVariants(absPath, { force = false, minSourceTris } = {}) {
-  const empty = { ok: false, skipped: false, source: absPath || null, base: null, sourceTris: 0, variants: {} };
+function generateLodVariants(absPath, options = {}) {
+  if (typeof absPath !== 'string' || !absPath) return Promise.resolve({ ok: false, skipped: true, reason: 'bad-path', variants: {} });
+  const key = _variantKey(path.resolve(absPath));
+  if (activeJobs.has(key)) return activeJobs.get(key);
+  const job = _prepareLod(absPath, options).finally(() => activeJobs.delete(key));
+  activeJobs.set(key, job);
+  return job;
+}
+
+function runWorker(data) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(require.resolve('./modelLodWorker'), { workerData: data });
+    // 等退出后才放行下一件，避免两个 Draco/WASM 堆同时驻留。
+    let result;
+    worker.once('message', value => { result = value; });
+    worker.once('error', reject);
+    worker.once('exit', code => {
+      if (code === 0 && result) resolve(result);
+      else reject(new Error('LOD worker exited: ' + code));
+    });
+  });
+}
+
+async function _prepareLod(absPath, { force = false, minSourceTris } = {}) {
+  const empty = { ok: false, skipped: false, source: absPath, base: null, sourceTris: 0, variants: {} };
   try {
-    if (!absPath || typeof absPath !== 'string') return { ...empty, skipped: true, reason: 'bad-path' };
     if (path.extname(absPath).toLowerCase() !== '.glb') return { ...empty, skipped: true, reason: 'format' };
     if (!fs.existsSync(absPath)) return { ...empty, skipped: true, reason: 'not-found' };
     if (_isVariantSource(absPath)) return { ...empty, skipped: true, reason: 'lod-variant-source' };
-
-    // 规范 2.2：有名同名的 _dec.glb 时以它为准（原文件可能只是留作 restore 的历史副本）
     const srcPath = resolveLodSource(absPath);
-    const sourceTris = countTrisExact(srcPath);
     const base = lodPaths(absPath);
+    const profile = analyzeGlb(srcPath);
+    if (!profile?.sourceTris) return { ...empty, skipped: true, reason: 'not-glb-or-empty' };
+    const sourceTris = profile.sourceTris;
     const head = { ...empty, base: base.base, sourceTris, sourceUsed: srcPath };
-
-    if (sourceTris <= 0) return { ...head, skipped: true, reason: 'not-glb-or-empty' };
     const minSrc = (Number.isFinite(minSourceTris) && minSourceTris >= 0) ? minSourceTris : MIN_SOURCE_TRIS;
-    if (sourceTris < minSrc) return { ...head, skipped: true, reason: 'low-poly-source' };
+    let result;
+    if (sourceTris < minSrc && !profile.heavy) {
+      result = { ...head, skipped: true, reason: 'low-poly-source' };
+    } else {
+      const data = { srcPath, base, profile, head, force, genCfg: await getLodGenConfig() };
+      if (profile.heavy || profile.draco) {
+        const job = heavyQueue.then(() => runWorker(data));
+        heavyQueue = job.catch(() => {});
+        result = await job.catch(e => ({ ...head, reason: 'worker-failed', error: e.message }));
+      } else {
+        result = await _generatePrepared(data);
+      }
+    }
+    try { result.profile = publishProfile(srcPath, base, profile, result); }
+    catch (e) { result.profileError = e.message; console.warn('[modelLod] 元数据写入失败:', e.message); }
+    return result;
+  } catch (e) {
+    return { ...empty, skipped: true, reason: 'error', error: e.message };
+  }
+}
 
-    // 先中模，再以中模面数作为低模的收益参照（低模必须真的比中模更轻，否则不落盘）
+async function textureOnly(src, dst, level, force) {
+  const existing = !force && countTrisExact(dst);
+  if (existing) return { status: 'exists', path: dst, tris: existing };
+  const tmp = dst + '.' + randomUUID() + '.tmp.glb';
+  try {
+    await fs.promises.copyFile(src, tmp, fs.constants.COPYFILE_EXCL);
+    const changed = await resizeVariant(tmp, level);
+    const tris = countTrisExact(tmp);
+    if (!changed || !tris) return { status: 'failed', path: dst, reason: 'texture-not-reduced' };
+    await fs.promises.rename(tmp, dst);
+    return { status: 'generated', path: dst, tris, ratio: 1 };
+  } finally { await _safeUnlink(tmp); }
+}
+
+async function _generatePrepared({ srcPath, base, profile, head, force, genCfg }) {
+  const { sourceTris, heavy, draco, renderTris } = profile;
+  let decodedPath = null;
+  try {
+    // 复用同一份解码结果。不改写原件，也不将展开的大文件留在公开目录。
+    if (heavy && !force) {
+      try {
+        const prior = JSON.parse(await fs.promises.readFile(base.lowPath.replace(/\.glb$/i, '.json'), 'utf8'));
+        if (prior.sourceTris === sourceTris) head.bounds = prior.bounds;
+      } catch { /* 首次生成 */ }
+    }
+    const missingHigh = profile.extreme && !countTrisExact(base.highPath);
+    if (draco && (force || missingHigh || (heavy && !head.bounds) || !countTrisExact(base.midPath) || !countTrisExact(base.lowPath))) {
+      const tempDir = path.resolve(__dirname, '../../logs/lod-tmp');
+      await fs.promises.mkdir(tempDir, { recursive: true });
+      const decoded = await decodeDracoToTemp(srcPath, { tempDir, onDecoded(doc) {
+        if (heavy) {
+          try { head.bounds = documentBounds(doc); }
+          catch (e) { console.warn('[modelLod] 省略包围盒:', e.message); }
+        }
+      } });
+      if (!decoded.decoded) return { ...head, reason: 'draco-decode-failed', error: decoded.error || decoded.reason };
+      decodedPath = decoded.decodedPath;
+    }
+    const packSource = decodedPath || srcPath;
     const variants = {};
-    // 中模压缩标准（2026-09-14 后台可调，getLodGenConfig）：
-    //   faces 模式：源面数 > 上限时用 上限/源面数 定向比例收口；源 ≤ 上限时维持 0.25 相对比例
-    //   percent 模式：中模 = 源 × 该百分比（不限绝对面数）
-    const genCfg = await getLodGenConfig();
+    if (!draco && heavy && !head.bounds) {
+      try { head.bounds = await readBounds(srcPath); }
+      catch (e) { console.warn('[modelLod] 省略包围盒:', e.message); }
+    }
+    if (profile.extreme) {
+      // 近身档仅供浏览。-sa 对多部件模型会超额简化，按展开面数预留简化余量。
+      const allowance = renderTris > sourceTris && sourceTris > 2000000 ? 2 : 1;
+      const highRatio = Math.min(0.8, HIGH_TARGET_FACES * allowance / Math.max(sourceTris, renderTris)).toFixed(6);
+      variants.high = await _generateOne(packSource, base.highPath, highRatio, sourceTris, force, null,
+        LOW_EXTRA_ARGS, true, 'high');
+    }
+    if (heavy && sourceTris < MIN_SOURCE_TRIS && profile.textureCount) {
+      // 海报等可能只有两个三角形。简化几何无收益，直接等比降采样贴图。
+      variants.mid = await textureOnly(packSource, base.midPath, 'mid', force);
+      variants.low = await textureOnly(packSource, base.lowPath, 'low', force);
+      if (variants.low.status !== 'failed') await _safeUnlink(lowSkipPath(base.lowPath));
+      return { ...head, variants, ok: Object.values(variants).some(v => v.status !== 'failed') };
+    }
     let midRatio = MID_RATIO;
     if (genCfg.midCapMode === 'percent') {
       midRatio = Math.min(0.99, Math.max(0.001, genCfg.midPercent / 100)).toFixed(6);
     } else if (sourceTris > genCfg.midMaxFaces) {
       midRatio = (genCfg.midMaxFaces / sourceTris).toFixed(6);
     }
-    variants.mid = await _generateOne(srcPath, base.midPath, midRatio, sourceTris, force);
-    const midTris = (variants.mid.status === 'generated' || variants.mid.status === 'exists')
-      ? (variants.mid.tris || countTrisExact(base.midPath))
-      : 0;
+    // 多实例场景按展开后的面数定比。超大模型使用激进简化，避免默认拓扑限制留下百万面中模。
+    const largeGeometry = Math.max(sourceTris, renderTris) >= 500000;
+    if (largeGeometry && genCfg.midCapMode === 'faces') {
+      midRatio = Math.min(Number(midRatio), genCfg.midMaxFaces / Math.max(sourceTris, renderTris)).toFixed(6);
+    }
+    variants.mid = await _generateOne(packSource, base.midPath, midRatio, sourceTris, force, null,
+      largeGeometry ? LOW_EXTRA_ARGS : undefined, heavy);
+    const midTris = ['generated', 'exists'].includes(variants.mid.status) ? variants.mid.tris : 0;
+    // 超大模型的低模从已简化的中模继续处理，不再把完整高模读入 WASM。
+    const reuseMid = heavy && midTris && (!profile.textureCount || analyzeGlb(base.midPath)?.textureCount);
     variants.low = await _generateLow(
-      srcPath, base.lowPath, sourceTris, force,
+      reuseMid ? base.midPath : packSource, base.lowPath, reuseMid ? midTris : sourceTris, force,
       midTris > 0 ? { tris: midTris, label: 'mid', margin: LOW_BENEFIT_MARGIN } : null,
-      genCfg.lowTargetFaces
+      genCfg.lowTargetFaces, heavy
     );
-    // 低模「已判定无收益」标记：落盘成功则清除标记；被收益闸门拦下则留下标记；
-    // 其它失败原因（error / too-few-tris / not-reduced / no-output）不写标记 ——
-    // 那些是可能恢复的失败，应继续算作「待生成」以便重试。
-    // ★ Draco 压缩源例外（2026-10-14）：gltfpack 没有 Draco 解码器，「file requires
-    //   Draco mesh compression support」是**永久不可生成**（实测 model-1783481710732
-    //   141802 面反复失败）。归入终态：改写 reason 便于诊断 + 写 skip 标记，
-    //   否则后台「待生成」永远清不掉、一键生成每次都空转重试。
     const skipPath = lowSkipPath(base.lowPath);
-    const dracoHit = [variants.mid, variants.low].some(function (v) {
-      return /draco/i.test(String((v && v.error) || ''));
-    });
-    if (dracoHit) {
-      variants.mid.reason = 'draco-unsupported';
-      variants.low.reason = 'draco-unsupported';
-      try {
-        await fs.promises.writeFile(skipPath, JSON.stringify({
-          reason: 'draco-unsupported', midTris: 0, lowTris: 0,
-          source: path.basename(srcPath), at: new Date().toISOString(),
-        }), 'utf8');
-      } catch (_) { /* 标记写失败不影响主流程 */ }
-    } else if (variants.low.status === 'generated' || variants.low.status === 'exists') {
+    if (variants.low.status === 'generated' || variants.low.status === 'exists') {
       await _safeUnlink(skipPath);
     } else if (String(variants.low.reason || '').startsWith('no-benefit-vs-')) {
       try {
@@ -433,11 +530,13 @@ async function generateLodVariants(absPath, { force = false, minSourceTris } = {
     const okStatus = ['generated', 'exists'];
     return {
       ...head,
-      ok: okStatus.includes(variants.mid.status) || okStatus.includes(variants.low.status),
+      ok: Object.values(variants).some(v => okStatus.includes(v.status)),
       variants,
     };
   } catch (e) {
-    return { ...empty, skipped: true, reason: 'error', error: e.message };
+    return { ...head, reason: 'error', error: e.message };
+  } finally {
+    if (decodedPath) await _safeUnlink(decodedPath);
   }
 }
 
@@ -455,6 +554,14 @@ function _absFromDbPath(dbPath) {
   return path.join(PUBLIC_DIR, dbPath.replace(/^[\\/]+/, ''));
 }
 
+// 旧版把 Draco 误标为不可恢复。只认真正触发过收益闸门的标记，其余允许补生成。
+function hasBenefitSkip(lowPath) {
+  try {
+    const skip = JSON.parse(fs.readFileSync(lowSkipPath(lowPath), 'utf8'));
+    return /^no-benefit-vs-/.test(skip.reason);
+  } catch { return false; }
+}
+
 /** 递归收集上传目录下的高模 .glb（跳过备份目录与中/低模文件） */
 function _walkGlb(dir, depth, out) {
   if (depth > MAX_WALK_DEPTH) return out;
@@ -465,7 +572,7 @@ function _walkGlb(dir, depth, out) {
     if (ent.isDirectory()) {
       if (/^_?backup/i.test(ent.name)) return;
       _walkGlb(full, depth + 1, out);
-    } else if (/\.glb$/i.test(ent.name) && !new RegExp(`(_mid|_lod)\\.glb$`, 'i').test(ent.name) && !/\.tmp\.glb$/i.test(ent.name)) {
+    } else if (ent.isFile() && /\.glb$/i.test(ent.name) && !_isVariantSource(ent.name) && !/\.tmp\d*\.glb$/i.test(ent.name)) {
       out.push(full);
     }
   });
@@ -535,7 +642,9 @@ async function scanStatus() {
   const pendingList = [];
   const list = [];
 
-  groups.forEach((g) => {
+  for (const g of groups.values()) {
+    // 后台扫描大图库时按组让出事件循环，避免长时间阻塞世界服务。
+    if (list.length && list.length % 16 === 0) await new Promise(resolve => setImmediate(resolve));
     // 生效入口：_dec.glb 优先 → 数据库登记的那条 → 磁盘文件
     const decEntry = g.entries.find((e) => /_dec\.glb$/i.test(e.absPath));
     const dbEntry = g.entries.find((e) => e.id);
@@ -543,11 +652,12 @@ async function scanStatus() {
     superseded += g.entries.length - 1;
 
     const srcPath = resolveLodSource(eff.absPath);
-    const { midPath, lowPath } = lodPaths(eff.absPath);
+    const { highPath, midPath, lowPath } = lodPaths(eff.absPath);
     const hasSource = fs.existsSync(srcPath);
+    const hasHigh = fs.existsSync(highPath);
     const hasMid = fs.existsSync(midPath);
     const hasLow = fs.existsSync(lowPath);
-    const hasLowSkip = fs.existsSync(lowSkipPath(lowPath));
+    const hasLowSkip = !hasLow && hasBenefitSkip(lowPath);
     if (hasMid) midCount += 1;
     if (hasLow) lowCount += 1;
 
@@ -560,15 +670,11 @@ async function scanStatus() {
     } else {
       // 低模缺失但已被收益闸门判无效 → 不是待生成（否则永远清不掉）
       const lowUnresolved = !hasLow && !hasLowSkip;
-      // ★ 源不可用终态（2026-10-14）：mid/low 全缺但有 skip 标记（Draco 压缩源等
-      //   永久失败）→ 不算 pending，单独计数。旧判定 `!hasMid` 会把这类永远算待生成。
-      const unsupported = hasLowSkip && !hasMid && !hasLow;
-      if (unsupported) {
-        unsupportedSkipped += 1;
-        notEligible = true;
-      } else if (!hasMid || lowUnresolved) {
+      // 已有中低模的极端模型可单独补近身档；只读 GLB 头，不加载几何和图片。
+      const missingHigh = !hasHigh && hasMid && !lowUnresolved && analyzeGlb(srcPath, { geometryOnly: true })?.extreme;
+      if (!hasMid || lowUnresolved || missingHigh) {
         sourceTris = countTrisExact(srcPath);
-        if (sourceTris < MIN_SOURCE_TRIS) {
+        if (sourceTris < MIN_SOURCE_TRIS && !analyzeGlb(srcPath)?.heavy) {
           lowPolySkipped += 1;
           notEligible = true;
         } else {
@@ -581,10 +687,10 @@ async function scanStatus() {
 
     list.push({
       id: eff.id, name: eff.name, absPath: eff.absPath, sourcePath: srcPath,
-      aliases: g.entries.length, hasSource, hasMid, hasLow, hasLowSkip,
+      aliases: g.entries.length, hasSource, hasHigh, hasMid, hasLow, hasLowSkip,
       sourceTris, pending: isPending, notEligible,
     });
-  });
+  }
 
   lowBenefitSkipped = list.filter((m) => m.hasLowSkip && !m.hasLow).length;
 
@@ -621,12 +727,12 @@ async function batchGenerateMissing({ limit = 3 } = {}) {
 
   for (const item of batch) {
     const r = await generateLodVariants(item.absPath);
-    const ok = !!r.ok;
+    const ok = !!r.ok && !r.profile?.failed;
     if (ok) succeeded += 1;
     // ★ reason 透传（2026-10-14）：顶层 reason 只覆盖 skipped 类，variants 里
     //   的失败原因（draco-unsupported / gltfpack error 详情）此前全被丢成 null，
     //   后台一键生成"失败了但不知道为什么"。
-    const vErr = (r.variants && (r.variants.mid || r.variants.low)) || null;
+    const vErr = Object.values(r.variants || {}).find(v => v.status === 'failed');
     results.push({
       name: item.name,
       absPath: item.absPath,
@@ -638,6 +744,7 @@ async function batchGenerateMissing({ limit = 3 } = {}) {
           : vErr.reason))
         || null,
       sourceTris: r.sourceTris,
+      high: r.variants?.high?.status || null,
       mid: r.variants && r.variants.mid ? r.variants.mid.status : null,
       low: r.variants && r.variants.low ? r.variants.low.status : null,
     });
@@ -675,14 +782,14 @@ function _violationOf(entry, cfg) {
   const hasLow = fs.existsSync(lowPath);
   const sourceTris = fs.existsSync(entry.sourcePath) ? countTrisExact(entry.sourcePath) : 0;
   if (sourceTris <= 0) return null;
-  // 源模型低于 LOD 门槛 → 永远不该生成，缺失不算违规（避免重生成对低面数模型反复空转）
-  if (sourceTris < MIN_SOURCE_TRIS) return null;
+  if (sourceTris < MIN_SOURCE_TRIS && !analyzeGlb(entry.sourcePath)?.heavy) return null;
 
   // 变体缺失也算违规（2026-09-14 合并「一键生成」按钮到重生成：
   // 上传时生成失败 / 变体被删 / 磁盘孤儿文件，均由此路径补齐）。
   // 低模缺失但已有 skip 标记（收益闸门判过无效）不算违规。
   if (!hasMid) return 'mid 缺失';
-  if (!hasLow && !fs.existsSync(lowSkipPath(lowPath))) return 'low 缺失';
+  if (!hasLow && !hasBenefitSkip(lowPath)) return 'low 缺失';
+  if (sourceTris < MIN_SOURCE_TRIS) return null; // 仅降采样纹理
 
   let reason = null;
   if (hasMid) {
@@ -761,6 +868,8 @@ async function batchRegenByConfig({ limit = 3 } = {}) {
 }
 
 module.exports = {
+  _generatePrepared,
+  analyzeGlb,
   lodPaths,
   lowSkipPath,
   resolveLodSource,
@@ -779,6 +888,8 @@ module.exports = {
   MIN_SOURCE_TRIS,
   MIN_OUTPUT_TRIS,
   MID_SUFFIX,
+  HIGH_SUFFIX,
+  HIGH_TARGET_FACES,
   LOW_SUFFIX,
   LOW_SKIP_SUFFIX,
   UPLOAD_DIR,

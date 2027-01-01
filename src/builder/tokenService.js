@@ -17,12 +17,12 @@ const PREFIX = 'agt_';
 const PREFIX_LEN = 16; // token_prefix 列长度口径，如 'agt_a1b2c3d4e5f6'
 
 const VALID_SCOPES = [
-  'world:observe', 'world:read', 'world:build', 'world:assets', 'world:view', 'world:rollback',
+  'world:observe', 'world:read', 'world:build', 'world:assets', 'world:view', 'world:rollback', 'world:publish',
   // 预留（P0 不启用）：world:direct / world:play / world:stage
 ];
 
 const OWNER_SCOPES = [
-  'world:observe', 'world:read', 'world:build', 'world:assets', 'world:view', 'world:rollback',
+  'world:observe', 'world:read', 'world:build', 'world:assets', 'world:view', 'world:rollback', 'world:publish',
 ];
 
 function hashToken(token) {
@@ -36,6 +36,11 @@ function generateToken() {
 }
 
 /** 过滤 scope：未知/越界词一律剔除，去重 */
+function effectiveScopes(row) {
+  return row.role === 'owner' && OWNER_SCOPES.filter(s => s !== 'world:publish').every(s => row.scopes?.includes(s))
+      ? OWNER_SCOPES.slice() : (row.scopes || []);
+}
+
 function filterScopes(scopes) {
   const arr = Array.isArray(scopes) ? scopes : [];
   const kept = [];
@@ -61,8 +66,12 @@ async function issueToken(opts) {
     err.statusCode = 400;
     throw err;
   }
-  const role = String(o.role || 'owner').slice(0, 30);
-  const scopes = (o.scopes && o.scopes.length) ? filterScopes(o.scopes).kept : OWNER_SCOPES;
+  let role = String(o.role || 'owner').slice(0, 30);
+  const scopes = o.scopes === undefined ? OWNER_SCOPES : filterScopes(o.scopes).kept;
+  if (!scopes.length || (o.scopes && filterScopes(o.scopes).rejected.length)) {
+    throw Object.assign(new Error('请至少选择一项有效权限，不能包含未知权限'), { statusCode: 400 });
+  }
+  if (role === 'owner' && !scopes.includes('world:publish')) role = 'builder';
   const { token, prefix } = generateToken();
   const hash = hashToken(token);
   const r = await query(
@@ -124,7 +133,8 @@ async function verifyToken(token) {
     ok: true,
     worldId: row.world_id,
     tokenId: row.id,
-    scopes: row.scopes || [],
+    // 兼容升级前由后台签发的六项全权 owner；受限令牌不自动提权。
+    scopes: effectiveScopes(row),
     role: row.role,
     prefix: row.token_prefix,
     name: row.name,
@@ -151,7 +161,7 @@ async function listTokens(worldId) {
        FROM world_agent_tokens WHERE world_id = $1 ORDER BY created_at DESC`,
     [wid]
   );
-  return r.rows;
+  return r.rows.map(row => ({ ...row, scopes: effectiveScopes(row) }));
 }
 
 module.exports = {

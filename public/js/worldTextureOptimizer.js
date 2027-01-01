@@ -31,13 +31,53 @@
   let disposedCount = 0;
   let cacheHitCount = 0;
   let enabled = true;
+  // Different files in a glTF bundle often use the same external atlas.
+  // Share pixel sources only. Each texture keeps its own sampler, transforms
+  // and lifetime; the renderer reference-counts the underlying WebGL texture.
+  const externalSources = new Map();
+  let reusedSources = 0, reusedResizes = 0;
+  function externalKey(parser, url, tex, width, height, canvas) {
+    if (!parser?.associations || typeof WeakRef !== 'function' || !/\.gltf(?:$|\?)/i.test(url)) return;
+    const spec = parser.json?.textures?.[parser.associations.get(tex)?.textures];
+    const uri = parser.json?.images?.[spec?.source]?.uri;
+    if (!uri || spec?.extensions || /^(?:data|blob):/i.test(uri)) return;
+    try {
+      const path = new URL(uri, new URL(url, location.href)).href;
+      return [path, width, height, tex.colorSpace, tex.flipY, tex.type, tex.format, canvas].join('|');
+    } catch (_) { return; }
+  }
+  function shareExternalSources(gltf, url) {
+    const parser = gltf.parser;
+    if (!parser?.associations || typeof WeakRef !== 'function' || !/\.gltf(?:$|\?)/i.test(url)) return;
+    const seen = new Set();
+    gltf.scene.traverse(node => {
+      if (!node.isMesh) return;
+      for (const mat of [].concat(node.material || [])) for (const slot of TEXTURE_SLOTS) {
+        const tex = mat?.[slot];
+        if (!tex?.source || seen.has(tex) || tex.isCompressedTexture || tex.isVideoTexture) continue;
+        seen.add(tex);
+        const img = tex.image;
+        if (!img?.width || !img.height) continue;
+        const key = externalKey(parser, url, tex, img.width, img.height, tex.isCanvasTexture);
+        if (!key) continue;
+        const source = externalSources.get(key)?.deref();
+        if (source && source.data?.width === img.width && source.data.height === img.height) {
+          if (source !== tex.source) { tex.source = source; reusedSources++; }
+        } else {
+          if (externalSources.size >= 1024) externalSources.delete(externalSources.keys().next().value);
+          externalSources.set(key, new WeakRef(tex.source));
+        }
+      }
+    });
+  }
 
   // ===== 安全浅克隆：共享 geometry/material 引用，userData 避免 JSON 深拷贝（GLB extras 可能含不可序列化内容） =====
   function cloneShallow(root) {
     const savedUserData = root.userData;
     root.userData = null; // Object3D.clone() 会对 userData 做 JSON 深拷贝，置空规避循环引用/函数异常
-    const clone = root.clone();
-    root.userData = savedUserData;      // 恢复原件
+    let clone;
+    try { clone = root.clone(false); }
+    finally { root.userData = savedUserData; }
     clone.userData = savedUserData || {}; // 共享引用（调用方会覆盖 worldObjectId/name，不影响原件）
     clone.children = [];
     for (let i = 0; i < root.children.length; i++) {
@@ -59,17 +99,20 @@
   }
 
   // ===== 单张贴图降级（同步，单张耗时 30~100ms，故由外层分片调度） =====
-  function downsizeTexture(texture, maxSize) {
+  function downsizeTexture(texture, maxSize, shared) {
     const img = texture.image;
     try {
       const ratio = maxSize / Math.max(img.width, img.height);
       const w = Math.max(1, Math.round(img.width * ratio));
       const h = Math.max(1, Math.round(img.height * ratio));
-      const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(img, 0, 0, w, h);
+      const canvas = shared?.data || document.createElement('canvas');
+      if (!shared) {
+        canvas.width = w;
+        canvas.height = h;
+        // 这张画布仅做一次重采样，随后会被 WebGL 读作贴图。
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0, w, h);
+      }
       const newTex = new THREE.CanvasTexture(canvas);
       newTex.wrapS = texture.wrapS;
       newTex.wrapT = texture.wrapT;
@@ -83,6 +126,8 @@
       newTex.rotation = texture.rotation;
       newTex.anisotropy = Math.min(texture.anisotropy || 1, 4);
       newTex.needsUpdate = true;
+      // 在设置 needsUpdate 后才接入共享像素，避免增加共享 source 的版本并重复上传。
+      if (shared) newTex.source = shared;
       return newTex;
     } catch (e) {
       console.warn('[纹理降级] 单张贴图降级失败，保留原纹理:', e.message);
@@ -105,8 +150,22 @@
     });
   }
 
+  // 多个模型可并发返回，降采样共享帧配额，避免每个模型都同时抢占主线程。
+  let remaining = PER_FRAME_DOWNSCALE;
+  let refill = null;
+  async function reserveDownscale() {
+    while (!remaining) await refill;
+    if (!refill) {
+      refill = nextFrameWithTimeout(FRAME_WAIT_TIMEOUT).then(() => {
+        remaining = PER_FRAME_DOWNSCALE;
+        refill = null;
+      });
+    }
+    remaining--;
+  }
+
   // ===== 场景纹理降级（分片异步，每帧最多 PER_FRAME_DOWNSCALE 张） =====
-  async function downsizeSceneTextures(root, maxSize) {
+  async function downsizeSceneTextures(root, maxSize, associations, parser, url) {
     if (!root) return;
     // 收集需要降级的纹理（按 texture 对象去重，多材质共享时只降级一次）
     const texSet = new Set();
@@ -129,14 +188,20 @@
     const newTexMap = new Map();
     for (let i = 0; i < oldTexs.length; i++) {
       const oldTex = oldTexs[i];
-      const newTex = downsizeTexture(oldTex, maxSize);
+      const img = oldTex.image;
+      const ratio = maxSize / Math.max(img.width, img.height);
+      const w = Math.max(1, Math.round(img.width * ratio)), h = Math.max(1, Math.round(img.height * ratio));
+      const key = externalKey(parser, url, oldTex, w, h, true);
+      let shared = key && externalSources.get(key)?.deref();
+      if (shared?.data?.width !== w || shared?.data?.height !== h) shared = null;
+      if (!shared) await reserveDownscale();
+      const newTex = downsizeTexture(oldTex, maxSize, shared);
       if (newTex) {
+        if (associations?.has(oldTex)) associations.set(newTex, associations.get(oldTex));
         newTexMap.set(oldTex, newTex);
+        if (shared) { reusedSources++; reusedResizes++; continue; }
         downgradedCount++;
         console.log(`[纹理降级] ${oldTex.image.width}x${oldTex.image.height} → ${newTex.image.width}x${newTex.image.height}（累计 ${downgradedCount} 张）`);
-      }
-      if ((i + 1) % PER_FRAME_DOWNSCALE === 0 && i + 1 < oldTexs.length) {
-        await nextFrameWithTimeout(FRAME_WAIT_TIMEOUT);
       }
     }
 
@@ -164,6 +229,18 @@
   // 条目结构：{ scene, lastUsed, refCount, dead }
   //  - refCount：当前场景中引用此缓存的实例数（makeInstance +1 / releaseInstance -1）
   //  - dead：已被 LRU 淘汰但仍有实例引用，等引用归零时真释放（disposeScene）
+  // 同一路径可重新加载。按对象身份归还旧版本，不能误扣新版本的引用。
+  const owners = new WeakMap();
+  const held = new WeakSet();
+  const retired = new Set();
+  function retainInstance(source, instance) {
+    const entry = owners.get(source);
+    if (!entry || held.has(instance)) return false;
+    owners.set(instance, entry);
+    held.add(instance);
+    entry.refCount++;
+    return true;
+  }
   function cacheGet(url) {
     const entry = modelCache.get(url);
     if (entry && !entry.dead) {
@@ -199,8 +276,20 @@
     }
   }
   function cacheSet(url, scene) {
-    if (modelCache.size >= MAX_MODEL_CACHE) evictLRU();
-    modelCache.set(url, { scene, lastUsed: Date.now(), refCount: 0, dead: false });
+    const previous = modelCache.get(url);
+    if (previous && previous.scene === scene) return;
+    if (previous) {
+      previous.dead = true;
+      if (previous.refCount) retired.add(previous);
+      else disposeScene(previous.scene);
+      modelCache.delete(url);
+    }
+    let active = 0;
+    modelCache.forEach(entry => { if (!entry.dead) active++; });
+    if (active >= MAX_MODEL_CACHE) evictLRU();
+    const entry = { url, scene, lastUsed: Date.now(), refCount: 0, dead: false };
+    modelCache.set(url, entry);
+    owners.set(scene, entry);
   }
 
   // ===== 构造给调用方的实例（clone + 材质隔离，缓存原件永不直接进场景） =====
@@ -211,23 +300,21 @@
     if (url) {
       // 复制一份 userData 再附加来源，避免污染缓存原件的共享 userData
       inst.userData = { ...(inst.userData || {}), __texOptSource: url };
-      const entry = modelCache.get(url);
-      if (entry) entry.refCount++;
+      retainInstance(scene, inst);
     }
     return inst;
   }
 
   // ===== 释放实例：引用计数 -1，归零且条目已死亡（dead）时真释放 GPU 资源 =====
   function releaseInstance(inst) {
-    if (!inst || !inst.userData) return false;
-    const url = inst.userData.__texOptSource;
-    if (!url) return false;
-    const entry = modelCache.get(url);
-    if (!entry || entry.refCount <= 0) return false;
+    const entry = owners.get(inst);
+    if (!entry || !held.delete(inst)) return false;
+    const url = entry.url;
     entry.refCount--;
     if (entry.dead && entry.refCount === 0) {
       disposeScene(entry.scene);
-      modelCache.delete(url);
+      retired.delete(entry);
+      if (modelCache.get(url) === entry) modelCache.delete(url);
       console.log(`[纹理优化] 僵尸缓存最后引用释放，真释放 GPU 资源: ${url}`);
       return true;
     }
@@ -238,8 +325,13 @@
   function disposeScene(scene) {
     if (!scene) return;
     try {
+      const rigs = new Set();
       scene.traverse((child) => {
         if (!child.isMesh) return;
+        if (child.skeleton && !rigs.has(child.skeleton)) {
+          rigs.add(child.skeleton);
+          child.skeleton.dispose();
+        }
         if (child.geometry) {
           try { child.geometry.dispose(); } catch (e) {}
         }
@@ -261,17 +353,18 @@
   }
 
   // ===== 强制释放某 url 的缓存（外部调用：world.js cleanupModelCache 淘汰时） =====
-  function disposeModel(url) {
+  function disposeModel(url, owner) {
     if (!url) return { released: false, reason: 'no-url' };
-    const entry = modelCache.get(url);
+    const entry = owner ? owners.get(owner) : modelCache.get(url);
     if (!entry) return { released: false, reason: 'not-in-cache' };
+    if (entry !== modelCache.get(entry.url)) return { released: false, reason: 'retired' };
     if (entry.refCount > 0) {
       // 仍有实例引用：标记死亡，等最后一个实例释放时真释放
       entry.dead = true;
       return { released: false, reason: 'still-referenced', refCount: entry.refCount };
     }
     disposeScene(entry.scene);
-    modelCache.delete(url);
+    modelCache.delete(entry.url);
     console.log(`[纹理优化] 强制释放缓存: ${url}`);
     return { released: true };
   }
@@ -318,7 +411,8 @@
         const wrappedComplete = async (gltf) => {
           try {
             if (enabled && gltf && gltf.scene) {
-              await downsizeSceneTextures(gltf.scene, DEFAULT_MAX_SIZE);
+              await downsizeSceneTextures(gltf.scene, DEFAULT_MAX_SIZE, gltf.parser?.associations, gltf.parser, url);
+              shareExternalSources(gltf, url);
             }
             if (enabled && gltf && gltf.scene) cacheSet(url, gltf.scene);
             resolve(gltf && gltf.scene);
@@ -365,6 +459,7 @@
     downsizeSceneTextures,
     downsizeTexture,
     makeInstance,
+    retainInstance,
     releaseInstance,
     disposeModel,
     setEnabled: (v) => { enabled = !!v; },
@@ -372,9 +467,11 @@
       downgraded: downgradedCount,
       disposed: disposedCount,
       cacheHit: cacheHitCount,
-      cacheSize: modelCache.size,
-      refCountTotal: [...modelCache.values()].reduce((s, v) => s + v.refCount, 0),
-      deadCount: [...modelCache.values()].filter((v) => v.dead).length,
+      reusedSources, reusedResizes,
+      cacheSize: modelCache.size + retired.size,
+      refCountTotal: [...modelCache.values(), ...retired].reduce((s, v) => s + v.refCount, 0),
+      deadCount: [...modelCache.values()].filter((v) => v.dead).length + retired.size,
+      retiredVersions: retired.size,
       enabled
     }),
     patch: patchWorldPrototype

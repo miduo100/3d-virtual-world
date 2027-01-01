@@ -8,7 +8,7 @@
  *     同时原子预留一条 reward_code（is_claimed=TRUE, claimed_by=NULL），Agent 用 say 把码送给真人，
  *     真人凭码走 /api/inventory/redeem 入背包（见 services/rewardRedeem.js）。
  * ★ 原子性：认领码统一走 "SELECT ... FOR UPDATE SKIP LOCKED + UPDATE"，并发不双领；
- *   拾取掉落（pickDrop）用 "UPDATE ... WHERE is_picked=FALSE RETURNING" 单条原子，修 4 处重复实现。
+ *   拾取掉落（pickDrop）在同一事务内核对限次、标记拾取、认领兑换码和写入本地背包。
  */
 'use strict';
 
@@ -160,35 +160,53 @@ async function grantTaskReward(o) {
   });
 }
 
-/**
- * 原子拾取掉落物（合并 inventory.js pick / mark-pick 重复实现，§H.8 缺陷 6）。
- * @returns {ok, drop?, alreadyPicked?, expired?, inventoryId?}
- */
+// 本地领取和跨世界预留复用同一事务。只有实际认领到兑换码后才能消耗掉落。
 async function pickDrop(dropId, userId, opts) {
-  const o = opts || {};
   if (!dropId || !userId) return bad('PARAMS_REQUIRED', 'dropId 与 userId 必填');
-  const upd = await query(
-    `UPDATE world_drops SET is_picked=TRUE, picked_by=$1, picked_at=NOW()
-      WHERE id=$2 AND is_picked=FALSE AND expires_at > NOW()
-      RETURNING *`,
-    [String(userId), String(dropId)]
-  );
-  if (!upd.rows.length) {
-    const cur = await query(`SELECT is_picked, expires_at FROM world_drops WHERE id=$1`, [String(dropId)]);
-    if (!cur.rows.length) return bad('DROP_NOT_FOUND', '掉落物不存在');
-    if (cur.rows[0].is_picked) return { ok: false, code: 'ALREADY_PICKED', reason: '该物品已被拾取' };
-    return { ok: false, code: 'EXPIRED', reason: '掉落物已过期消失' };
+  const writeInventory = !!opts?.writeInventory;
+  const forUserId = writeInventory ? String(userId) : null;
+  const client = await pool.connect();
+  let committed = false;
+  try {
+    await client.query('BEGIN');
+    // 与击杀按相同顺序先锁怪物。不同掉落并发领取时，后一个事务可见前一次领取记录。
+    const source = await client.query(
+      `SELECT m.drop_max_per_user FROM monsters m JOIN world_drops d ON d.monster_id=m.id
+       WHERE d.id=$1 FOR UPDATE OF m`, [dropId]);
+    const upd = await client.query(
+      `UPDATE world_drops SET is_picked=TRUE, picked_by=$1, picked_at=clock_timestamp()
+        WHERE id=$2 AND is_picked=FALSE AND expires_at > clock_timestamp() RETURNING *`,
+      [userId, dropId]);
+    const drop = upd.rows[0];
+    if (!drop) {
+      const cur = await client.query('SELECT is_picked FROM world_drops WHERE id=$1', [dropId]);
+      if (!cur.rows.length) return bad('DROP_NOT_FOUND', '掉落物不存在');
+      return cur.rows[0].is_picked ? bad('ALREADY_PICKED', '该物品已被拾取') : bad('EXPIRED', '掉落物已过期消失');
+    }
+    const limit = source.rows[0]?.drop_max_per_user;
+    if (limit > 0) {
+      // 计数包含本次尚未提交的拾取，超限会连同标记一起回滚。
+      const count = await client.query(
+        'SELECT COUNT(*) AS cnt FROM world_drops WHERE monster_id=$1 AND is_picked AND picked_by=$2',
+        [drop.monster_id, userId]);
+      if (Number(count.rows[0].cnt) > limit) return bad('LIMIT_REACHED', '已达到该怪物的个人领取上限');
+    }
+    const claimed = await claimCode({ client, codeId: drop.code_id, forUserId, writeInventory });
+    if (!claimed.ok) return bad('CLAIM_FAILED', '认领兑换码失败');
+    if (!claimed.code?.code || (writeInventory && !claimed.inventoryId)) {
+      return bad('CODE_UNAVAILABLE', '奖励码暂不可用');
+    }
+    const { reward_name, reward_desc, code, platform_url } = claimed.code;
+    await client.query('COMMIT');
+    committed = true;
+    return {
+      ok: true, drop: { ...drop, reward_name, reward_desc, code, platform_url },
+      inventoryId: claimed.inventoryId, claimedBy: forUserId
+    };
+  } finally {
+    if (!committed) await client.query('ROLLBACK').catch(() => {});
+    client.release();
   }
-  const drop = upd.rows[0];
-  // 原子认领码 + （可选）进背包
-  const claimed = await claimCode({ codeId: drop.code_id, forUserId: o.writeInventory ? String(userId) : null, writeInventory: !!o.writeInventory });
-  if (!claimed.ok) return claimed;
-  return {
-    ok: true,
-    drop,
-    inventoryId: claimed.inventoryId || null,
-    claimedBy: o.writeInventory ? String(userId) : null,
-  };
 }
 
 async function listGrants(actorType, actorId) {

@@ -87,19 +87,30 @@ async function getAgentByName(name) {
  * 返回 [{ id, name, description, status, home_world_url, avatar_config, can_teleport,
  *         created_at, updated_at, active_key_count, last_key_prefix, last_key_created_at }]
  */
-async function listAgents() {
-  const result = await query(
-    `SELECT a.*,
+async function listAgents(options) {
+  const fields = `a.*,
        (SELECT COUNT(*) FROM agent_api_keys k
           WHERE k.agent_id = a.id AND k.status = 'active') AS active_key_count,
        (SELECT k.key_prefix FROM agent_api_keys k
           WHERE k.agent_id = a.id ORDER BY k.created_at DESC LIMIT 1) AS last_key_prefix,
        (SELECT k.created_at FROM agent_api_keys k
-          WHERE k.agent_id = a.id ORDER BY k.created_at DESC LIMIT 1) AS last_key_created_at
-     FROM agents a
-     ORDER BY a.created_at DESC`
-  );
-  return result.rows;
+          WHERE k.agent_id = a.id ORDER BY k.created_at DESC LIMIT 1) AS last_key_created_at`;
+  const params = [];
+  let source = 'FROM agents a WHERE TRUE';
+  const q = String(options?.q || '').trim().slice(0, 120);
+  if (q) {
+    params.push(q);
+    source += ' AND strpos(lower(a.name),lower($1)) > 0';
+  }
+  if (['active','disabled'].includes(options?.status)) {
+    params.push(options.status);
+    source += ' AND a.status = $' + params.length;
+  }
+  const order = 'a.created_at DESC, a.id';
+  if (options) {
+    return require('../utils/adminPagination').selectPage(query, options, fields, source, params, order);
+  }
+  return (await query('SELECT ' + fields + ' ' + source + ' ORDER BY ' + order, params)).rows;
 }
 
 /**

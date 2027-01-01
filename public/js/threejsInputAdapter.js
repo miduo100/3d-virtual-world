@@ -7,7 +7,7 @@
  *
  * 提供：
  *  1. detect(input)    — 输入形态识别，返回 { type, code, meta }
- *  2. extractFromHtml(html) — 从完整 HTML 提取所有内联 <script> 内容
+ *  2. extractFromHtml(html) — 从完整 HTML 提取内联 JS，保留被引用的着色器和数据
  *  3. runWithRescue(rawInput, options) — 容错救援链，逐级降级试运行
  */
 (function (global) {
@@ -42,43 +42,100 @@
     return (hash >>> 0).toString(16);
   }
 
-  /**
-   * 从完整 HTML 文档中提取所有内联 <script> 内容
-   * 使用 DOMParser 解析，比正则更可靠
-   * @param {string} html - 完整 HTML 文本
-   * @returns {string} 提取的 JS 代码（多个 <script> 块按顺序拼接）
-   */
-  function extractFromHtml(html) {
-    if (!html) return '';
-    const scripts = [];
-    try {
-      const doc = new DOMParser().parseFromString(html, 'text/html');
-      doc.querySelectorAll('script').forEach(function (s) {
-        const type = (s.getAttribute('type') || '').trim().toLowerCase();
-        // 丢弃 importmap（THREE 已由宿主注入）
-        if (type === 'importmap') return;
-        // 丢弃 JSON 数据块
-        if (type === 'application/json' || type === 'application/ld+json') return;
-        // 丢弃外部 src 引用（库已由宿主注入，避免重复加载冲突）
-        if (s.src && s.src.trim()) return;
-        // 丢弃 module 标记但实际是 import map 的
-        if (s.textContent && s.textContent.trim()) {
-          scripts.push(s.textContent.trim());
-        }
+  // 模板只在独立的空文档中解析，不挂到页面，不触发图片、iframe 或脚本加载。
+  function readScripts(html, visit) {
+    if (typeof DOMParser !== 'undefined') {
+      const doc = new DOMParser().parseFromString('', 'text/html');
+      const template = doc.createElement('template');
+      template.innerHTML = html;
+      template.content.querySelectorAll('script').forEach(s => {
+        if (!s.closest('noscript')) visit(k => s.getAttribute(k), s.textContent);
       });
-    } catch (e) {
-      console.warn('[ThreeJSInputAdapter] DOMParser 解析失败，回退到正则提取:', e.message);
-      // 回退方案：正则提取 <script> 块（不含 src 属性）
-      const regex = /<script\b(?![^>]*\bsrc\s*=)([^>]*)>([\s\S]*?)<\/script>/gi;
-      let m;
-      while ((m = regex.exec(html)) !== null) {
-        const attrs = m[1] || '';
-        if (/type\s*=\s*["']importmap["']/i.test(attrs)) continue;
-        if (/type\s*=\s*["']application\/(?:json|ld\+json)["']/i.test(attrs)) continue;
-        if (m[2] && m[2].trim()) scripts.push(m[2].trim());
+      return;
+    }
+
+    // Node 无 DOM。跳过注释和非脚本的原始文本区域，支持带引号和无引号的属性。
+    const tags = /<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title|template|noscript|iframe)(?=[\s/>])((?:"[^"]*"|'[^']*'|[^'">])*)>/gi;
+    let tag;
+    while ((tag = tags.exec(html))) {
+      if (!tag[1]) continue;
+      const close = new RegExp('</' + tag[1] + '\\s*>', 'ig');
+      close.lastIndex = tags.lastIndex;
+      const end = close.exec(html);
+      if (!end) break;
+      const body = html.slice(tags.lastIndex, end.index);
+      tags.lastIndex = close.lastIndex;
+      if (tag[1].toLowerCase() !== 'script') continue;
+      const attrs = new Map();
+      const attr = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+      let match;
+      while ((match = attr.exec(tag[2]))) {
+        const key = match[1].toLowerCase();
+        if (!attrs.has(key)) attrs.set(key, match[2] ?? match[3] ?? match[4] ?? '');
+      }
+      visit(k => attrs.get(k) ?? null, body);
+    }
+  }
+
+  // 这段函数会随代码一起保存。只为运行器的 document 桩补充文本查询，
+  // 保留原有画布和容器查询。数据不作为 JS 语句或 HTML 运行。
+  function installScriptText(doc, win, encoded) {
+    if (!doc || doc.nodeType === 9) return;
+    const nodes = new Map();
+    for (const [id, type, text] of JSON.parse(decodeURIComponent(encoded))) {
+      if (!nodes.has(id)) nodes.set(id, { id, type, text, textContent: text, innerText: text, innerHTML: text });
+    }
+    const byId = doc.getElementById.bind(doc);
+    const query = doc.querySelector.bind(doc);
+    doc.getElementById = id => nodes.get(id) || byId(id);
+    doc.querySelector = selector => {
+      const m = /^(?:script)?#([^\s]+)$/i.exec(selector);
+      return (m && nodes.get(m[1])) || query(selector);
+    };
+    if (win && win.window !== win) win.document = doc;
+  }
+
+  function collect(parts, type) {
+    const scripts = [], data = [], external = new Set();
+    function visit(attr, body) {
+      const mime = (attr('type') || '').split(';')[0].trim().toLowerCase();
+      if (attr('nomodule') !== null || /^importmap(?:-shim)?$/.test(mime)) return;
+      const src = attr('src');
+      if (src !== null) {
+        // 只展示文件名，不保留链接中的签名、账号或查询参数。
+        try {
+          const url = new URL(src, 'https://local.invalid/');
+          const name = url.pathname.split('/').pop();
+          if (/^https?:$/.test(url.protocol) && name) external.add(name.slice(-120));
+        } catch (_) {}
+        return;
+      }
+      if (!mime || /^(?:module(?:-shim)?|(?:text|application)\/(?:x-)?(?:java|ecma|type)script)$/.test(mime)) {
+        if (body.trim()) scripts.push(body.trim());
+      } else if (attr('id') && /shader|glsl|json|fragment|vertex|^text\/plain$/.test(mime)) {
+        data.push([attr('id'), mime, body]);
       }
     }
-    return scripts.join('\n;\n');
+    for (const part of parts) {
+      if (part.html) readScripts(part.code, visit);
+      else if (part.code) scripts.push(part.code);
+    }
+    const externalScripts = [...external];
+    let code = scripts.join('\n;\n');
+    if (code && data.length) {
+      // 规范化会修正源码中的全角字符、HTML 实体及旧 API，不能连带改写原始数据。
+      const encoded = encodeURIComponent(JSON.stringify(data)).replace(/\./g, '%2E');
+      code = ';(' + installScriptText.toString() + ')(document, window, ' + JSON.stringify(encoded) + ');\n' + code;
+    }
+    let message = '已提取 ' + scripts.length + ' 段脚本' + (data.length ? '，保留 ' + data.length + ' 个着色器或数据块' : '');
+    if (!code) message = externalScripts.length
+      ? '页面只有外部脚本，请直接导入入口文件，或把它的代码放入内联 script 标签（' + externalScripts.slice(-4).join('、') + '）。'
+      : '未找到可执行的内联脚本，请粘贴包含场景代码的 script 标签或 JS 源码。';
+    return { type, code, meta: { message, scriptCount: scripts.length, dataCount: data.length, externalScripts } };
+  }
+
+  function extractFromHtml(html) {
+    return html ? collect([{ html: true, code: html }], 'html').code : '';
   }
 
   /**
@@ -88,69 +145,39 @@
    *   type: 'html' | 'markdown' | 'mixed' | 'js' | 'url' | 'empty'
    */
   function detect(input) {
-    const text = (input || '').trim();
+    let text = (input || '').trim();
     if (!text) return { type: 'empty', code: '', meta: { message: '输入为空' } };
 
-    // 1. URL: 整个输入就是一个链接（单行或多行中第一行是URL）
-    const lines = text.split(/\r?\n/);
-    const firstMeaningful = lines.find(function (l) { return l.trim(); }) || '';
-    const urlMatch = firstMeaningful.match(/^https?:\/\/\S+$/i);
-    if (urlMatch) {
-      return {
-        type: 'url',
-        code: '',
-        meta: { url: urlMatch[0], message: '检测到 URL 链接' }
-      };
+    if (/^https?:\/\/\S+$/i.test(text)) {
+      return { type: 'url', code: '', meta: { url: text, message: '检测到 URL 链接' } };
     }
+    // 从网页复制时第一行常常是来源网址，后面才是源码。
+    text = text.replace(/^https?:\/\/\S+[ \t]*\r?\n/i, '').trim();
 
-    // 2. 完整 HTML: 包含 doctype / <html / <head> / <body> / importmap 任一强特征
-    const strongHtmlSignals = /<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<script[^>]*type\s*=\s*["']importmap/i;
-    // 包含 <script>...</script> 且同时有 <style>,<div>,<meta> 等 HTML 特征
-    const htmlLike = /<script[\s>]/i.test(text) && /<\/script>/i.test(text) &&
-      (/<style[\s>]|<div[\s>]|<meta[\s>]|<!DOCTYPE/i.test(text));
-    if (strongHtmlSignals.test(text) || htmlLike) {
-      const extracted = extractFromHtml(text);
-      return {
-        type: 'html',
-        code: extracted,
-        meta: { message: '检测到完整 HTML 文件，已自动提取脚本代码', scriptCount: (extracted.split('\n;\n') || []).length }
-      };
+    const page = /<!doctype\s+html|<(?:html|head|body)[\s>]/i;
+    // 已是 JS 的内容里可能包含 HTML 字符串，不能把字符串当成另一段脚本。
+    const markup = code => !/^(?:const|let|var|function|class|import|export)\b/.test(code) &&
+      (page.test(code) || /<script[\s>]/i.test(code));
+    // AI 回复常把 HTML 容器、着色器和入口 JS 写在不同围栏里。
+    const fences = /^[ \t]*(```|~~~)[ \t]*([\w.-]*)[^\r\n]*\r?\n([\s\S]*?)^[ \t]*\1[ \t]*\r?$/gm;
+    const parts = [];
+    let fence;
+    while ((fence = fences.exec(text))) {
+      const lang = fence[2].toLowerCase();
+      if (lang && !/^(?:m?js|javascript|three\.?js|typescript|ts|html?)$/.test(lang)) continue;
+      const code = fence[3].trim();
+      const html = /^html?$/.test(lang) || markup(code);
+      parts.push({ html, code, lang });
     }
-
-    // 3. Markdown 围栏: ```js / ```javascript / ```html / ```threejs / ```
-    const fencePatterns = ['javascript', 'js', 'html', 'threejs', ''];
-    for (let i = 0; i < fencePatterns.length; i++) {
-      const lang = fencePatterns[i];
-      const fenceRegex = new RegExp('```' + (lang ? lang : '') + '\\s*\\n([\\s\\S]*?)```', 'i');
-      const fence = text.match(fenceRegex);
-      if (fence) {
-        const inner = fence[1].trim();
-        // 围栏内还是 HTML 就递归走 extractFromHtml
-        if (/<script[\s>]/i.test(inner) && /<\/script>/i.test(inner)) {
-          return {
-            type: 'html',
-            code: extractFromHtml(inner),
-            meta: { message: '检测到 Markdown 代码块（含 HTML），已提取脚本', fenceLang: lang || 'plain' }
-          };
-        }
-        return {
-          type: 'markdown',
-          code: inner,
-          meta: { message: '检测到 Markdown 代码块', fenceLang: lang || 'plain' }
-        };
-      }
+    if (parts.length) {
+      const result = collect(parts, parts.some(p => p.html) ? 'html' : 'markdown');
+      result.meta.fenceLang = parts[0].lang || 'plain';
+      return result;
     }
-
-    // 4. 混杂文本（AI 回复）：含 <script> 标签
-    if (/<script[\s>]/i.test(text) && /<\/script>/i.test(text)) {
-      return {
-        type: 'mixed',
-        code: extractFromHtml(text),
-        meta: { message: '检测到混杂文本（AI回复），已自动提取代码部分' }
-      };
+    if (markup(text)) {
+      const html = page.test(text) || /<(?:style|div|meta|canvas)[\s>]|<script[^>]*importmap/i.test(text);
+      return collect([{ html: true, code: text }], html ? 'html' : 'mixed');
     }
-
-    // 5. 默认纯 JS
     return { type: 'js', code: text, meta: { message: '检测为纯 JavaScript 代码' } };
   }
 

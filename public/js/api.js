@@ -13,8 +13,9 @@ class API {
         },
       };
 
-      if (localStorage.getItem('token')) {
-        options.headers['Authorization'] = `Bearer ${localStorage.getItem('token')}`;
+      const token = localStorage.getItem('token');
+      if (token) {
+        options.headers['Authorization'] = `Bearer ${token}`;
       }
 
       if (data) {
@@ -34,8 +35,9 @@ class API {
 
         // 滑动续期：token 剩余有效期不足时服务端随响应头下发新 token
         const renewed = response.headers.get('X-Renewed-Token');
-        if (renewed) {
+        if (renewed && token && token === localStorage.getItem('token')) {
           localStorage.setItem('token', renewed);
+          window.gameWorld?.buildingManager?.checkAdminPermission();
         }
 
         if (!response.ok) {
@@ -52,7 +54,9 @@ class API {
           }
 
           // token 失效兜底：弹出登录框，重登成功后自动重试原请求（仅一次）
-          if (API._isTokenInvalid(err) && !(_retryState && _retryState.retried) && window.AuthPrompt) {
+          const invalidToken = API._isTokenInvalid(err);
+          if (invalidToken) window.gameWorld?.buildingManager?.revokeAdminPermission(token);
+          if (invalidToken && !(_retryState && _retryState.retried) && window.AuthPrompt) {
             try {
               await window.AuthPrompt.prompt();
             } catch (e) {

@@ -11,6 +11,7 @@
 
 const { verifyToken, OWNER_SCOPES } = require('../../builder/tokenService');
 const { isLocalMode } = require('../../builder/envGuard');
+const { localStudio } = require('../../middleware/localStudio');
 const { getWorldId } = require('../../worldai/config');
 
 /** 本地免 token 身份：全 scope 的 owner（只在 isLocalMode 时用于放行） */
@@ -45,6 +46,23 @@ const REQUIRED_SCOPE = {
   describe_missing: 'world:read',
   view_context: 'world:view',
   view_screenshot: 'world:view',
+  view_capture: 'world:view',
+  draft_scene: 'world:build',
+  group_list: 'world:read',
+  group_create: 'world:build',
+  group_transform: 'world:build',
+  group_clone: 'world:build',
+  object_style: 'world:build',
+  sound_list: 'world:assets',
+  create_interaction: 'world:build',
+  interaction_list: 'world:read',
+  building_catalog: 'world:read',
+  area_plan: 'world:read',
+  area_list: 'world:read',
+  create_area: 'world:build',
+  create_building: 'world:build',
+  create_procedural_building: 'world:build',
+  assemble_building: 'world:build',
   object_move: 'world:build',
   object_rotate: 'world:build',
   object_scale: 'world:build',
@@ -58,6 +76,12 @@ const REQUIRED_SCOPE = {
   terrain_set_active: 'world:build',
   model_generate: 'world:build',
   model_generate_status: 'world:read',
+  // 任务描述和未采用的动作版本仅对搭建者开放。动作工具不能发布场景或替换模板。
+  motion_get: 'world:build',
+  motion_get_frame: 'world:build',
+  motion_compose: 'world:build',
+  motion_edit: 'world:build',
+  motion_prepare_upload: 'world:build',
   audit_list: 'world:read',
   approval_list: 'world:read',
   bundle_list: 'world:read',
@@ -87,6 +111,8 @@ async function authenticate(req, res, next) {
   if (!token) {
     if (isLocalMode()) {
       req.mcpAuth = await localIdentity();
+      // 一次 HTTP 请求可混合调用多个工具，逐项检查时只给本机直连授予工作室免令牌访问。
+      req.mcpAuth.localStudio = !authHeader && localStudio(req);
       return next();
     }
     res.status(401).json({ ok: false, error: 'TOKEN_INVALID：缺少 Bearer token' });
@@ -102,16 +128,31 @@ async function authenticate(req, res, next) {
 }
 
 /** scope 检查：工具名 → 所需 scope。失败抛 SCOPE_DENIED。 */
-function requireScope(tool, auth) {
+const DIRECT = new Set(['draft_publish','sky_set','terrain_set_active','model_generate','create_task','modify_task','cancel_task','create_event','create_game','modify_event','modify_game','cancel_event','create_shop','create_item']);
+const BRAIN = new Set(['create_building','create_procedural_building','assemble_building','create_area']);
+function needsPublish(tool, args = {}) {
+  return DIRECT.has(tool) || (BRAIN.has(tool) && args.confirm === true)
+    || (['bundle_place','compose_place'].includes(tool) && args.publish === true && args.dryRun !== true);
+}
+function requireScope(tool, auth, args) {
   const need = REQUIRED_SCOPE[tool];
-  if (!need) return true; // 未登记的读工具默认放行（P0 只有已登记工具）
+  if (!need) throw Object.assign(new Error('工具尚未分配权限'), { code: 'SCOPE_DENIED' });
+  if (String(tool).startsWith('motion_') && auth?.local && !auth.localStudio) {
+    throw Object.assign(new Error('动作工作室仅允许本机同源直连免令牌访问，远程请配置搭建令牌'), { code: 'SCOPE_DENIED' });
+  }
   const scopes = (auth && auth.scopes) || [];
   if (!scopes.includes(need)) {
     const err = new Error(`SCOPE_DENIED：本令牌缺少 ${need} 权限（当前：${scopes.join(', ') || '无'}）`);
     err.code = 'SCOPE_DENIED';
     throw err;
   }
+  if (needsPublish(tool, args) && !scopes.includes('world:publish')) {
+    throw Object.assign(new Error('当前令牌仅可编写草稿。请由管理员发布或授予 world:publish 权限。'), { code: 'SCOPE_DENIED' });
+  }
+  if (['bundle_place','compose_place'].includes(tool) && args?.autoImport === true && !scopes.includes('world:assets')) {
+    throw Object.assign(new Error('自动导入需要 world:assets'), { code: 'SCOPE_DENIED' });
+  }
   return true;
 }
 
-module.exports = { authenticate, requireScope, REQUIRED_SCOPE };
+module.exports = { authenticate, requireScope, REQUIRED_SCOPE, needsPublish };

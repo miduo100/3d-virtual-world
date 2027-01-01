@@ -11,7 +11,6 @@ const express = require('express');
 const router = express.Router();
 const path = require('path');
 const fs = require('fs').promises;
-const fsSync = require('fs');
 const { query } = require('../../database/db');
 const { fileHash } = require('./utils');
 const { upload, uploadSound, uploadSkillAnim } = require('./uploads');
@@ -65,24 +64,17 @@ router.get('/:id', async (req, res, next) => {
     const tmpl = await query('SELECT * FROM character_templates WHERE id = $1', [req.params.id]);
     if (!tmpl.rows.length) return res.status(404).json({ error: '模板不存在' });
 
-    // 解析 JSON 字段
+    // 老数据可能是字符串，新数据通常已由 pg 解析为对象。
     const template = { ...tmpl.rows[0] };
-    try {
-      template.anim_sounds = _parseJ(tmpl.rows[0].anim_sounds);
-      template.weapon_sounds = _parseJ(tmpl.rows[0].weapon_sounds);
-      const _parseJ = (v) => { if (!v) return null; if (typeof v === 'object') return v; try { return JSON.parse(v); } catch(e) { return null; } };
-      template.weapon_config = _parseJ(tmpl.rows[0].weapon_config);
-      template.calibration_config = _parseJ(tmpl.rows[0].calibration_config);
-      template.weapon_socket_config = _parseJ(tmpl.rows[0].weapon_socket_config);
-      template.bone_mapping_config = _parseJ(tmpl.rows[0].bone_mapping_config);
-      template.fit_config = _parseJ(tmpl.rows[0].fit_config);
-      template.is_calibrated = Boolean(tmpl.rows[0].is_calibrated);
-      template.calibrated_at = tmpl.rows[0].calibrated_at ? new Date(tmpl.rows[0].calibrated_at) : null;
-      template.calibration_version = tmpl.rows[0].calibration_version || 1;
-      console.log(`[admin-templates] 解析模板 ${template.name} 成功:`, template.calibration_config);
-    } catch (error) {
-      console.error(`[admin-templates] 解析模板 ${tmpl.rows[0].name} 失败:`, error);
+    for (const key of ['anim_sounds', 'weapon_sounds', 'weapon_config', 'calibration_config',
+                       'weapon_socket_config', 'bone_mapping_config', 'fit_config']) {
+      if (typeof template[key] === 'string') {
+        try { template[key] = JSON.parse(template[key]); }
+        catch { template[key] = null; }
+      }
     }
+    template.is_calibrated = Boolean(template.is_calibrated);
+    template.calibration_version = template.calibration_version || 1;
 
     // 若模板绑定了 weapon_id，从 weapons 表读取武器完整配置，优先覆盖旧 weapon_config
     if (template.weapon_id) {
@@ -117,27 +109,11 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // POST /api/character-templates  创建模板（含 GLB 上传）
-router.post('/', upload.fields([
-  { name: 'glb_file', maxCount: 1 },
-  { name: 'thumbnail', maxCount: 1 },
-  { name: 'anim_idle', maxCount: 1 },
-  { name: 'anim_walk', maxCount: 1 },
-  { name: 'anim_run', maxCount: 1 },
-  { name: 'anim_jump', maxCount: 1 },
-  { name: 'anim_attack1', maxCount: 1 },
-  { name: 'anim_attack2', maxCount: 1 },
-  { name: 'anim_attack3', maxCount: 1 },
-  { name: 'anim_hit', maxCount: 1 },
-  { name: 'anim_death', maxCount: 1 },
-  { name: 'anim_turn_left', maxCount: 1 },
-  { name: 'anim_turn_right', maxCount: 1 },
-  { name: 'anim_attack_stab', maxCount: 1 },
-  { name: 'anim_attack_slash', maxCount: 1 },
-  { name: 'anim_attack_swing', maxCount: 1 },
-  { name: 'anim_attack_uppercut', maxCount: 1 },
-  { name: 'anim_sheath', maxCount: 1 },
-  { name: 'anim_draw_sword', maxCount: 1 },
-]), async (req, res) => {
+const animFields = ['anim_idle','anim_walk','anim_run','anim_jump','anim_attack1','anim_attack2','anim_attack3','anim_hit','anim_death',
+  'anim_turn_left','anim_turn_right','anim_attack_stab','anim_attack_slash','anim_attack_swing','anim_attack_uppercut','anim_sheath','anim_draw_sword'];
+const templateFiles = ['glb_file', 'thumbnail', ...animFields].map(name => ({ name, maxCount: 1 }));
+
+router.post('/', upload.fields(templateFiles), async (req, res) => {
   try {
     const { name, description, access_level, character_role, is_default, sort_order,
             model_source_platform, auto_bone_map } = req.body;
@@ -189,8 +165,6 @@ router.post('/', upload.fields([
       const t = req.files.thumbnail[0];
       thumbnail_url = `/uploads/character-templates/${t.filename}`;
     }
-    const animFields = ['anim_idle','anim_walk','anim_run','anim_jump','anim_attack1','anim_attack2','anim_attack3','anim_hit','anim_death',
-      'anim_turn_left','anim_turn_right','anim_attack_stab','anim_attack_slash','anim_attack_swing','anim_attack_uppercut','anim_sheath','anim_draw_sword'];
     const animUrls = {};
     for (const field of animFields) {
       if (req.files?.[field]?.[0]) {
@@ -272,245 +246,72 @@ router.post('/', upload.fields([
   }
 });
 
-// PUT /api/character-templates/:id  更新模板（可重新上传 GLB）
-router.put('/:id', upload.fields([
-  { name: 'glb_file', maxCount: 1 },
-  { name: 'thumbnail', maxCount: 1 },
-  { name: 'anim_idle', maxCount: 1 },
-  { name: 'anim_walk', maxCount: 1 },
-  { name: 'anim_run', maxCount: 1 },
-  { name: 'anim_jump', maxCount: 1 },
-  { name: 'anim_attack1', maxCount: 1 },
-  { name: 'anim_attack2', maxCount: 1 },
-  { name: 'anim_attack3', maxCount: 1 },
-  { name: 'anim_hit', maxCount: 1 },
-  { name: 'anim_death', maxCount: 1 },
-  { name: 'anim_turn_left', maxCount: 1 },
-  { name: 'anim_turn_right', maxCount: 1 },
-  { name: 'anim_attack_stab', maxCount: 1 },
-  { name: 'anim_attack_slash', maxCount: 1 },
-  { name: 'anim_attack_swing', maxCount: 1 },
-  { name: 'anim_attack_uppercut', maxCount: 1 },
-  { name: 'anim_sheath', maxCount: 1 },
-  { name: 'anim_draw_sword', maxCount: 1 },
-]), async (req, res, next) => {
+// 仅更新本次提交的列。changes 的键只能来自下方固定字段列表，不能直接传入 req.body。
+// 不把查询得到的旧行写回，避免较慢的文件上传覆盖期间其他分区保存的内容。
+async function updateTemplate(id, changes, returning = '*') {
+  const columns = Object.keys(changes);
+  const setters = columns.map((key, i) => `${key} = $${i + 1}`);
+  setters.push('updated_at = CURRENT_TIMESTAMP');
+  const result = await query(
+    `UPDATE character_templates SET ${setters.join(', ')} WHERE id = $${columns.length + 1} RETURNING ${returning}`,
+    [...Object.values(changes), id]
+  );
+  return result.rows[0];
+}
+
+function jsonField(value) {
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
+// PUT /api/character-templates/:id  资料、动作等分区独立更新，兼容原有整表提交。
+router.put('/:id', upload.fields(templateFiles), async (req, res, next) => {
   try {
-    // 【修复路由冲突】排除子模块路径
-    const excludedPaths = ['weapons', 'world-rules', 'weather', 'anim-library'];
-    if (excludedPaths.includes(req.params.id.toLowerCase())) {
+    if (['weapons', 'world-rules', 'weather', 'anim-library'].includes(req.params.id.toLowerCase())) {
       return next('route');
     }
-
     const { id } = req.params;
-    const existing = await query('SELECT * FROM character_templates WHERE id = $1', [id]);
-    if (!existing.rows.length) return res.status(404).json({ error: '模板不存在' });
+    const body = req.body || {};
+    const changes = {};
+    for (const field of ['name', 'access_level', 'character_role', 'anim_mode']) {
+      if (body[field]) changes[field] = body[field];
+    }
+    if (body.description != null) changes.description = body.description;
+    for (const field of ['model_source_platform', 'selected_anim_platform']) {
+      if (body[field] !== undefined) changes[field] = body[field];
+    }
+    for (const field of ['is_default', 'is_active', 'is_calibrated']) {
+      if (body[field] != null) changes[field] = body[field] === true || body[field] === 'true';
+    }
+    const order = Number.parseInt(body.sort_order, 10);
+    if (Number.isInteger(order)) changes.sort_order = order;
+    if (body.calibrated_at) changes.calibrated_at = new Date(body.calibrated_at);
+    const version = Number.parseInt(body.calibration_version, 10);
+    if (version > 0) changes.calibration_version = version;
+    for (const field of ['weapon_config', 'bone_map', 'fit_config', 'calibration_config',
+                         'weapon_socket_config', 'bone_mapping_config']) {
+      if (body[field]) changes[field] = jsonField(body[field]);
+    }
 
-    const old = existing.rows[0];
-    const { name, description, access_level, character_role, is_default, is_active, sort_order, clear_fields, weapon_config, bone_map, fit_config, calibration_config, weapon_socket_config, bone_mapping_config, is_calibrated, calibrated_at, calibration_version, model_source_platform, anim_mode, selected_anim_platform } = req.body;
-    console.log('[PUT template] anim_mode字段:', anim_mode, 'selected_anim_platform字段:', selected_anim_platform);
-    // 需要清空的字段列表（前端传来逗号分隔，如 "glb_file,anim_idle"）
-    const clearSet = new Set((clear_fields || '').split(',').map(s => s.trim()).filter(Boolean));
-
-    let glb_url = old.glb_url, glb_hash = old.glb_hash;
-    let thumbnail_url = old.thumbnail_url;
-    let anim_idle_url = old.anim_idle_url, anim_walk_url = old.anim_walk_url, anim_run_url = old.anim_run_url;
-    let anim_jump_url = old.anim_jump_url;
-    let anim_attack1_url = old.anim_attack1_url;
-    let anim_attack2_url = old.anim_attack2_url;
-    let anim_attack3_url = old.anim_attack3_url;
-    let anim_hit_url = old.anim_hit_url, anim_death_url = old.anim_death_url;
-    let anim_turn_left_url = old.anim_turn_left_url, anim_turn_right_url = old.anim_turn_right_url;
-    let anim_attack_stab_url = old.anim_attack_stab_url, anim_attack_slash_url = old.anim_attack_slash_url;
-    let anim_attack_swing_url = old.anim_attack_swing_url, anim_attack_uppercut_url = old.anim_attack_uppercut_url;
-    let anim_sheath_url = old.anim_sheath_url, anim_draw_sword_url = old.anim_draw_sword_url;
-
-    // 处理清空字段
-    const fieldUrlMap = {
-      glb_file:    ['glb_url',        old.glb_url],
-      thumbnail:   ['thumbnail_url',  old.thumbnail_url],
-      anim_idle:   ['anim_idle_url',  old.anim_idle_url],
-      anim_walk:   ['anim_walk_url',  old.anim_walk_url],
-      anim_run:    ['anim_run_url',   old.anim_run_url],
-      anim_jump:   ['anim_jump_url',  old.anim_jump_url],
-      anim_attack1:['anim_attack1_url',old.anim_attack1_url],
-      anim_attack2:['anim_attack2_url',old.anim_attack2_url],
-      anim_attack3:['anim_attack3_url',old.anim_attack3_url],
-      anim_hit:    ['anim_hit_url',   old.anim_hit_url],
-      anim_death:  ['anim_death_url', old.anim_death_url],
-      anim_turn_left:      ['anim_turn_left_url',       old.anim_turn_left_url],
-      anim_turn_right:     ['anim_turn_right_url',      old.anim_turn_right_url],
-      anim_attack_stab:    ['anim_attack_stab_url',     old.anim_attack_stab_url],
-      anim_attack_slash:   ['anim_attack_slash_url',    old.anim_attack_slash_url],
-      anim_attack_swing:   ['anim_attack_swing_url',    old.anim_attack_swing_url],
-      anim_attack_uppercut:['anim_attack_uppercut_url', old.anim_attack_uppercut_url],
-      anim_sheath:         ['anim_sheath_url',          old.anim_sheath_url],
-      anim_draw_sword:     ['anim_draw_sword_url',      old.anim_draw_sword_url],
-    };
-    for (const field of clearSet) {
-      if (fieldUrlMap[field]) {
-        const [, oldUrl] = fieldUrlMap[field];
-        if (oldUrl) fs.unlink(path.join(__dirname, '../../public', oldUrl)).catch(() => {});
-        // 将对应变量置 null
-        if (field === 'glb_file') { glb_url = null; glb_hash = null; }
-        else if (field === 'thumbnail') thumbnail_url = null;
-        else if (field === 'anim_idle')    anim_idle_url = null;
-        else if (field === 'anim_walk')    anim_walk_url = null;
-        else if (field === 'anim_run')     anim_run_url = null;
-        else if (field === 'anim_jump')    anim_jump_url = null;
-        else if (field === 'anim_attack1') anim_attack1_url = null;
-        else if (field === 'anim_attack2') anim_attack2_url = null;
-        else if (field === 'anim_attack3') anim_attack3_url = null;
-        else if (field === 'anim_hit')     anim_hit_url = null;
-        else if (field === 'anim_death')   anim_death_url = null;
-        else if (field === 'anim_turn_left')       anim_turn_left_url = null;
-        else if (field === 'anim_turn_right')      anim_turn_right_url = null;
-        else if (field === 'anim_attack_stab')     anim_attack_stab_url = null;
-        else if (field === 'anim_attack_slash')    anim_attack_slash_url = null;
-        else if (field === 'anim_attack_swing')    anim_attack_swing_url = null;
-        else if (field === 'anim_attack_uppercut') anim_attack_uppercut_url = null;
-        else if (field === 'anim_sheath')          anim_sheath_url = null;
-        else if (field === 'anim_draw_sword')      anim_draw_sword_url = null;
+    // 清空仅解除本模板引用。动作库和其他模板可能仍引用同一文件，
+    // 实际文件由维护工具 adminMaintenanceCharAssets 核对引用后清理。
+    const clearSet = new Set(String(body.clear_fields || '').split(',').map(s => s.trim()));
+    for (const { name } of templateFiles) {
+      const file = req.files?.[name]?.[0];
+      if (!file && !clearSet.has(name)) continue;
+      const column = name === 'glb_file' ? 'glb_url' : name + '_url';
+      changes[column] = file ? `/uploads/character-templates/${file.filename}` : null;
+      if (name === 'glb_file') {
+        if (file) await compressCharGlb(file.path, 'char-template-update');
+        changes.glb_hash = file ? await fileHash(file.path) : null;
       }
     }
 
-    if (req.files?.glb_file?.[0]) {
-      const f = req.files.glb_file[0];
-      if (old.glb_url) fs.unlink(path.join(__dirname, '../../public', old.glb_url)).catch(() => {});
-      glb_url = `/uploads/character-templates/${f.filename}`;
-      // 角色模板纹理压缩（4K→2K），失败自动跳过、不阻断上传
-      await compressCharGlb(f.path, 'char-template-update');
-      // 压缩后再算 hash，保证 glb_hash 与磁盘上的最终文件一致
-      glb_hash = await fileHash(f.path);
-    }
-    if (req.files?.thumbnail?.[0]) {
-      const t = req.files.thumbnail[0];
-      if (old.thumbnail_url) fs.unlink(path.join(__dirname, '../../public', old.thumbnail_url)).catch(() => {});
-      thumbnail_url = `/uploads/character-templates/${t.filename}`;
-    }
-    // 直接处理动画字段更新
-    const animFields = {
-      anim_idle: { varName: 'anim_idle_url', currentValue: anim_idle_url },
-      anim_walk: { varName: 'anim_walk_url', currentValue: anim_walk_url },
-      anim_run: { varName: 'anim_run_url', currentValue: anim_run_url },
-      anim_jump: { varName: 'anim_jump_url', currentValue: anim_jump_url },
-      anim_attack1: { varName: 'anim_attack1_url', currentValue: anim_attack1_url },
-      anim_attack2: { varName: 'anim_attack2_url', currentValue: anim_attack2_url },
-      anim_attack3: { varName: 'anim_attack3_url', currentValue: anim_attack3_url },
-      anim_hit: { varName: 'anim_hit_url', currentValue: anim_hit_url },
-      anim_death: { varName: 'anim_death_url', currentValue: anim_death_url },
-      anim_turn_left: { varName: 'anim_turn_left_url', currentValue: anim_turn_left_url },
-      anim_turn_right: { varName: 'anim_turn_right_url', currentValue: anim_turn_right_url },
-      anim_attack_stab: { varName: 'anim_attack_stab_url', currentValue: anim_attack_stab_url },
-      anim_attack_slash: { varName: 'anim_attack_slash_url', currentValue: anim_attack_slash_url },
-      anim_attack_swing: { varName: 'anim_attack_swing_url', currentValue: anim_attack_swing_url },
-      anim_attack_uppercut: { varName: 'anim_attack_uppercut_url', currentValue: anim_attack_uppercut_url },
-      anim_sheath: { varName: 'anim_sheath_url', currentValue: anim_sheath_url },
-      anim_draw_sword: { varName: 'anim_draw_sword_url', currentValue: anim_draw_sword_url },
-    };
-    
-    console.log('[Upload Debug] req.files:', req.files);
-    
-    for (const [field, { varName, currentValue }] of Object.entries(animFields)) {
-      if (req.files?.[field]?.[0]) {
-        const f = req.files[field][0];
-        console.log(`[Upload Debug] Processing ${field} file:`, {
-          field: field,
-          filename: f.filename,
-          originalname: f.originalname,
-          path: f.path,
-          size: f.size,
-          mimetype: f.mimetype
-        });
-        
-        // 检查文件是否真的存在
-        const fileExists = fsSync.existsSync(f.path);
-        console.log(`[Upload Debug] File exists at ${f.path}:`, fileExists);
-        
-        if (old[varName]) {
-          console.log(`[Upload Debug] Removing old file: ${old[varName]}`);
-          fs.unlink(path.join(__dirname, '../../public', old[varName])).catch(e => console.error('[Upload Debug] Failed to remove old file:', e));
-        }
-        
-        const newUrl = `/uploads/character-templates/${f.filename}`;
-        console.log(`[Upload Debug] Setting new URL: ${newUrl}`);
-        
-        // 直接更新对应的变量
-        switch (field) {
-          case 'anim_idle': anim_idle_url = newUrl; break;
-          case 'anim_walk': anim_walk_url = newUrl; break;
-          case 'anim_run': anim_run_url = newUrl; break;
-          case 'anim_jump': anim_jump_url = newUrl; break;
-          case 'anim_attack1': anim_attack1_url = newUrl; break;
-          case 'anim_attack2': anim_attack2_url = newUrl; break;
-          case 'anim_attack3': anim_attack3_url = newUrl; break;
-          case 'anim_hit': anim_hit_url = newUrl; break;
-          case 'anim_death': anim_death_url = newUrl; break;
-          case 'anim_turn_left': anim_turn_left_url = newUrl; break;
-          case 'anim_turn_right': anim_turn_right_url = newUrl; break;
-          case 'anim_attack_stab': anim_attack_stab_url = newUrl; break;
-          case 'anim_attack_slash': anim_attack_slash_url = newUrl; break;
-          case 'anim_attack_swing': anim_attack_swing_url = newUrl; break;
-          case 'anim_attack_uppercut': anim_attack_uppercut_url = newUrl; break;
-          case 'anim_sheath': anim_sheath_url = newUrl; break;
-          case 'anim_draw_sword': anim_draw_sword_url = newUrl; break;
-        }
-      }
-    }
-
-    const result = await query(
-      `UPDATE character_templates SET
-        name = $1, description = $2, glb_url = $3, glb_hash = $4, thumbnail_url = $5,
-        anim_idle_url = $6,
-        anim_walk_url = $7, anim_run_url = $8,
-        anim_jump_url = $9,
-        anim_attack1_url = $10, anim_attack2_url = $11, anim_attack3_url = $12,
-        anim_hit_url = $13, anim_death_url = $14,
-        anim_turn_left_url = $15, anim_turn_right_url = $16,
-        anim_attack_stab_url = $17, anim_attack_slash_url = $18,
-        anim_attack_swing_url = $19, anim_attack_uppercut_url = $20,
-        anim_sheath_url = $21, anim_draw_sword_url = $22,
-        access_level = $23, character_role = $24, is_default = $25, is_active = $26,
-        sort_order = $27, weapon_config = $28, bone_map = $29, fit_config = $30,
-        calibration_config = $31, weapon_socket_config = $32, bone_mapping_config = $33, is_calibrated = $34, calibrated_at = $35, calibration_version = $36, updated_at = CURRENT_TIMESTAMP,
-        model_source_platform = $38, anim_mode = $39, selected_anim_platform = $40
-       WHERE id = $37 RETURNING *`,
-      [
-        name || old.name, description ?? old.description,
-        glb_url, glb_hash, thumbnail_url,
-        anim_idle_url,
-        anim_walk_url, anim_run_url, anim_jump_url,
-        anim_attack1_url, anim_attack2_url, anim_attack3_url,
-        anim_hit_url, anim_death_url,
-        anim_turn_left_url, anim_turn_right_url,
-        anim_attack_stab_url, anim_attack_slash_url,
-        anim_attack_swing_url, anim_attack_uppercut_url,
-        anim_sheath_url, anim_draw_sword_url,
-        access_level || old.access_level,
-        character_role || old.character_role,
-        is_default === 'true' || is_default === true,
-        is_active !== 'false' && is_active !== false,
-        parseInt(sort_order) || old.sort_order,
-        weapon_config ? (typeof weapon_config === 'string' ? weapon_config : JSON.stringify(weapon_config)) : JSON.stringify(old.weapon_config || {}),
-        bone_map ? (typeof bone_map === 'string' ? bone_map : JSON.stringify(bone_map)) : JSON.stringify(old.bone_map || {}),
-        fit_config ? (typeof fit_config === 'string' ? fit_config : JSON.stringify(fit_config)) : (old.fit_config || '{}'),
-        calibration_config ? (typeof calibration_config === 'string' ? calibration_config : JSON.stringify(calibration_config)) : (old.calibration_config || '{}'),
-        weapon_socket_config ? (typeof weapon_socket_config === 'string' ? weapon_socket_config : JSON.stringify(weapon_socket_config)) : (old.weapon_socket_config || '{}'),
-        bone_mapping_config ? (typeof bone_mapping_config === 'string' ? bone_mapping_config : JSON.stringify(bone_mapping_config)) : (old.bone_mapping_config || '{}'),
-        is_calibrated !== undefined ? (is_calibrated === 'true' || is_calibrated === true) : old.is_calibrated,
-        calibrated_at ? new Date(calibrated_at) : old.calibrated_at,
-        parseInt(calibration_version) || old.calibration_version || 1,
-        id,
-        model_source_platform !== undefined ? model_source_platform : old.model_source_platform,
-        anim_mode || old.anim_mode || 'custom',
-        selected_anim_platform !== undefined ? selected_anim_platform : old.selected_anim_platform,
-      ]
-    );
-
-    if (result.rows[0].is_default) {
+    const template = await updateTemplate(id, changes);
+    if (!template) return res.status(404).json({ error: '模板不存在' });
+    if (changes.is_default) {
       await query('UPDATE character_templates SET is_default = FALSE WHERE id != $1', [id]);
     }
-
-    res.json({ success: true, template: result.rows[0] });
+    res.json({ success: true, template });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: '更新模板失败: ' + e.message });
@@ -676,31 +477,22 @@ router.put('/:id/calibration', async (req, res) => {
   try {
     const { id } = req.params;
     const { calibration_config, weapon_socket_config, bone_mapping_config, is_calibrated } = req.body;
-    
-    if (!calibration_config) return res.status(400).json({ error: '缺少 calibration_config 参数' });
-    
-    const result = await query(
-      `UPDATE character_templates SET 
-        calibration_config = $1, 
-        weapon_socket_config = $2, 
-        bone_mapping_config = $3, 
-        is_calibrated = $4, 
-        calibrated_at = $5, 
-        updated_at = CURRENT_TIMESTAMP 
-       WHERE id = $6 
-       RETURNING id, name, calibration_config, weapon_socket_config, bone_mapping_config, is_calibrated, calibrated_at`,
-      [
-        typeof calibration_config === 'string' ? calibration_config : JSON.stringify(calibration_config),
-        weapon_socket_config ? (typeof weapon_socket_config === 'string' ? weapon_socket_config : JSON.stringify(weapon_socket_config)) : '{}',
-        bone_mapping_config ? (typeof bone_mapping_config === 'string' ? bone_mapping_config : JSON.stringify(bone_mapping_config)) : '{}',
-        is_calibrated === 'true' || is_calibrated === true,
-        new Date(),
-        id
-      ]
-    );
-    
-    if (!result.rows.length) return res.status(404).json({ error: '模板不存在' });
-    res.json({ success: true, calibration: result.rows[0] });
+    if (!calibration_config && !weapon_socket_config && !bone_mapping_config) {
+      return res.status(400).json({ error: '缺少校准或挂点配置' });
+    }
+
+    const changes = {};
+    if (calibration_config) {
+      changes.calibration_config = jsonField(calibration_config);
+      changes.calibrated_at = new Date();
+      if (is_calibrated != null) changes.is_calibrated = is_calibrated === true || is_calibrated === 'true';
+    }
+    if (weapon_socket_config) changes.weapon_socket_config = jsonField(weapon_socket_config);
+    if (bone_mapping_config) changes.bone_mapping_config = jsonField(bone_mapping_config);
+    const calibration = await updateTemplate(id, changes,
+      'id, name, calibration_config, weapon_socket_config, bone_mapping_config, is_calibrated, calibrated_at');
+    if (!calibration) return res.status(404).json({ error: '模板不存在' });
+    res.json({ success: true, calibration });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: '保存校准配置失败: ' + e.message });

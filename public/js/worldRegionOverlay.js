@@ -20,7 +20,8 @@
 
   var PREF = 'worldRegionOverlay';
   var LS_KEY = 'worldRegionOverlay.visible';
-  var state = { visible: localStorage.getItem(LS_KEY) !== '0', group: null, timer: null, scenePoll: null, ready: false };
+  var state = { visible: localStorage.getItem(LS_KEY) !== '0', group: null, labels: [], timer: null, scenePoll: null, ready: false };
+  var adminText = window.adminText || function (zh) { return zh; };
 
   function getScene() {
     try {
@@ -34,27 +35,41 @@
   var AUTONOMY_COLORS = { managed: 0xff8c1a, semi_autonomous: 0x22bb66, autonomous: 0x2f8bff };
   function colorOf(a) { return AUTONOMY_COLORS[a] != null ? AUTONOMY_COLORS[a] : 0xaaaaaa; }
   function autonomyLabel(a) {
-    return a === 'managed' ? '受管' : (a === 'semi_autonomous' ? '半自主' : (a === 'autonomous' ? '自主' : String(a || '?')));
+    if (a === 'managed') return adminText('受管', 'Managed');
+    if (a === 'semi_autonomous') return adminText('半自主', 'Semi-autonomous');
+    if (a === 'autonomous') return adminText('自主', 'Autonomous');
+    return String(a || '?');
   }
 
-  /** 区域名牌（Canvas 纹理 Sprite：区域名 + 自主度徽标，始终朝向相机） */
-  function makeLabel(text, sub, colorHex) {
-    var cv = document.createElement('canvas');
-    cv.width = 512; cv.height = 160;
+  /** 切换语言时只重画现有纹理，保留区域标识、场景对象和可见性。 */
+  function paintLabel(cv, region) {
+    var text = region.name || region.region_key;
+    if (region.name && window.i18n?.content) text = window.i18n.content('region', region.name);
+    var sub = autonomyLabel(region.autonomy) + ' · ' + region.region_key;
+    var colorHex = colorOf(region.autonomy);
     var ctx = cv.getContext('2d');
+    ctx.clearRect(0, 0, cv.width, cv.height);
     ctx.fillStyle = 'rgba(10,14,22,0.72)';
     ctx.fillRect(0, 0, cv.width, cv.height);
     ctx.strokeStyle = '#' + colorHex.toString(16).padStart(6, '0');
     ctx.lineWidth = 6; ctx.strokeRect(3, 3, cv.width - 6, cv.height - 6);
     ctx.fillStyle = '#ffffff'; ctx.font = 'bold 56px "Microsoft YaHei", sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(String(text || '').slice(0, 18), cv.width / 2, 58);
+    ctx.fillText(String(text || ''), cv.width / 2, 58, cv.width - 26);
     ctx.fillStyle = '#' + colorHex.toString(16).padStart(6, '0');
     ctx.font = '44px "Microsoft YaHei", sans-serif';
-    ctx.fillText('ⓐ ' + String(sub || ''), cv.width / 2, 118);
+    ctx.fillText('ⓐ ' + sub, cv.width / 2, 118, cv.width - 26);
+  }
+
+  /** 区域名牌（Canvas 纹理 Sprite：区域名 + 自主度徽标，始终朝向相机） */
+  function makeLabel(region) {
+    var cv = document.createElement('canvas');
+    cv.width = 512; cv.height = 160;
+    paintLabel(cv, region);
     var THREE = getTHREE();
     if (!THREE) return null;
     var tex = new THREE.CanvasTexture(cv);
+    state.labels.push({ canvas: cv, texture: tex, region: region });
     tex.colorSpace = THREE.SRGBColorSpace || tex.colorSpace;
     var mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
     var sp = new THREE.Sprite(mat);
@@ -85,7 +100,7 @@
     );
     line.renderOrder = 999;
     g.add(line);
-    var label = makeLabel(region.name || region.region_key, autonomyLabel(region.autonomy) + ' · ' + region.region_key, color);
+    var label = makeLabel(region);
     if (label) {
       label.position.set(x0 + Math.min(w / 2, 10), y + 3.2, z0 + Math.min(d / 2, 10));
       label.renderOrder = 1000;
@@ -108,12 +123,15 @@
       });
     }
     if (state.group.parent) state.group.parent.remove(state.group);
+    state.labels.length = 0;
     state.group = null;
   }
 
   function applyVisibility() {
     if (state.group) state.group.visible = state.visible;
-    if (state.btn) state.btn.textContent = state.visible ? '🧠 AI 围栏：开' : '🧠 AI 围栏：关';
+    if (state.btn) state.btn.textContent = state.visible
+      ? adminText('🧠 AI 围栏：开', '🧠 AI boundaries on')
+      : adminText('🧠 AI 围栏：关', '🧠 AI boundaries off');
   }
 
   /** 拉取区域并重画（只读；失败静默——编辑器不被本模块打扰） */
@@ -148,7 +166,6 @@
     if (state.btn || !document.body) return;
     var btn = document.createElement('button');
     btn.id = 'wro-toggle-btn';
-    btn.textContent = state.visible ? '🧠 AI 围栏：开' : '🧠 AI 围栏：关';
     btn.style.cssText = 'position:fixed;left:12px;bottom:96px;z-index:1500;padding:4px 10px;font-size:12px;'
       + 'background:rgba(20,26,38,0.85);color:#cfe3ff;border:1px solid #35507a;border-radius:6px;cursor:pointer;';
     btn.onclick = function () {
@@ -158,12 +175,20 @@
     };
     document.body.appendChild(btn);
     state.btn = btn;
+    applyVisibility();
   }
 
   function start() {
     if (state.ready) return;
     state.ready = true;
     ensureButton();
+    window.addEventListener('genesis:locale', function () {
+      applyVisibility();
+      state.labels.forEach(function (label) {
+        paintLabel(label.canvas, label.region);
+        label.texture.needsUpdate = true;
+      });
+    });
     window.WorldRegionOverlay = {
       refresh: refresh,
       show: function () { state.visible = true; applyVisibility(); },

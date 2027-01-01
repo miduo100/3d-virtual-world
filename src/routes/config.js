@@ -8,11 +8,13 @@ const { query } = require('../database/db');
 const { parseJsonValue } = require('../utils/jsonValue');
 const { resolveSky, isProceduralId } = require('./sky');
 // SEO 默认值同源（首页服务端注入器）：避免"后台看到一套、页面注入另一套"
-const { DEFAULT_SEO } = require('../services/seoHtmlInjector');
+const seoHtml = require('../services/seoHtmlInjector');
+const { DEFAULT_SEO } = seoHtml;
+const { FILING_KEYS, FILING_LABELS, normalizeFilings } = require('../services/siteFilings');
 const { authenticateAdminToken } = require('../middleware/adminAuth');
 // 鉴权口径（2026-09-22 v7 收口）：
-//   写接口需管理员 token：POST /character-editor、PUT /world-settings、PUT /weather、PUT /language、PUT /seo
-//   读接口保持公开（前端无 token 调用）：GET /world-settings、/lod-enabled、/weather、/language、/seo、/character-editor
+//   写接口需管理员 token：POST /character-editor、PUT /world-settings、PUT /weather、PUT /language、PUT /seo、PUT /filings
+//   读接口保持公开（前端无 token 调用）：GET /world-settings、/lod-enabled、/weather、/language、/seo、/filings、/character-editor
 let _getFederationSystem = null;
 let _getCentralConnector = null;
 // 延迟引入，避免循环依赖
@@ -116,10 +118,10 @@ router.get('/world-settings', async (req, res) => {
       allow_guest_teleport: data.allow_guest_teleport === 'true',
       // 模型 LOD 分级渲染开关：缺省视为开启（只有显式存的 'false' 才关闭）
       lod_enabled:       data.lod_enabled !== 'false',
-      // LOD 分带距离（二期 C，2026-09-12 用户要求后台可调）：缺省 30/60/400
+      // 未配置时使用 30/80/200，保留管理员设置。
       lod_near_dist:     _lodDist(data.lod_near_dist, 30),
-      lod_mid_far_dist:  _lodDist(data.lod_mid_far_dist, 60),
-      lod_far_dist:      _lodDist(data.lod_far_dist, 400),
+      lod_mid_far_dist:  _lodDist(data.lod_mid_far_dist, 80),
+      lod_far_dist:      _lodDist(data.lod_far_dist, 200),
       // 变体压缩标准（2026-09-14 用户决策，后台可调）：生成中/低模时按此执行
       lod_mid_cap_mode:     (data.lod_mid_cap_mode === 'percent') ? 'percent' : 'faces',
       lod_mid_max_faces:    _lodDist(data.lod_mid_max_faces, 50000),
@@ -378,14 +380,14 @@ router.get('/lod-enabled', async (req, res) => {
     result.rows.forEach(r => { data[r.config_key] = r.config_value; });
     res.json({
       enabled: data.lod_enabled !== 'false',
-      // 分带距离（二期 C）：后台可调，缺省 30/60/400；前端按此动态分带
+      // 与后台设置页保持一致。
       near: _lodDist(data.lod_near_dist, 30),
-      mid: _lodDist(data.lod_mid_far_dist, 60),
-      far: _lodDist(data.lod_far_dist, 400),
+      mid: _lodDist(data.lod_mid_far_dist, 80),
+      far: _lodDist(data.lod_far_dist, 200),
     });
   } catch (error) {
     console.error('获取LOD分级开关失败:', error);
-    res.json({ enabled: true, near: 30, mid: 60, far: 400 });
+    res.json({ enabled: true, near: 30, mid: 80, far: 200 });
   }
 });
 
@@ -458,6 +460,12 @@ router.get('/weather', async (req, res) => {
   }
 });
 
+// 强度和风力允许 0，只在缺失或无法解析时使用默认值。
+function weatherPercent(raw, fallback) {
+  const n = parseInt(raw);
+  return Number.isNaN(n) ? fallback : Math.min(100, Math.max(0, n));
+}
+
 // 保存并广播天气配置（需要管理员 token，已接 authenticateAdminToken）
 router.put('/weather', authenticateAdminToken, async (req, res) => {
   try {
@@ -516,8 +524,8 @@ router.put('/weather', authenticateAdminToken, async (req, res) => {
 
     const weatherConfig = {
       type,
-      intensity:      Math.min(100, Math.max(0, parseInt(intensity) || 50)),
-      wind:           Math.min(100, Math.max(0, parseInt(wind) || 20)),
+      intensity:      weatherPercent(intensity, 50),
+      wind:           weatherPercent(wind, 20),
       auto_cycle:     nextAutoCycle,
       cycle_interval: Math.min(120, Math.max(5, parseInt(cycle_interval) || 30)),
       last_switch_at: lastSwitchAt,
@@ -593,22 +601,50 @@ router.put('/language', authenticateAdminToken, async (req, res) => {
       [language]
     );
 
-    // 通过 WebSocket 广播语言切换消息（所有在线用户实时切换）
-    try {
-      const { broadcastToAll } = require('../websocket/wsServer');
-      broadcastToAll({
-        type: 'LANGUAGE_CHANGE',
-        payload: { language }
-      });
-      console.log(`[Language] 已广播语言切换: ${language}`);
-    } catch (wsErr) {
-      console.warn('[Language] WebSocket广播失败:', wsErr.message);
-    }
-
+    // 站点默认值仅用于首次语言匹配，不改变在线用户的个人选择。
     res.json({ success: true, message: 'Language updated', language });
   } catch (error) {
     console.error('保存语言设置失败:', error);
     res.status(500).json({ error: 'Failed to save language setting', details: error.message });
+  }
+});
+
+// ===== 网站备案：单独保存，避免修改世界地址或触发联邦同步 =====
+router.get('/filings', async (req, res) => {
+  try {
+    const { rows } = await query(
+      'SELECT config_key, config_value FROM system_config WHERE config_key = ANY($1)',
+      [FILING_KEYS]
+    );
+    res.json(normalizeFilings(Object.fromEntries(rows.map(r => [r.config_key, r.config_value]))));
+  } catch (error) {
+    console.error('获取网站备案失败:', error);
+    res.status(500).json({ error: '获取网站备案失败' });
+  }
+});
+
+router.put('/filings', authenticateAdminToken, async (req, res) => {
+  // 每种备案按“号码、链接”成对更新，空号码清除该项，未提交的另一组保持不变。
+  const keys = FILING_KEYS.filter(k => req.body?.[k.replace(/_url$/, '_number')] !== undefined);
+  if (!keys.length) return res.status(400).json({ error: '请提交备案号，留空表示清除' });
+  let data;
+  try {
+    data = normalizeFilings(req.body, { strict: true });
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
+  try {
+    await query(
+      `INSERT INTO system_config (config_key, config_value, description, updated_at)
+       SELECT key, value, label, NOW() FROM unnest($1::text[], $2::text[], $3::text[]) AS f(key, value, label)
+       ON CONFLICT (config_key) DO UPDATE SET config_value = EXCLUDED.config_value, updated_at = NOW()`,
+      [keys, keys.map(k => data[k]), keys.map(k => FILING_LABELS[k])]
+    );
+    seoHtml._reset();
+    res.json({ success: true, ...Object.fromEntries(keys.map(k => [k, data[k]])) });
+  } catch (error) {
+    console.error('保存网站备案失败:', error);
+    res.status(500).json({ error: '保存网站备案失败' });
   }
 });
 

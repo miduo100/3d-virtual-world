@@ -812,3 +812,378 @@
 .ui-preview-control.selected div[style*="bottom: -25px"] {
   opacity: 1;
 }
+
+/* 独立编辑器。保留上面供管理后台旧版嵌入页使用的布局。 */
+.ui-controls-editor {
+  color-scheme: dark;
+  --bg: #0b121b;
+  --sidebar-bg: #121c26;
+  --card-bg: #1a2735;
+  --field: #0d1620;
+  --border: #2a3a4b;
+  --text: #e5eef6;
+  --muted: #9eb0c2;
+  --accent: #83f6d4;
+  --green: var(--accent);
+  --green-dim: rgba(131, 246, 212, .11);
+  --green-dark: #5ee2bc;
+  --red: #ff949e;
+  --yellow: #ffda8d;
+  --blue: #9acaff;
+  --purple: #ceb8ff;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 14px/1.45 system-ui, "Microsoft YaHei", sans-serif;
+  accent-color: var(--accent);
+  scrollbar-color: #394d60 transparent;
+  scrollbar-width: thin;
+}
+
+.ui-controls-editor *,
+.ui-controls-editor *::before,
+.ui-controls-editor *::after {
+  box-sizing: border-box;
+}
+
+.ui-controls-editor :where(button, input, select, textarea) { font-family: inherit; }
+.ui-controls-editor :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ui-controls-editor :where(button, select):disabled { cursor: not-allowed; }
+
+/* 工具栏随内容占高，切换横竖屏不再压住预览区。 */
+.ui-controls-editor .top-nav {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  grid-template-areas: "brand modes lang actions";
+  align-items: center;
+  gap: 14px;
+  padding: 11px 20px;
+  background: var(--sidebar-bg);
+  border-bottom: 1px solid var(--border);
+  z-index: 10;
+  white-space: nowrap;
+}
+
+.ui-controls-editor .nav-left,
+.ui-controls-editor .nav-right,
+.ui-controls-editor .nav-modes,
+.ui-controls-editor .platform-btn-group,
+.ui-controls-editor .language-switcher {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ui-controls-editor .nav-left { grid-area: brand; gap: 14px; }
+.ui-controls-editor .nav-modes { grid-area: modes; justify-self: center; }
+.ui-controls-editor .language-switcher { grid-area: lang; }
+.ui-controls-editor .nav-right { grid-area: actions; }
+.ui-controls-editor .top-nav svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ui-controls-editor .top-nav a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  text-decoration: none;
+}
+
+.ui-controls-editor .nav-back { color: var(--muted); font-size: 13px; }
+.ui-controls-editor .nav-brand { font-size: 16px; font-weight: 650; color: var(--text); }
+.ui-controls-editor .nav-brand::before {
+  content: "";
+  height: 19px;
+  margin-right: 6px;
+  border-left: 1px solid var(--border);
+}
+
+.ui-controls-editor .nav-brand svg { width: 22px; height: 22px; }
+.ui-controls-editor .nav-brand svg,
+.ui-controls-editor .top-nav a:hover { color: var(--accent); }
+
+.ui-controls-editor .platform-btn-group {
+  gap: 3px;
+  padding: 3px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+}
+
+.ui-controls-editor .btn,
+.ui-controls-editor .platform-btn,
+.ui-controls-editor #uiLangSelect {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.4;
+  background: var(--card-bg);
+  color: var(--text);
+  cursor: pointer;
+  transition: color .14s, background-color .14s, border-color .14s;
+}
+
+.ui-controls-editor .platform-btn {
+  padding: 4px 11px;
+  min-height: 30px;
+  color: var(--muted);
+  background: transparent;
+  border-color: transparent;
+  border-radius: 7px;
+  font-weight: 500;
+}
+
+.ui-controls-editor .btn:enabled:hover,
+.ui-controls-editor .platform-btn:hover,
+.ui-controls-editor #uiLangSelect:hover {
+  color: var(--text);
+  background: #233345;
+  border-color: #3b5168;
+}
+
+.ui-controls-editor .platform-btn.active {
+  color: var(--accent);
+  border-color: #315759;
+  background: #1c353c;
+  font-weight: 650;
+}
+
+.ui-controls-editor .btn-danger { background: #351f2b; color: var(--red); border-color: #55303a; }
+.ui-controls-editor .btn-danger:enabled:hover { background: #502738; border-color: #a2495d; }
+.ui-controls-editor .btn:disabled { color: var(--muted); opacity: .62; cursor: not-allowed; }
+.ui-controls-editor #uiLangSelect { padding-inline: 9px; background: var(--field); font-weight: 400; }
+.ui-controls-editor #batchSaveBtn,
+.ui-controls-editor .ui-modal-footer .btn:not(.btn-secondary) {
+  font-weight: 650;
+  border-color: transparent;
+  background: var(--accent);
+  color: #0a2c28;
+}
+
+.ui-controls-editor #batchSaveBtn:enabled:hover,
+.ui-controls-editor .ui-modal-footer .btn:not(.btn-secondary):enabled:hover { background: #a6ffe0; }
+.ui-controls-editor #batchSaveBtn:disabled { background: #1e4141; color: #99c6bc; opacity: 1; }
+.ui-controls-editor #ui-dirty-count {
+  min-width: 20px;
+  padding-inline: 5px;
+  border-radius: 12px;
+  line-height: 19px;
+  background: rgba(2, 27, 28, .16);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+.ui-controls-editor .nav-lang-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* 中心列可缩至视窗剩余宽度，不受预览逻辑分辨率影响。 */
+.ui-controls-editor .main-container {
+  display: grid;
+  grid-template-columns: clamp(224px, 18vw, 264px) minmax(0, 1fr) clamp(300px, 23vw, 338px);
+  grid-template-areas: "list preview editor";
+  min-height: 0;
+}
+
+.ui-controls-editor .main-container > * { min-height: 0; min-width: 0; }
+.ui-controls-editor .controls-sidebar,
+.ui-controls-editor .editor-panel {
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #394d60 transparent;
+  background: var(--sidebar-bg);
+  padding: 12px;
+}
+
+.ui-controls-editor .controls-sidebar { grid-area: list; border-right: 1px solid var(--border); }
+.ui-controls-editor .editor-panel {
+  grid-area: editor;
+  border-left: 1px solid var(--border);
+  padding: 16px;
+}
+
+.ui-controls-editor .preview-section {
+  grid-area: preview;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.ui-controls-editor .ui-preview-control { touch-action: none; }
+.ui-controls-editor .ui-preview-frame { border-color: var(--border); box-shadow: 0 6px 22px #02070e63; }
+.ui-controls-editor .ui-editor-placeholder { color: var(--muted); line-height: 1.7; }
+.ui-controls-editor .ui-category-header,
+.ui-controls-editor .ui-control-id,
+.ui-controls-editor .ui-control-type,
+.ui-controls-editor .ui-form-row label,
+.ui-controls-editor .ui-modal-close { color: var(--muted); }
+.ui-controls-editor .ui-editor-header,
+.ui-controls-editor .ui-editor-actions,
+.ui-controls-editor .ui-editor-section h4,
+.ui-controls-editor .ui-modal-header,
+.ui-controls-editor .ui-modal-footer { border-color: var(--border); }
+.ui-controls-editor .ui-editor-header h3,
+.ui-controls-editor .ui-modal-header h3 { color: var(--text); }
+.ui-controls-editor .ui-form-row :is(input[type="text"],input[type="number"],select,textarea) {
+  color: var(--text);
+  background: var(--field);
+  border-color: var(--border);
+  padding: 7px 9px;
+}
+.ui-controls-editor .ui-form-row :is(input,select,textarea):focus { border-color: var(--accent); }
+.ui-controls-editor .ui-checkbox-row input[type="checkbox"] { accent-color: var(--accent); }
+
+.ui-controls-editor .ui-modal { background: rgba(3, 9, 16, .7); }
+.ui-controls-editor .ui-modal-content {
+  display: flex;
+  flex-direction: column;
+  background: var(--sidebar-bg);
+  border-color: var(--border);
+  box-shadow: 0 18px 65px #0006;
+}
+.ui-controls-editor .ui-modal-body { scrollbar-color: #394d60 transparent; }
+.ui-controls-editor .ui-modal-close:hover { color: var(--red); }
+
+.ui-controls-editor .loading-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  align-items: center;
+  justify-content: center;
+  background: #0b121bf2;
+  color: var(--muted);
+}
+
+.ui-controls-editor .loading-spinner {
+  width: 40px;
+  height: 40px;
+  border: 3px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: ui-editor-spin .9s linear infinite;
+}
+
+@keyframes ui-editor-spin { to { transform: rotate(360deg); } }
+
+.ui-controls-editor .error-message {
+  position: fixed;
+  z-index: 10001;
+  top: 75px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #572735;
+  color: #ffdae0;
+  padding: 12px 20px;
+  border-radius: 8px;
+  width: max-content;
+  max-width: 90vw;
+}
+
+@media (max-width: 1390px) {
+  .ui-controls-editor .top-nav { gap: 10px; padding: 10px 14px; }
+  .ui-controls-editor .nav-left { gap: 8px; }
+  .ui-controls-editor .nav-back { width: 32px; justify-content: center; }
+  .ui-controls-editor .nav-back span,
+  .ui-controls-editor #refreshBtn span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .ui-controls-editor #refreshBtn { width: 36px; padding: 0; }
+  .ui-controls-editor .platform-btn { padding-inline: 8px; }
+}
+
+@media (max-width: 1100px) {
+  .ui-controls-editor .top-nav {
+    grid-template-columns: 1fr auto auto;
+    grid-template-areas: "brand lang actions" "modes modes modes";
+    gap: 8px;
+    padding: 9px 12px;
+  }
+  .ui-controls-editor .platform-btn { padding-inline: 12px; }
+}
+
+@media (max-width: 900px) {
+  .ui-controls-editor { overflow-y: auto; grid-template-rows: auto auto; }
+  .ui-controls-editor .main-container {
+    grid-template-columns: minmax(208px, 35%) minmax(0, 1fr);
+    grid-template-rows: clamp(330px, 49dvh, 640px) max(400px, 48dvh);
+    grid-template-areas: "preview preview" "list editor";
+  }
+  .ui-controls-editor .controls-sidebar,
+  .ui-controls-editor .editor-panel { border-top: 1px solid var(--border); }
+  .ui-controls-editor .controls-sidebar { border-right: none; }
+}
+
+@media (max-width: 630px) {
+  .ui-controls-editor .top-nav {
+    grid-template-columns: 1fr auto;
+    grid-template-areas: "brand lang" "modes modes" "actions actions";
+    padding: 8px;
+    gap: 6px;
+  }
+  .ui-controls-editor .nav-right { justify-self: center; gap: 6px; }
+  .ui-controls-editor .nav-brand { font-size: 14px; }
+  .ui-controls-editor .nav-brand svg { width: 18px; height: 18px; }
+  .ui-controls-editor .nav-brand::before { display: none; }
+  .ui-controls-editor .nav-modes { gap: 5px; justify-content: center; flex-wrap: wrap; }
+  .ui-controls-editor .nav-modes .platform-btn { padding-inline: 7px; }
+  .ui-controls-editor .nav-right .btn { padding-inline: 8px; }
+  .ui-controls-editor .main-container {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: max(330px, 52dvh) clamp(200px, 31dvh, 320px) max(410px, 74dvh);
+    grid-template-areas: "preview" "list" "editor";
+  }
+  .ui-controls-editor .editor-panel { border-left: none; }
+}
+
+@media (max-width: 480px) {
+  .ui-controls-editor .platform-btn svg { display: none; }
+  .ui-controls-editor .nav-modes .platform-btn { padding-inline: 5px; font-size: 12px; }
+  .ui-controls-editor .platform-btn-group { gap: 1px; }
+  .ui-controls-editor .nav-right .btn { font-size: 12px; }
+}
+
+@media (pointer: coarse) {
+  .ui-controls-editor .top-nav :is(.btn, .platform-btn, select, .nav-back) { min-height: 44px; min-width: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-controls-editor .loading-spinner,
+  .ui-controls-editor .ui-notification { animation: none; }
+  .ui-controls-editor .btn,
+  .ui-controls-editor .platform-btn { transition: none; }
+}

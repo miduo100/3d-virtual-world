@@ -12,8 +12,10 @@
 const MAX_TEXT_BYTES = 4000;
 
 /** 组装 MCP 工具返回的 content 结构 */
-function ok(text) {
-  return { content: [{ type: 'text', text: clip(text) }] };
+function ok(text, structuredContent) {
+  const result = { content: [{ type: 'text', text: clip(text) }] };
+  if (structuredContent && typeof structuredContent === 'object') result.structuredContent = structuredContent;
+  return result;
 }
 
 /** 错误返回：isError + 人话 + 错误码，不吐裸堆栈 */
@@ -30,10 +32,10 @@ function unknown(name) {
 function clip(text) {
   const s = String(text == null ? '' : text);
   if (Buffer.byteLength(s, 'utf8') <= MAX_TEXT_BYTES) return s;
-  let out = s;
-  while (Buffer.byteLength(out, 'utf8') > MAX_TEXT_BYTES - 40 && out.length) {
-    out = out.slice(0, out.length - 1);
-  }
+  const bytes = Buffer.from(s);
+  let end = MAX_TEXT_BYTES - 40;
+  while ((bytes[end] & 0xc0) === 0x80) end--;
+  const out = bytes.toString('utf8', 0, end);
   return out + '\n\n（已截断，可缩小查询范围）';
 }
 

@@ -1,0 +1,174 @@
+/* Economy is scoped to its page and dialogs. Other admin modules keep their theme. */
+:is(#page-economy,.eco-modal,.eco-records) {
+  --eco-bg:#0e141c; --eco-panel:#171e27; --eco-line:#303c4a; --eco-muted:#a2b3c6;
+  --eco-green:#67e3aa; --eco-text:#eef5fa; --eco-red:#ff969d; --eco-amber:#f3c37c;
+  --bg-card:var(--eco-panel); --bg-dark:var(--eco-bg); --muted:var(--eco-muted);
+  --border:var(--eco-line); --text:var(--eco-text); --green:var(--eco-green);
+  color:var(--eco-text); font-size:14px; line-height:1.55; font-variant-numeric:tabular-nums;
+  color-scheme:dark; overflow-wrap:anywhere;
+}
+#page-economy {container-type:inline-size}
+#page-economy .eco-tabs {display:flex; gap:24px; margin:0 0 16px; border-bottom:1px solid var(--eco-line)}
+#page-economy .sub-tab {color:var(--eco-muted); padding:9px 4px 12px; font-size:14px; line-height:1.35; margin:0 0 -1px; font-weight:500}
+#page-economy .sub-tab:hover {color:var(--eco-text)}
+#page-economy .sub-tab.active {color:var(--eco-green);border-color:currentColor;font-weight:650}
+.eco-stack {display:grid; gap:16px; grid-template-columns:minmax(0,1fr)}
+.eco-section {background:var(--eco-panel); border:1px solid var(--eco-line); border-radius:12px; min-width:0}
+.eco-head,.eco-actions,.eco-footer,.eco-name {display:flex; align-items:center; flex-wrap:wrap; gap:8px}
+.eco-head,.eco-footer {justify-content:space-between; gap:12px}
+.eco-head {border-bottom:1px solid var(--eco-line);padding:13px 18px}
+.eco-name {font-size:15px; font-weight:650; line-height:1.5}
+.eco-name svg {width:19px;height:19px;stroke:var(--eco-green);fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.eco-name small {font-size:12px;font-weight:400;color:var(--eco-muted)}
+.eco-row {padding:16px 18px;min-width:0}
+.eco-row + .eco-row {border-top:1px solid var(--eco-line)}
+.eco-muted,.eco-footer {font-size:12px;line-height:1.6;color:var(--eco-muted)}
+.eco-footer {padding:0 2px;gap:6px 14px}
+.eco-pill {display:inline-flex;align-items:center;gap:6px;color:var(--eco-green);background:#173a31;font-size:12px;line-height:1.5;padding:2px 8px;border-radius:5px;font-weight:500;white-space:nowrap}
+.eco-pill::before {content:"";width:6px;height:6px;background:currentColor;border-radius:50%}
+.eco-pill.off {background:#293441;color:var(--eco-muted)}
+.eco-pill.warn {background:#3b3024;color:var(--eco-amber)}
+.eco-btn, :is(.eco-modal,.eco-records,#page-economy) .btn {
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;
+  color:var(--eco-text);background:var(--eco-panel);border:1px solid #3b4959;border-radius:7px;
+  min-height:33px; padding:6px 12px; font-family:inherit; font-size:13px;
+  font-weight:500;line-height:1.45;transition:color .14s,border-color .14s,background .14s;
+}
+.eco-btn.link {background:transparent;border-color:transparent;color:var(--eco-green);padding-inline:4px}
+.eco-btn.danger {color:var(--eco-red)}
+.eco-btn:hover:not(:disabled), :is(.eco-modal,.eco-records,#page-economy) .btn:hover:not(:disabled) {
+  color:var(--eco-green);border-color:#549e80;background:#1c302d
+}
+.eco-btn.link:hover:not(:disabled) {text-decoration:underline;border-color:transparent;background:transparent}
+.eco-btn.danger:hover:not(:disabled) {color:var(--eco-red);background:#3a222a;border-color:#9b4951}
+.eco-btn.primary, :is(.eco-modal,.eco-records,#page-economy) .btn-blue {color:#092819;background:#75e7ae;border-color:#75e7ae;font-weight:600}
+.eco-btn.primary:hover:not(:disabled), :is(.eco-modal,.eco-records,#page-economy) .btn-blue:hover:not(:disabled) {color:#062416;background:#90efbf;border-color:#90efbf}
+:is(#page-economy,.eco-modal,.eco-records) button:disabled {opacity:.45;cursor:default}
+:is(#page-economy,.eco-modal,.eco-records) :is(button,summary):focus-visible {outline:2px solid var(--eco-green);outline-offset:2px}
+:is(#page-economy,.eco-modal,.eco-records) [hidden] {display:none!important}
+:is(#pools-content,#pickup-rules-content,#ad-slots-content) {container-type:inline-size}
+#page-economy .empty,#page-economy .loading {padding:30px 16px}
+.eco-pool-grid {display:grid;grid-template-columns:minmax(130px,1.15fr) minmax(140px,1fr) auto;gap:clamp(16px,4cqi,56px);align-items:center}
+.eco-pool-grid strong {font-size:14px;font-weight:600}
+.eco-pool-grid .eco-muted {margin-top:3px}
+.eco-balance {display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--eco-green)}
+.eco-balance.low {color:var(--eco-amber)}
+.eco-balance small {font-size:12px;color:var(--eco-muted)}
+.eco-track {background:#303c4a;height:6px;overflow:hidden;border-radius:8px;margin-top:8px}
+.eco-track div {height:100%;border-radius:inherit;background:var(--eco-green)}
+.eco-pool-more {justify-content:flex-end;margin-top:14px;padding-top:12px;border-top:1px dashed var(--eco-line)}
+.eco-note {font-size:12px;line-height:1.7;color:var(--eco-muted)}
+.eco-tip {background:#12232a;border:1px solid #26423e;color:#b6e5d4;border-radius:8px;padding:10px 12px;font-size:13px;line-height:1.6}
+.eco-tip.warn {background:#322921;color:var(--eco-amber);border-color:#54412c}
+.eco-note summary,.eco-modal summary {color:var(--eco-green);cursor:pointer;width:fit-content;font-size:13px}
+.eco-note[open] summary,.eco-modal details[open] summary {margin-bottom:10px}
+.eco-note[open] {flex-basis:100%}
+.eco-note p + p {margin-top:5px}
+#economy-sub-ad-slots .eco-note {margin-top:12px}
+body:has(.eco-modal.is-open,dialog.eco-records[open]) {overflow:hidden}
+.eco-toast {pointer-events:none;overflow-wrap:anywhere}
+body:has(.eco-modal.is-open) .eco-toast {bottom:auto!important;top:10px;right:10px!important;max-width:calc(100vw - 20px)!important}
+.eco-modal {position:fixed;inset:0;z-index:9000;background:rgba(4,8,13,.78);display:none;align-items:center;justify-content:center;padding:12px}
+.eco-modal.is-open {display:flex}
+.eco-window,dialog.eco-records {
+  width:min(100%,610px);max-height:92vh;max-height:92dvh;overflow:auto;overscroll-behavior:contain;
+  border:1px solid #364353;border-radius:13px;background:var(--eco-panel);box-shadow:0 18px 70px #0009;padding:0;
+}
+#pool-modal .eco-window {width:min(100%,450px)}
+#pickup-rule-modal .eco-window,#ad-slot-modal .eco-window {width:min(100%,710px)}
+.eco-modal .eco-head,dialog.eco-records .modal-header {position:sticky;top:0;z-index:4;background:var(--eco-panel);padding:14px 20px}
+.eco-modal .eco-head h2,dialog.eco-records .modal-header h2 {font-size:16px;line-height:1.5;color:var(--eco-text)}
+.eco-modal .eco-x {border:none;background:transparent;color:var(--eco-muted);width:32px;height:32px;font-size:22px;line-height:1;cursor:pointer;border-radius:6px}
+.eco-modal .eco-x:hover {color:var(--eco-text);background:var(--eco-line)}
+.eco-modal .eco-body {padding:16px 20px;display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.eco-modal .form-group {margin:0;min-width:0}
+.eco-modal .form-group label,.eco-modal label {color:#c5d2e0;font-size:13px;font-weight:500;line-height:1.45;display:block;margin:0 0 5px}
+.eco-modal .eco-group h3 label {font:inherit;color:inherit;margin:0}
+.eco-modal[aria-busy=true] .eco-foot {opacity:.6;pointer-events:none}
+.eco-modal[aria-busy=true] .eco-window {cursor:progress}
+.eco-modal .eco-body:has(#as-name) {gap:12px}
+#pickup-rule-modal .eco-body {gap:10px}
+#pickup-rule-modal .eco-group {gap:8px}
+#pickup-rule-modal .eco-group+.eco-group {padding-top:10px}
+#pickup-rule-modal .eco-muted {line-height:1.45}
+#pr-pool-list:empty {display:none}
+#import-result:empty {display:none}
+#eco-dedupe {min-height:26px;padding:0 4px;text-decoration:underline}
+.eco-modal :is(input,textarea,select), :is(.eco-records,#page-economy) .search-bar :is(input,select) {
+  background:var(--eco-bg);border:1px solid #364355;color:var(--eco-text);border-radius:7px;padding:8px 10px;
+  font-size:13px;line-height:1.5;min-height:36px;max-width:100%;min-width:0;scroll-margin-block:90px;
+}
+.eco-modal :is(input,textarea,select) {display:block;width:100%}
+.eco-modal input[type=hidden] {display:none}
+.eco-modal :is(input,textarea,select):focus, :is(.eco-records,#page-economy) .search-bar :is(input,select):focus {border-color:var(--eco-green);outline:none;box-shadow:0 0 0 2px #67e3aa20}
+.eco-modal textarea {resize:vertical}
+.eco-modal .eco-foot {position:sticky;bottom:0;background:var(--eco-panel);padding:13px 20px;display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;border-top:1px solid var(--eco-line);z-index:3}
+.eco-modal .eco-foot button {min-width:84px}
+.eco-modal .eco-cols {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(152px,100%),1fr));gap:12px;align-items:end}
+.eco-modal .eco-cols>* {min-width:0}
+.eco-modal .eco-group {display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
+.eco-modal .eco-group+.eco-group {border-top:1px solid var(--eco-line);padding-top:14px}
+.eco-modal .eco-group h3 {font-size:14px;font-weight:600;color:var(--eco-green)}
+#pr-pool-list {display:grid;gap:6px}
+#pr-pool-list .btn {min-height:26px}
+#pr-pool-add {flex:1;min-width:60px}
+#pr-fixed-points,#import-codes-text {font-family:Consolas,monospace}
+#pr-loc-circle label,#pr-loc-rect label {display:block}
+#pr-loc-rect .eco-cols {grid-template-columns:repeat(4,minmax(0,1fr))}
+#eco-import-summary,#import-result {margin-top:6px}
+#eco-import-options[open] {display:grid;gap:10px}
+#eco-import-options[open] summary {margin-bottom:0}
+.eco-modal .eco-error {color:var(--eco-red)}
+.eco-modal .eco-ok {color:var(--eco-green)}
+dialog.eco-records {width:94%;margin:auto;max-width:1080px;padding:0 18px 18px}
+dialog.eco-records::backdrop {background:rgba(4,8,13,.78)}
+dialog.eco-records .modal-header {padding-inline:0;border-bottom:1px solid var(--eco-line);gap:10px;margin-bottom:14px}
+:is(#page-economy,.eco-records) .search-bar {margin:0 0 6px;gap:8px;color:var(--eco-muted);font-size:12px;container-type:inline-size}
+.eco-dates {display:grid;grid-template-columns:auto minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:7px;max-width:100%}
+@container (max-width:430px) {
+  .eco-dates {grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);width:100%}
+  .eco-dates span:first-child {grid-column:1/-1}
+}
+:is(#page-economy,.eco-records) .search-bar input[type=text] {min-width:min(100%,160px)}
+:is(#page-economy,.eco-records) .search-bar input[type=date] {width:145px}
+:is(#page-economy,.eco-records) .ap-bar {gap:8px;scroll-margin-top:80px}
+:is(#page-economy,.eco-records) .ap-bar :is(button,select,input) {background:var(--eco-bg);border-color:var(--eco-line)}
+:is(#page-economy,.eco-records) .ap-bar button:hover:not(:disabled) {color:var(--eco-green);border-color:var(--eco-green)}
+:is(#page-economy,.eco-records) .ap-scroll th {color:#bfd1df;background:#202c37;font-weight:500}
+:is(#page-economy,.eco-records) .ap-scroll td {color:var(--eco-text);border-bottom-color:var(--eco-line)}
+.eco-records .ap-scroll {max-height:55vh}
+.eco-records td {font-size:13px}
+.eco-records tr:hover td {background:#1b2934}
+@container (max-width:760px) {
+  .eco-pool-grid {grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+  .eco-pool-grid>.eco-actions {grid-column:1/-1}
+}
+@container (min-width:635px) and (max-width:760px) {
+  .eco-pool-grid:lang(zh) {grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:16px}
+  .eco-pool-grid:lang(zh)>.eco-actions {grid-column:auto}
+}
+@container (max-width:490px) {
+  #page-economy .eco-tabs {gap:13px}
+  #page-economy .eco-tabs button {font-size:13px;padding-inline:2px}
+  .eco-row,.eco-head {padding:13px}
+  .eco-head {gap:10px}
+  .eco-pool-grid {grid-template-columns:minmax(0,1fr);gap:10px}
+  .eco-actions {gap:6px}
+  .eco-btn {padding-inline:9px}
+}
+@media (max-width:680px) {
+  .eco-modal .eco-head,.eco-modal .eco-foot,.eco-modal .eco-body {padding:12px 14px}
+  .eco-modal .eco-cols,#pr-loc-rect .eco-cols {grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr))}
+  #ad-slot-modal .eco-body>div[style*="grid"] {grid-template-columns:repeat(auto-fit,minmax(min(110px,100%),1fr))!important}
+  .eco-records .ap-scroll {max-height:none;overflow:visible}
+  .eco-records :is(table,tbody,tr,td) {display:block;width:100%;max-width:none}
+  .eco-records thead {display:none}
+  .eco-records tr {padding:10px 0;border-top:1px solid var(--eco-line)}
+  .eco-records tr td {padding:4px 0;border:0;display:grid;grid-template-columns:32% minmax(0,1fr);gap:10px}
+  .eco-records td::before {content:attr(data-label);color:var(--eco-muted)}
+  dialog.eco-records {padding-inline:12px}
+}
+@media(pointer:coarse) {
+  :is(#page-economy,.eco-modal,.eco-records) :is(button,select) {min-height:41px}
+  .eco-modal :is(input,select,textarea) {font-size:16px}
+}

@@ -16,6 +16,7 @@
 
   const MID_SUFFIX = '_mid.glb';
   const LOW_SUFFIX = '_lod.glb';
+  const HIGH_SUFFIX = '_high.glb';
 
   // 变体"确认缺失/失败"的冷却期（三期会话3机动，2026-09-13）：
   // 此前 state='none' 永久生效——服务器重启窗口/网络抖动中的一次失败会让该模型
@@ -27,11 +28,173 @@
   const inflight = new Map(); // 'url|level' → Promise<scene|null>
 
   let _enabled = true;
-  let _fetched = false;
-  // 分带距离（二期 C：后台「本世界模型设置」可调，随 /lod-enabled 下发；缺省 30/60/400）
+  let initialFetch, ready = false, startupExpired = false;
+  // 未设置时的分带距离，管理员设置优先。
   let _near = 30;
-  let _mid = 60;
-  let _far = 400;
+  let _mid = 80;
+  let _far = 200;
+  let heavyModels = Object.create(null);
+  const measured = new WeakMap();
+  const stableBoxes = new WeakMap();
+  const brokenPreviews = new Map();
+
+  // 一次加载整份索引，避免为每个普通模型额外探测 JSON。老世界没有索引时按实际几何判断。
+  async function fetchHeavyModels() {
+    try {
+      const r = await fetch('/models/uploaded/lod-heavy.json', { cache: 'no-cache' });
+      if (!r.ok) return;
+      const data = await r.json();
+      if (data.version === 1 && data.models && typeof data.models === 'object') {
+        heavyModels = data.models;
+      }
+    } catch (_) { /* 保留上一份可用索引 */ }
+  }
+
+  function isHeavy(url, root) {
+    if (heavyModels[url]?.heavy) return true;
+    if (!root?.traverse) return false;
+    if (measured.has(root)) return measured.get(root);
+    let tris = 0;
+    root.traverse((node) => {
+      if (!node.isMesh || tris >= 500000) return;
+      const g = node.geometry;
+      const count = g?.index?.count || g?.attributes?.position?.count || 0;
+      tris += count * (node.isInstancedMesh ? node.count : 1) / 3;
+    });
+    measured.set(root, tris >= 500000);
+    return tris >= 500000;
+  }
+
+  function canUseVariants(config) {
+    if (!config) return true;
+    let cfg = config;
+    if (typeof cfg === 'string') {
+      try { cfg = JSON.parse(cfg); } catch (_) { return false; }
+    }
+    // 仅整体发光强度和模型灯光不依赖预处理前的几何/节点索引。
+    return cfg != null && typeof cfg === 'object' && !Array.isArray(cfg) &&
+      Object.keys(cfg).every(k => k === 'emissiveIntensity' ||
+        (k === 'lighting' && window.ModelLighting?.canInstance?.(cfg)));
+  }
+
+  function canPreview(obj, world) {
+    const bm = world?.buildingManager;
+    if (!_enabled || window.WorldLodStandalone?.isEnabled?.() === false ||
+        bm?.isAdminMode || bm?.adminMode || obj?.type !== 'uploaded_model') return false;
+    if (!heavyModels[obj.model_path]?.heavy) return false;
+    // 保留依赖原始节点的用户定制材质、交互和动画。
+    if (!canUseVariants(obj.custom_config)) return false;
+    return !!lodUrl(obj.model_path, 'low');
+  }
+
+  function deferHeavy(obj, distSq, world) {
+    if (distSq <= _near * _near || !canPreview(obj, world)) return false;
+    const meta = heavyModels[obj.model_path];
+    return !meta.mid && !meta.low;
+  }
+
+  // 三档模型的包围盒可能差几十米。使用源模型的局部包围盒计算统一表面距离，
+  // 旧索引缺 bounds 时锁定第一次预览的世界包围盒，避免换档本身改变距离。
+  function surfaceDistSq(obj, x, z, model) {
+    const meta = heavyModels[obj?.model_path];
+    if (!meta?.heavy || !window.THREE) return undefined;
+    const b = meta.bounds;
+    const key = [obj.model_path, obj.position_x, obj.position_y, obj.position_z,
+      obj.rotation_x, obj.rotation_y, obj.rotation_z, obj.scale_x, obj.scale_y, obj.scale_z,
+      b?.min, b?.max].join('|');
+    let saved = stableBoxes.get(obj);
+    if (!saved || saved.key !== key) {
+      let box;
+      if (Array.isArray(b?.min) && Array.isArray(b?.max) && b.min.length === 3 && b.max.length === 3 &&
+          b.min.every(Number.isFinite) && b.max.every(Number.isFinite)) {
+        box = new THREE.Box3(new THREE.Vector3().fromArray(b.min), new THREE.Vector3().fromArray(b.max));
+        const transform = new THREE.Matrix4().compose(
+          new THREE.Vector3(obj.position_x || 0, obj.position_y || 0, obj.position_z || 0),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(obj.rotation_x || 0, obj.rotation_y || 0, obj.rotation_z || 0)),
+          new THREE.Vector3(obj.scale_x || 1, obj.scale_y || 1, obj.scale_z || 1));
+        box.applyMatrix4(transform);
+      } else if (model) {
+        box = window.WorldObjectBounds?.ensure(obj.id, model, obj)?.clone();
+      }
+      if (!box || box.isEmpty()) return undefined;
+      // 与 WorldObjectBounds 保持相同的 300 米外扩上限，防止离群坐标影响整张地图。
+      const cx = obj.position_x || 0, cz = obj.position_z || 0;
+      box.min.x = Math.max(cx - 300, box.min.x); box.max.x = Math.min(cx + 300, box.max.x);
+      box.min.z = Math.max(cz - 300, box.min.z); box.max.z = Math.min(cz + 300, box.max.z);
+      if (box.isEmpty()) return undefined;
+      saved = { key, box };
+      stableBoxes.set(obj, saved);
+    }
+    const box = saved.box;
+    const dx = Math.max(0, box.min.x - x, x - box.max.x);
+    const dz = Math.max(0, box.min.z - z, z - box.max.z);
+    return dx * dx + dz * dz;
+  }
+
+  // 角色已经处于碰撞范围时推迟代理交换，避免重建 BVH 期间整个包围盒突然变成障碍。
+  function holdSwap(entry, world) {
+    if (!entry.data.has_collision || world.buildingManager?.isAdminMode || world.buildingManager?.adminMode) return false;
+    const p = window.player?.position;
+    if (!p) return false;
+    const d2 = surfaceDistSq(entry.data, p.x, p.z, entry.model);
+    return Number.isFinite(d2) && d2 <= 4;
+  }
+
+  function initialPath(obj, world) {
+    const url = obj.model_path;
+    const p = window.player?.position;
+    if (!p || !canPreview(obj, world)) return url;
+    const model = world.generatedBuildings.get(obj.id)?.model;
+    const current = model?.userData?.__lodPreview;
+    const d2 = surfaceDistSq(obj, p.x, p.z, model) ?? world._surfaceDistSq(obj, p.x, p.z);
+    // 升档按后台阈值，退档多走约 4 米才触发；防止边界附近重复换模和重建碰撞。
+    const slack = Math.min(4, (_mid - _near) / 3);
+    const near = _near + (current === lodUrl(url, 'high') ? slack : 0);
+    const mid = _mid + (current === lodUrl(url, 'mid') || current === lodUrl(url, 'high') ? slack : 0);
+    const meta = heavyModels[url];
+    const nearView = d2 <= near * near;
+    if (nearView && !meta.high) return url;
+    const levels = nearView ? ['high', 'mid', 'low'] : d2 <= mid * mid ? ['mid', 'low'] : ['low', 'mid'];
+    for (const level of levels) {
+      if (!meta[level]) continue;
+      // 历史变体可能已剥贴图，需要先加载原件，才能借用源材质。
+      if (meta.textureCount > 0 && !meta[level + 'Textured']) continue;
+      const path = lodUrl(url, level);
+      if (brokenPreviews.has(path)) {
+        if (Date.now() < brokenPreviews.get(path)) continue;
+        brokenPreviews.delete(path);
+      }
+      return path;
+    }
+    return current || url;
+  }
+
+  // 变体下载可并发，接入场景前的克隆/实例构造按帧排队，避免多个大文件同帧完成。
+  const jobs = [];
+  let pumpScheduled = false;
+  function pumpBuilds() {
+    const start = performance.now();
+    let count = 0;
+    while (jobs.length && count < 2 && performance.now() - start < 2) {
+      const job = jobs[0];
+      const budget = window.WorldFrameBudget;
+      if (budget?.take && !budget.take('lod', 0.7) && (count || start - job.at < 600)) break;
+      jobs.shift();
+      try { job.resolve(job.fn()); } catch (e) { job.reject(e); }
+      count++;
+    }
+    pumpScheduled = jobs.length > 0;
+    if (pumpScheduled) requestAnimationFrame(pumpBuilds);
+  }
+  function scheduleBuild(fn) {
+    if (typeof requestAnimationFrame !== 'function') return Promise.resolve().then(fn);
+    return new Promise((resolve, reject) => {
+      jobs.push({ fn, resolve, reject, at: performance.now() });
+      if (pumpScheduled) return;
+      pumpScheduled = true;
+      requestAnimationFrame(pumpBuilds);
+    });
+  }
 
   function slot(url, level) {
     if (!cache.has(url)) cache.set(url, { mid: { state: 'idle', scene: null }, low: { state: 'idle', scene: null } });
@@ -47,16 +210,17 @@
     if (/^https?:\/\/([a-z0-9-]+\.)*polyfork\.dev\//i.test(url)) return null;
     const m = /^(.*?)(?:_dec)?\.glb$/i.exec(url);
     if (!m) return null;
-    return m[1] + (level === 'low' ? LOW_SUFFIX : MID_SUFFIX);
+    return m[1] + (level === 'low' ? LOW_SUFFIX : level === 'high' ? HIGH_SUFFIX : MID_SUFFIX);
   }
 
   /** 读取开关（只取一次；失败默认开启 —— 后端不可用不应导致世界没有 LOD） */
   function applyRemote(j) {
     const prev = `${_enabled}|${_near}|${_mid}|${_far}`;
     _enabled = !(j && j.enabled === false);
-    if (j && Number.isFinite(j.near) && j.near > 0) _near = j.near;
-    if (j && Number.isFinite(j.mid) && j.mid > 0) _mid = j.mid;
-    if (j && Number.isFinite(j.far) && j.far > 0) _far = j.far;
+    if (j && [j.near, j.mid, j.far].every(Number.isFinite) &&
+        j.near > 0 && j.near < j.mid && j.mid < j.far) {
+      _near = j.near; _mid = j.mid; _far = j.far;
+    }
     window.__LOD_ENABLED = _enabled;
     window.__LOD_BANDS = { near: _near, mid: _mid, far: _far };
     const cur = `${_enabled}|${_near}|${_mid}|${_far}`;
@@ -66,9 +230,27 @@
     }
   }
 
-  async function fetchEnabled() {
-    if (_fetched) return _enabled;
-    _fetched = true;
+  // 启动脚本和模型队列共享同一次请求。请求已发出时，索引可能仍未到达。
+  function fetchEnabled() {
+    if (!initialFetch) initialFetch = initialize();
+    return initialFetch;
+  }
+
+  // 限制整次启动的等待时间，断网时不能让每一个模型都再等一次。
+  function whenReady(timeoutMs = 600) {
+    if (ready || startupExpired) return Promise.resolve(ready);
+    const pending = fetchEnabled();
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        startupExpired = true;
+        resolve(false);
+      }, Math.max(0, timeoutMs));
+      pending.then(() => { clearTimeout(timer); resolve(true); });
+    });
+  }
+
+  async function initialize() {
+    const manifest = fetchHeavyModels();
     try {
       const r = await fetch('/api/config/lod-enabled', { cache: 'no-store' });
       applyRemote(await r.json());
@@ -78,11 +260,14 @@
     // 二期 C 补丁（2026-09-12）：后台改分带距离后，已打开的玩家端 60s 内自动跟进，
     // 无需刷新页面（此前只在页面加载时读一次，已打开的客户端会一直用旧值）
     setInterval(() => {
+      fetchHeavyModels();
       fetch('/api/config/lod-enabled', { cache: 'no-store' })
         .then((r) => r.json())
         .then(applyRemote)
         .catch(() => { /* 静默：下次轮询再试 */ });
     }, 60000);
+    await manifest;
+    ready = true;
     console.log('[LOD] 分级渲染开关:', _enabled ? '开启' : '关闭（全部按高模渲染）',
       `| 分带: 高≤${_near}m / 中≤${_mid}m / 低≤${_far}m`);
     return _enabled;
@@ -106,13 +291,14 @@
    * 加载变体场景（同 URL 同 level 并发去重）
    * @returns {Promise<THREE.Object3D|null>} 变体场景根节点，不存在/失败返回 null
    */
-  async function loadVariant(loader, url, level) {
+  async function loadVariant(loader, url, level, owner) {
     const vUrl = lodUrl(url, level);
     // ★ 先建槽（2026-10-11）：旧代码把 slot() 放在下面的异步 IIFE 里，于是
     //   "推导不出变体 URL / loader 未就绪"这条提前 return 的分支**一个槽都没建**，
     //   stateOf() 于是永远读到 'idle'，渲染侧又用 `!== 'none'` 把 'idle' 当成"加载中"
     //   → 该模型只要离玩家超过 near 距离就整片画方块，且永不恢复。
     const s = slot(url, level);
+    if (owner) (s.owners || (s.owners = new Set())).add(owner);
     // ★ 分两种情况（2026-10-12 修正）：只有「推导不出变体 URL」才是永久终态；
     //   「loader 未就绪」必须可重试 —— requestLodVariants 里
     //   `if (!world.gltfLoader) return;` 会在合批时（模型加载早期）直接提前返回，
@@ -164,6 +350,7 @@
         s.noneReason = 'error'; // 下载/解析失败属瞬时类，60s 后重试
         return null;
       }
+      if (cache.get(url)?.[level] !== s) { disposeScene(scene); return null; }
       s.state = 'ready';
       s.scene = scene;
       console.log('[LOD] 变体已加载:', vUrl);
@@ -171,11 +358,11 @@
     })();
 
     inflight.set(key, p);
-    p.finally(() => inflight.delete(key)).catch(() => {});
+    p.finally(() => { if (inflight.get(key) === p) inflight.delete(key); }).catch(() => {});
     return p;
   }
 
-  /** 变体是否已就绪（用于远距方块阈值判定：低模就绪才把远界放到 400m） */
+  /** 变体是否已就绪。 */
   function isReady(url, level) {
     const s = cache.get(url);
     return !!(s && s[level] && s[level].state === 'ready');
@@ -205,7 +392,7 @@
    *
    * 返回的是「配置上的目标层级」。调用方还需各自处理：
    *   · 变体未就绪：加载中 → 占位方块顶替；确认缺失 → 既有回退链（低缺→中、中缺→高）；
-   *   · 合批组/散装在低模未就绪时远界封顶 min(far, 200)（二期 D 行为）。
+   *   · 超大模型中低模均不可用时，远处显示占位，不回退为原件。
    */
   function resolveBand(d) {
     if (typeof d !== 'number' || !isFinite(d)) return 'none';
@@ -220,16 +407,35 @@
     return { near: _near, mid: _mid, far: _far };
   }
 
-  /**
-   * 丢弃某 URL 的缓存（该组合批组【真正解散】时调用，例如走远后对象被卸载）。
-   * GPU 资源（geometry/贴图）由调用方释放，这里只丢引用，使下次重建重新加载。
-   * 注意：合批组"重建"（新实例加载导致的 unmerge+re-merge）不走这里 ——
-   * 否则加载期数十次重建会反复下载同一个 8MB 变体。
-   */
-  function forget(url) {
-    cache.delete(url);
-    inflight.delete(url + '|mid');
-    inflight.delete(url + '|low');
+  // clone(true) 与原件共享几何和贴图，最后一个使用方退出后统一释放。
+  function disposeScene(scene) {
+    const resources = new Set();
+    scene?.traverse?.(child => {
+      if (!child.isMesh) return;
+      if (child.isInstancedMesh) resources.add(child);
+      if (child.geometry) resources.add(child.geometry);
+      for (const mat of [].concat(child.material || [])) {
+        if (!mat || resources.has(mat)) continue;
+        resources.add(mat);
+        for (const value of Object.values(mat)) if (value?.isTexture) resources.add(value);
+      }
+    });
+    resources.forEach(resource => resource.dispose?.());
+  }
+
+  function forget(url, owner, onlyLevel, keep) {
+    const entry = cache.get(url);
+    if (!entry) return;
+    for (const level of onlyLevel ? [onlyLevel] : ['mid', 'low']) {
+      const s = entry[level];
+      s.owners?.delete(owner);
+      if (keep || s.owners?.size) continue;
+      disposeScene(s.scene);
+      inflight.delete(url + '|' + level);
+      entry[level] = { state: 'idle', scene: null };
+    }
+    if (!keep && !entry.mid.owners?.size && !entry.low.owners?.size &&
+        entry.mid.state === 'idle' && entry.low.state === 'idle') cache.delete(url);
   }
 
   window.WorldLodAssets = {
@@ -238,6 +444,7 @@
     get MID_FAR_DIST() { return _mid; }, // near~mid 中模
     get FAR_DIST() { return _far; },     // mid~far 低模（低模缺失时按 MID_FAR_DIST 处理；>far 蓝方块）
     fetchEnabled,
+    whenReady,
     isEnabled: () => _enabled,
     /** 运行时开关（测试/调试用；返回旧值） */
     setEnabled: function (v) {
@@ -251,6 +458,16 @@
     probe,
     loadVariant,
     isReady,
+    isHeavy,
+    hasHigh: (url) => !!heavyModels[url]?.high,
+    holdSwap,
+    canUseVariants,
+    initialPath,
+    surfaceDistSq,
+    deferHeavy,
+    markBrokenPreview: (path) => brokenPreviews.set(path, Date.now() + NONE_TTL_ERROR),
+    useOwnMaterial: (url, level) => !!heavyModels[url]?.[level + 'Textured'],
+    scheduleBuild,
     stateOf,
     resolveBand,
     getBands,

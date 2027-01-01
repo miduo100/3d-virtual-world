@@ -7,6 +7,7 @@ const { v4: uuidv4 } = require('uuid');
 const { query } = require('../database/db');
 const voiceRelay = require('./voiceRelay');
 const visitorStats = require('../services/visitorStats');
+const petVisits = require('../services/petVisitService');
 const { resolveClientIp } = require('../middleware/clientIp');
 
 let wss = null;
@@ -116,9 +117,12 @@ function setupWebSocketServer(httpServer) {
       });
 
       ws.on('close', async () => {
+        clearTimeout(ws.motionTimer);
+        ws.nextMotion = null;
+        notifyPetDepartures(petVisits.leave(ws));
         // 保存用户最后位置（下线时停留在当前位置）
         const playerData = playerPositions.get(connectionId);
-        if (playerData && playerData.characterId && playerData.position) {
+        if (playerData && !playerData.isGuest && playerData.characterId && playerData.position) {
           try {
             await query(
               `UPDATE characters 
@@ -335,6 +339,10 @@ function handleModelUpdate(connectionId, payload) {
   });
 }
 
+function notifyPetDepartures(removed) {
+  if (removed.length) broadcastToAll({ type: 'PET_VISIT_CHANGE', payload: { removed, added: false } });
+}
+
 function handlePlayerJoin(connectionId, ws, payload) {
   const { characterId, characterName, position, glbUrl, animUrls, weaponConfig, boneMapConfig, weaponSocketConfig, calibrationConfig, isGuest, isSelfContainedBundle } = payload;
 
@@ -351,6 +359,9 @@ function handlePlayerJoin(connectionId, ws, payload) {
     }
   });
 
+  clearTimeout(ws.motionTimer);
+  ws.motionTimer = null;
+  ws.motionAt = 0;
   playerPositions.set(connectionId, {
     characterId,
     characterName,
@@ -365,6 +376,13 @@ function handlePlayerJoin(connectionId, ws, payload) {
     isSelfContainedBundle: isSelfContainedBundle === true,
     lastUpdate: new Date(),
   });
+
+  // 仅向到达者提示刷新，其他客户端通过原有轮询发现新增。凭据不入玩家名册。
+  const change = petVisits.join(ws, payload);
+  if (change) {
+    notifyPetDepartures(change.removed);
+    if (change.added) ws.send(JSON.stringify({ type: 'PET_VISIT_CHANGE', payload: { added: true, removed: [] } }));
+  }
 
   // 访客统计：记录本次「进入世界」（幂等——wsPresenceGuard 会重发 JOIN）
   // 用 ws 上挂的真实 IP/UA；不 await，不阻塞广播
@@ -444,16 +462,37 @@ function handlePositionUpdate(connectionId, payload) {
   if (rotation !== undefined) player.rotation = rotation;
   player.lastUpdate = new Date();
 
-  // Broadcast position to nearby players
-  broadcastToAll({
+  // 兼容逐帧上报的旧客户端。只合并连续移动，动作变化和瞬移立即同步。
+  const update = {
     type: 'POSITION_UPDATE',
     payload: {
       characterId,
       position,
       animMode: animMode || null,
       rotation: rotation !== undefined ? rotation : null,
+      snap: !!payload.snap,
+      moving: payload.moving,
     },
-  });
+  };
+  const sender = activeConnections.get(connectionId);
+  if (!sender) return;
+  const now = Date.now();
+  const elapsed = now - (sender.motionAt || 0);
+  const sendLatest = () => {
+    sender.motionTimer = null;
+    if (playerPositions.get(connectionId) !== player) return;
+    sender.motionAt = Date.now();
+    sender.motionMode = sender.nextMotion.payload.animMode;
+    broadcastToAll(sender.nextMotion, sender);
+    sender.nextMotion = null;
+  };
+  sender.nextMotion = update;
+  if (elapsed >= 60 || payload.snap || payload.moving === false || sender.motionMode !== update.payload.animMode) {
+    clearTimeout(sender.motionTimer);
+    sendLatest();
+  } else if (!sender.motionTimer) {
+    sender.motionTimer = setTimeout(sendLatest, 60 - elapsed);
+  }
 }
 
 function handleSkillCast(connectionId, payload) {
@@ -503,11 +542,11 @@ function handleVoiceCommand(connectionId, payload) {
   // This would call the skill detection API
 }
 
-function broadcastToAll(message) {
+function broadcastToAll(message, exclude = null) {
   const data = JSON.stringify(message);
 
   wss.clients.forEach((client) => {
-    if (client.readyState === WebSocket.OPEN) {
+    if (client !== exclude && client.readyState === WebSocket.OPEN) {
       client.send(data);
     }
   });
@@ -578,6 +617,12 @@ function handlePortalCreate(connectionId, payload) {
  * 处理传送门传送事件
  */
 function handlePortalTeleport(connectionId, payload) {
+  const sender = activeConnections.get(connectionId);
+  if (sender) {
+    clearTimeout(sender.motionTimer);
+    sender.motionTimer = sender.nextMotion = null;
+    sender.motionAt = 0;
+  }
   const { characterId, portalId, fromPosition, toPosition } = payload;
 
   console.log(`✨ 玩家传送: ${characterId} 通过传送门 ${portalId}`);

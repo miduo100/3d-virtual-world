@@ -2,7 +2,7 @@
  * uploadedModelMeta.js — 上传模型的 🤖 AI 描述端点（独立小模块）
  *
  * 为什么独立：uploadedModels.js 已 649 行（>500 行红线，禁止追加新功能代码），
- * 本模块只提供一个小端点，挂载在 /api（与 uploadedModelsRoutes 同前缀）。
+ * 本模块提供小型元数据端点，挂载在 /api（与 uploadedModelsRoutes 同前缀）。
  *
  * PUT /api/uploaded-models/:id/agent-description
  *   body: { agent_description: string|null }
@@ -13,6 +13,9 @@
 const express = require('express');
 const router = express.Router();
 const { pool } = require('../database/db');
+const { createLibrary } = require('../services/uploadedLibrary');
+
+router.get('/uploaded-models/library', createLibrary(pool));
 
 const MAX_LEN = 500;
 

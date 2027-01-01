@@ -39,15 +39,15 @@
   //   编号因此重排成 ① 角色动作 ② 环境声景 ③ 声音资产（背景音乐待加，排 ④）。
   var SECTIONS = [
     {
-      id: 'actions', label: '① 角色动作', count: '20', ready: true,
-      intro: '每个角色的 15 个动作 + 5 个武器槽位，逐个显示实际在播什么。'
+      id: 'actions', label: '① 角色动作', count: '23', ready: true,
+      intro: '每个角色的 18 个动作 + 5 个武器槽位，逐个显示实际在播什么。'
     },
     {
       id: 'scenes', label: '② 环境声景', count: '0', ready: false,
       intro: '在坐标上放一段声音，玩家走进半径就响、走出去淡出。'
     },
     {
-      id: 'assets', label: '③ 声音资产', count: '21', ready: false,
+      id: 'assets', label: '③ 声音资产', count: '…', ready: false,
       intro: '所有声音素材的中央仓库，上面两区都从这里挑声音。'
     },
     {
@@ -107,8 +107,11 @@
     { key: 'idle',          label: '待机',    desc: '布甲轻呼吸，存在感很低' },
     { key: 'walk',          label: '走路',    desc: '布鞋踩土，短促' },
     { key: 'run',           label: '奔跑',    desc: '脚步更急，带衣料风' },
+    { key: 'sprint_start', label: '主动加速', desc: '开始冲刺时的短促破风' },
     { key: 'jump',          label: '跳跃',    desc: '蹬地 + 气流上冲' },
     { key: 'land',          label: '落地',    desc: '体重落地的闷响' },
+    { key: 'land_heavy', label: '重落地', desc: '快速下落后的双脚着地' },
+    { key: 'attack_uppercut', label: '上挑', desc: '自下而上的挥击' },
     { key: 'attack1',       label: '普攻1',   desc: '轻剑横挥破风' },
     { key: 'attack2',       label: '普攻2',   desc: '反手回挥' },
     { key: 'attack3',       label: '普攻3',   desc: '重挥，带重量' },

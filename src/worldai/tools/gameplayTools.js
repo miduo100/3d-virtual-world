@@ -70,8 +70,9 @@ function registerAll() {
     } },
     impl: async (p, ctx) => {
       // Phase 7（P6-5）：改前取前置值 → 产出 restore_task undo 载荷，A/B 恶化时才能自动回滚
-      const before = (await query(`SELECT title, description, reward, expires_at FROM world_tasks WHERE id=$1`,
-        [String(p.taskId)])).rows[0];
+      const before = (await query(`SELECT title, description, reward, expires_at FROM world_tasks
+        WHERE id=$1 AND source_template IS DISTINCT FROM $2`,
+        [String(p.taskId), require('../gameplay/playerTasks').TEMPLATE])).rows[0];
       if (!before) return { ok: false, code: 'TASK_NOT_FOUND', reason: '任务不存在' };
       const cols = { title: before.title, description: before.description, reward: before.reward, expires_at: before.expires_at };
       const sets = []; const args = [];
@@ -107,6 +108,11 @@ function registerAll() {
   });
 
   // create_event / create_game：medium 风险（§G.4；P5-7 验证 medium→审批链）
+  const schedule = {
+    type: 'object',
+    description: 'startAt 可选，使用带时区的 ISO 8601 时间。调度器启用后按时启动，不填则手动开启。尚未开始的活动可传 startAt=null 取消定时。',
+    properties: { startAt: { type: ['string', 'null'] } },
+  };
   const eventImpl = async (p, ctx) => {
     const v = gameplayDefs.validateActivity(p);
     if (!v.ok) return { ok: false, code: 'GAMEPLAY_DEF_INVALID', reason: v.errors.map((e) => e.path + ' ' + e.message).join('; ') };
@@ -132,7 +138,7 @@ function registerAll() {
       kind: { type: 'string', maxLength: 40 },
       description: { type: 'string', maxLength: 1000 },
       regionKey: { type: 'string', maxLength: 60 },
-      schedule: { type: 'object' }, gameplayParams: { type: 'object' },
+      schedule, gameplayParams: { type: 'object' },
       rules: { type: 'object' }, winWhen: { type: 'array', maxItems: 5 }, reward: { type: 'object' },
     } },
     impl: eventImpl,
@@ -145,7 +151,7 @@ function registerAll() {
       title: { type: 'string', minLength: 1, maxLength: 200 },
       description: { type: 'string', maxLength: 1000 },
       regionKey: { type: 'string', maxLength: 60 },
-      schedule: { type: 'object' }, gameplayParams: { type: 'object' },
+      schedule, gameplayParams: { type: 'object' },
       rules: { type: 'object' }, winWhen: { type: 'array', maxItems: 5 }, reward: { type: 'object' },
     } },
     impl: eventImpl,
@@ -158,7 +164,7 @@ function registerAll() {
       activityId: { type: 'string', minLength: 8, maxLength: 64 },
       title: { type: 'string', maxLength: 200 },
       description: { type: 'string', maxLength: 1000 },
-      schedule: { type: 'object' }, rules: { type: 'object' },
+      schedule, rules: { type: 'object' },
       winWhen: { type: 'array', maxItems: 5 },
     } },
     impl: async (p) => {
@@ -170,7 +176,16 @@ function registerAll() {
       const push = (col, val) => { args.push(val); sets.push(col + '=$' + args.length); };
       if (p.title !== undefined) push('title', String(p.title).slice(0, 200));
       if (p.description !== undefined) push('description', String(p.description).slice(0, 1000));
-      if (p.schedule !== undefined) { args.push(JSON.stringify(p.schedule)); sets.push('schedule=$' + args.length + '::jsonb'); }
+      if (p.schedule !== undefined) {
+        args.push(JSON.stringify(p.schedule));
+        sets.push('schedule=$' + args.length + '::jsonb');
+        if (p.schedule?.startAt !== undefined) {
+          const startTime = activityService.scheduleTime(p.schedule);
+          if (!startTime.ok) return startTime;
+          args.push(startTime.at);
+          sets.push(`scheduled_at=CASE WHEN status='scheduled' THEN $${args.length}::timestamptz ELSE scheduled_at END`);
+        }
+      }
       if (p.rules !== undefined) { args.push(JSON.stringify(p.rules)); sets.push('rules=$' + args.length + '::jsonb'); }
       if (p.winWhen !== undefined) { args.push(JSON.stringify(p.winWhen)); sets.push('win_when=$' + args.length + '::jsonb'); }
       if (!sets.length) return { ok: false, code: 'NOTHING_TO_UPDATE', reason: '没有可更新字段' };

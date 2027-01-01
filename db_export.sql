@@ -1,4 +1,17 @@
---
+-- Genesis install template / fresh databases only
+-- 创世 · 新站建库模板。维护 database/00_init_all.sql 的手写部分和 database/migrations。
+-- 运行 python scripts/sync_install_sql.py --write 刷新末尾迁移段和 db_export.sql。
+-- 新站优先用 /install。手工导入时仅对空库执行其中一个 SQL 文件，再用向导复用该库。
+-- 已有站点请备份后按升级包说明操作，切勿导入本文件。
+-- 管理员只有占位哈希，账号密码和世界身份由安装向导设置。不含用户数据或第三方凭据。
+
+DO $fresh_only$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_tables WHERE schemaname='public') THEN
+    RAISE EXCEPTION 'Genesis requires an empty database. Use the upgrade package for existing worlds.';
+  END IF;
+END $fresh_only$;
+
 -- PostgreSQL database dump
 --
 
@@ -22,14 +35,24 @@ SET row_security = off;
 -- Name: pgcrypto; Type: EXTENSION; Schema: -; Owner: -
 --
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public;
+-- pgcrypto 只是老库遗留：本程序只用 gen_random_uuid()，而它在 PostgreSQL 13+ 是内置的，
+-- 代码里的 sha256 都是 Node 侧算的，SQL 里没有任何 digest/crypt 调用。
+-- 这里包一层容错：宝塔建库给的用户通常没有 CREATE EXTENSION 权限，不该因为一句扩展就整个安装失败。
+DO $$
+BEGIN
+  CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public;
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE '[install] 跳过 pgcrypto 扩展（PostgreSQL 13+ 已内置 gen_random_uuid，不影响后续）：%', SQLERRM;
+END $$;
 
 
 --
 -- Name: EXTENSION pgcrypto; Type: COMMENT; Schema: -; Owner: -
 --
 
-COMMENT ON EXTENSION pgcrypto IS 'cryptographic functions';
+-- 扩展没建成功时这句会报 `extension "pgcrypto" does not exist`，而扩展注释本身没有任何功能作用，
+-- 所以直接跳过（保留原句备查）。
+-- COMMENT ON EXTENSION pgcrypto IS 'cryptographic functions';
 
 
 --
@@ -398,7 +421,7 @@ CREATE TABLE public.agents (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     push_tier character varying(20) DEFAULT 'inherit'::character varying NOT NULL,
-    CONSTRAINT agents_push_tier_check CHECK (((push_tier)::text = ANY (ARRAY[('inherit'::character varying)::text, ('eco'::character varying)::text, ('standard'::character varying)::text, ('realtime'::character varying)::text])))
+    CONSTRAINT agents_push_tier_check CHECK (((push_tier)::text = ANY ((ARRAY['inherit'::character varying, 'eco'::character varying, 'standard'::character varying, 'realtime'::character varying])::text[])))
 );
 
 
@@ -1107,7 +1130,7 @@ CREATE TABLE public.generated_buildings (
     completed_at timestamp without time zone,
     tags text[],
     updated_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT valid_status CHECK (((status)::text = ANY (ARRAY[('processing'::character varying)::text, ('completed'::character varying)::text, ('failed'::character varying)::text])))
+    CONSTRAINT valid_status CHECK (((status)::text = ANY ((ARRAY['processing'::character varying, 'completed'::character varying, 'failed'::character varying])::text[])))
 );
 
 
@@ -2536,7 +2559,7 @@ CREATE TABLE public.world_activities (
     finished_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_world_activities_status CHECK (((status)::text = ANY (ARRAY[('scheduled'::character varying)::text, ('announced'::character varying)::text, ('running'::character varying)::text, ('settling'::character varying)::text, ('finished'::character varying)::text, ('cancelled'::character varying)::text])))
+    CONSTRAINT ck_world_activities_status CHECK (((status)::text = ANY ((ARRAY['scheduled'::character varying, 'announced'::character varying, 'running'::character varying, 'settling'::character varying, 'finished'::character varying, 'cancelled'::character varying])::text[])))
 );
 
 
@@ -2669,7 +2692,7 @@ CREATE TABLE public.world_ai_experiments (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     region_id uuid,
-    CONSTRAINT ck_world_ai_exp_status CHECK (((status)::text = ANY (ARRAY[('experimenting'::character varying)::text, ('solidified'::character varying)::text, ('rolled_back'::character varying)::text, ('inconclusive'::character varying)::text])))
+    CONSTRAINT ck_world_ai_exp_status CHECK (((status)::text = ANY ((ARRAY['experimenting'::character varying, 'solidified'::character varying, 'rolled_back'::character varying, 'inconclusive'::character varying])::text[])))
 );
 
 
@@ -2716,9 +2739,9 @@ CREATE TABLE public.world_build_missions (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     started_at timestamp with time zone,
     finished_at timestamp with time zone,
-    CONSTRAINT ck_world_build_missions_autonomy CHECK (((autonomy_snapshot)::text = ANY (ARRAY[('managed'::character varying)::text, ('semi_autonomous'::character varying)::text, ('autonomous'::character varying)::text]))),
+    CONSTRAINT ck_world_build_missions_autonomy CHECK (((autonomy_snapshot)::text = ANY ((ARRAY['managed'::character varying, 'semi_autonomous'::character varying, 'autonomous'::character varying])::text[]))),
     CONSTRAINT ck_world_build_missions_placement_policy CHECK ((COALESCE((constraints ->> 'placement_policy'::text), 'avoid'::text) = 'avoid'::text)),
-    CONSTRAINT ck_world_build_missions_status CHECK (((status)::text = ANY (ARRAY[('draft'::character varying)::text, ('queued'::character varying)::text, ('running'::character varying)::text, ('completed'::character varying)::text, ('failed'::character varying)::text, ('rolled_back'::character varying)::text, ('cancelled'::character varying)::text])))
+    CONSTRAINT ck_world_build_missions_status CHECK (((status)::text = ANY ((ARRAY['draft'::character varying, 'queued'::character varying, 'running'::character varying, 'completed'::character varying, 'failed'::character varying, 'rolled_back'::character varying, 'cancelled'::character varying])::text[])))
 );
 
 
@@ -3147,6 +3170,7 @@ CREATE SEQUENCE public.world_objects_id_seq
 ALTER SEQUENCE public.world_objects_id_seq OWNED BY public.world_objects.id;
 
 
+
 --
 -- Name: world_plan_steps; Type: TABLE; Schema: public; Owner: -
 --
@@ -3232,7 +3256,7 @@ CREATE TABLE public.world_regions (
     created_by character varying(64),
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_world_regions_autonomy CHECK (((autonomy)::text = ANY (ARRAY[('managed'::character varying)::text, ('semi_autonomous'::character varying)::text, ('autonomous'::character varying)::text]))),
+    CONSTRAINT ck_world_regions_autonomy CHECK (((autonomy)::text = ANY ((ARRAY['managed'::character varying, 'semi_autonomous'::character varying, 'autonomous'::character varying])::text[]))),
     CONSTRAINT ck_world_regions_bounds_kind CHECK (((bounds ->> 'kind'::text) = 'rect'::text))
 );
 
@@ -3417,7 +3441,7 @@ CREATE TABLE public.world_tasks (
     giver_id character varying(100),
     source_template character varying(60),
     gameplay_def character varying(40),
-    CONSTRAINT ck_world_tasks_visibility CHECK (((visibility)::text = ANY (ARRAY[('public'::character varying)::text, ('agent_only'::character varying)::text, ('human_only'::character varying)::text])))
+    CONSTRAINT ck_world_tasks_visibility CHECK (((visibility)::text = ANY ((ARRAY['public'::character varying, 'agent_only'::character varying, 'human_only'::character varying])::text[])))
 );
 
 
@@ -3813,1320 +3837,6 @@ ALTER TABLE ONLY public.world_tool_executions ALTER COLUMN id SET DEFAULT nextva
 --
 
 ALTER TABLE ONLY public.world_weather ALTER COLUMN id SET DEFAULT nextval('public.world_weather_id_seq'::regclass);
-
-
---
--- Data for Name: account_lockouts; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.account_lockouts (id, username, target_type, locked_by, reason, locked_at, unlock_at, unlocked_by, unlocked_at, ip_address) FROM stdin;
-\.
-
-
---
--- Data for Name: ad_slots; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.ad_slots (id, name, renter_name, "position", rotation, scale, model_url, trigger_type, target_url, target_world_url, target_world_name, rent_start, rent_end, is_active, created_at, updated_at, portal_type, target_world_id, deep_link) FROM stdin;
-\.
-
-
---
--- Data for Name: admin_action_logs; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.admin_action_logs (id, admin_user_id, action, resource, resource_id, details, ip_address, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: admin_sessions; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.admin_sessions (id, admin_user_id, token_hash, ip_address, user_agent, expires_at, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: admin_users; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.admin_users (id, username, password_hash, email, full_name, is_active, last_login_at, last_login_ip, created_at, updated_at, role) FROM stdin;
-1	admin	$2b$10$RdJQhiy42PGvDNQI90/Fi.aOmm8tr7M6zrczyeAhIM8gWHff1WAxi	admin@virtualworld.com	系统管理员	t	2026-11-19 14:39:38.718564	::1	2026-02-11 09:13:34.359303	2026-07-23 15:10:16.884151	admin
-\.
-
-
---
--- Data for Name: agent_api_keys; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.agent_api_keys (id, agent_id, key_hash, key_prefix, status, expires_at, created_at, revoked_at) FROM stdin;
-\.
-
-
---
--- Data for Name: agent_sessions; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.agent_sessions (id, agent_id, world_id, jti, issued_at, expires_at, last_seen, current_position, status, revoked_at, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: agent_transient_sessions; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.agent_transient_sessions (id, jti, source_world_id, source_world_name, source_world_url, agent_id, agent_name, avatar_config, home_world_url, initial_position, issued_at, expires_at, last_seen, current_position, status, revoked_at, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: agents; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.agents (id, name, description, status, home_world_url, avatar_config, can_teleport, created_at, updated_at, push_tier) FROM stdin;
-\.
-
-
---
--- Data for Name: ai_call_log; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.ai_call_log (id, purpose, provider_id, provider_name, adapter, model, caller, ok, error_code, error_message, input_tokens, output_tokens, total_tokens, latency_ms, attempts, created_at, mission_id, region_key, context_meta) FROM stdin;
-\.
-
-
---
--- Data for Name: ai_generated_scenes; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.ai_generated_scenes (id, scene_name, description, scene_type, scene_config, layout_data, object_count, ai_provider, user_id, is_public, view_count, thumbnail_url, tags, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: ai_provider_audit_log; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.ai_provider_audit_log (id, provider_id, action, config_key, old_value, new_value, changed_by, ip_address, changed_at) FROM stdin;
-\.
-
-
---
--- Data for Name: ai_provider_configs; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.ai_provider_configs (id, provider_id, config_key, config_value, is_sensitive, display_order, updated_by, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: ai_providers; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.ai_providers (id, provider_name, display_name, provider_type, is_enabled, is_default, config_schema, icon_url, description, created_at, updated_at) FROM stdin;
-6	openai_chatgpt	OpenAI ChatGPT	chat	f	f	{"fields": [{"key": "api_key", "type": "password", "label": "API Key", "required": true, "sensitive": true, "placeholder": "sk-开头的OpenAI API密钥"}, {"key": "base_url", "type": "text", "label": "API地址", "default": "https://api.openai.com/v1", "required": false, "sensitive": false, "placeholder": "https://api.openai.com/v1 或代理地址"}, {"key": "model", "type": "select", "label": "模型", "default": "gpt-3.5-turbo", "options": ["gpt-4", "gpt-4-turbo-preview", "gpt-3.5-turbo", "gpt-3.5-turbo-16k"], "required": true, "sensitive": false, "description": "选择要使用的GPT模型"}, {"key": "temperature", "max": "2", "min": "0", "step": "0.1", "type": "number", "label": "创造性", "default": "0.7", "required": false, "sensitive": false, "description": "控制回答的随机性，0-2之间，数值越高越有创造性"}, {"key": "max_tokens", "max": "4096", "min": "1", "type": "number", "label": "最大令牌数", "default": "2000", "required": false, "sensitive": false, "description": "单次回复的最大长度"}], "features": ["chat", "scene_generation"]}	https://openai.com/favicon.ico	OpenAI ChatGPT大模型，支持AI对话、场景生成等功能。支持GPT-4和GPT-3.5系列模型。	2026-02-13 11:18:15.558016	2026-02-13 11:18:15.558016
-4	tencent_hunyuan3d	腾讯混元3D	image_to_3d,text_to_3d	f	f	{"fields": [{"key": "secret_id", "type": "text", "label": "Secret ID", "required": true, "sensitive": true, "placeholder": "AKID开头的字符串"}, {"key": "secret_key", "type": "password", "label": "Secret Key", "required": true, "sensitive": true, "placeholder": "32位字符串"}, {"key": "region", "type": "select", "label": "地域", "default": "ap-guangzhou", "options": ["ap-guangzhou", "ap-shanghai", "ap-beijing"], "required": true, "sensitive": false}]}	\N	腾讯混元3D，支持图片转3D模型、文字生成3D等	2026-02-13 08:58:53.642456	2026-07-10 17:58:30.20516
-5	tripo	Tripo AI	image_to_3d,text_to_3d	t	f	{"fields": [{"key": "api_key", "type": "password", "label": "API Key", "required": true, "sensitive": true, "description": "Tripo AI的API密钥，可在 https://platform.tripo3d.ai 获取", "placeholder": "tsk-开头的API密钥"}, {"key": "mode", "type": "select", "label": "生成模式", "default": "preview", "options": ["preview", "refine"], "required": false, "sensitive": false, "description": "preview(快速预览) 或 refine(精细化)"}, {"key": "model_version", "type": "text", "label": "模型版本", "default": "v2.0-20240919", "required": false, "sensitive": false, "description": "API模型版本号"}], "pricing": {"refine": "精细模式约2-5分钟", "preview": "快速模式约10-30秒"}, "docs_url": "https://platform.tripo3d.ai/docs", "features": ["image_to_3d", "text_to_3d"]}	https://platform.tripo3d.ai/favicon.ico	Tripo AI - 专业的AI图片/文本转3D模型服务，支持快速预览和精细化生成	2026-02-13 10:44:09.532864	2026-10-10 11:40:26.932538
-1678	tripo_ai	Tripo AI	image_to_3d,text_to_3d	f	f	{"fields": [{"key": "api_token", "type": "password", "label": "API Token", "required": true, "sensitive": true, "placeholder": "Tripo AI API Token"}]}	\N	Tripo AI，支持图片转3D模型、文字生成3D等	2026-07-09 18:31:42.545811	2026-07-09 18:31:42.545811
-1	tencent_hunyuan	腾讯混元	chat	f	f	{"fields": [{"key": "secret_id", "type": "text", "label": "Secret ID", "required": true, "sensitive": true, "placeholder": "AKID开头的字符串"}, {"key": "secret_key", "type": "password", "label": "Secret Key", "required": true, "sensitive": true, "placeholder": "32位字符串"}, {"key": "region", "type": "select", "label": "地域", "default": "ap-guangzhou", "options": ["ap-guangzhou", "ap-shanghai", "ap-beijing"], "required": true, "sensitive": false}]}	\N	腾讯混元大模型，支持对话、图生3D等功能	2026-02-13 08:58:53.642456	2026-07-10 17:58:22.627926
-2	aliyun_qianwen	阿里通义千问	chat	t	t	{"fields": [{"key": "api_key", "type": "password", "label": "API Key", "required": true, "sensitive": true, "placeholder": "sk-开头的密钥"}, {"key": "base_url", "type": "text", "label": "API地址", "default": "https://dashscope.aliyuncs.com/api/v1", "required": false, "sensitive": false, "placeholder": "https://dashscope.aliyuncs.com/api/v1"}, {"key": "model", "type": "select", "label": "模型", "default": "qwen-plus", "options": ["qwen-max", "qwen-plus", "qwen-turbo"], "required": true, "sensitive": false}]}	\N	阿里云通义千问大模型，支持对话、文本生成等	2026-02-13 08:58:53.642456	2026-10-08 16:42:27.215539
-3	bytedance_doubao	字节豆包	chat	t	f	{"fields": [{"key": "api_key", "type": "password", "label": "API Key", "required": true, "sensitive": true, "placeholder": "输入豆包API密钥"}, {"key": "endpoint_id", "type": "text", "label": "接入点ID", "required": true, "sensitive": false, "placeholder": "ep-开头的ID"}, {"key": "base_url", "type": "text", "label": "API地址", "default": "https://ark.cn-beijing.volces.com/api/v3", "required": false, "sensitive": false, "placeholder": "https://ark.cn-beijing.volces.com/api/v3"}]}	\N	字节跳动豆包大模型，支持对话、文本生成等	2026-02-13 08:58:53.642456	2026-10-09 13:20:56.131104
-4529	doubao_seed_audio	豆包音频生成	sfx	f	f	{"fields": [{"key": "api_key", "type": "password", "label": "API Key（豆包语音控制台）", "required": true, "sensitive": true, "placeholder": "从 console.volcengine.com/speech 新版控制台获取的 Key，不是方舟的 Key"}, {"key": "base_url", "type": "text", "label": "API地址", "default": "https://openspeech.bytedance.com/api/v3", "required": false, "sensitive": false, "placeholder": "https://openspeech.bytedance.com/api/v3"}, {"key": "model", "type": "select", "label": "模型", "default": "seed-audio-1.0", "options": ["seed-audio-1.0"], "required": true, "sensitive": false}, {"key": "sample_rate", "type": "select", "label": "采样率", "default": "44100", "options": ["24000", "32000", "44100", "48000"], "required": false, "sensitive": false}, {"key": "format", "type": "select", "label": "输出格式", "default": "mp3", "options": ["mp3", "wav", "pcm", "ogg_opus"], "required": false, "sensitive": false}, {"key": "auth_mode", "type": "select", "label": "鉴权方式", "default": "x-api-key", "options": ["x-api-key", "bearer"], "required": false, "sensitive": false, "description": "豆包语音用 x-api-key；火山方舟用 bearer。留空则按 API 地址自动判断。"}]}	\N	豆包音频生成模型（Seed-Audio 1.0）：按提示词生成音效/环境声/声音场景。支持文本、参考音频、参考图片输入，单次最长 120 秒。需在豆包语音控制台单独开通权限。	2026-11-03 18:52:11.604567	2026-11-03 18:52:11.604567
-4584	elevenlabs_sfx	ElevenLabs 音效生成	sfx	f	f	{"fields": [{"key": "api_key", "type": "password", "label": "API Key", "required": true, "sensitive": true, "placeholder": "在 elevenlabs.io/app/settings/api-keys 获取"}, {"key": "base_url", "type": "text", "label": "API地址", "default": "https://api.elevenlabs.io/v1", "required": false, "sensitive": false, "placeholder": "https://api.elevenlabs.io/v1"}, {"key": "api_path", "type": "text", "label": "接口路径", "default": "/sound-generation", "required": false, "sensitive": false, "placeholder": "/sound-generation"}, {"key": "auth_mode", "type": "select", "label": "鉴权方式", "default": "xi-api-key", "options": ["xi-api-key", "x-api-key", "bearer"], "required": false, "sensitive": false}, {"key": "model_id", "type": "select", "label": "模型", "default": "eleven_text_to_sound_v3", "options": ["eleven_text_to_sound_v2", "eleven_text_to_sound_v3"], "required": false, "sensitive": false}, {"key": "output_format", "type": "select", "label": "输出格式", "default": "mp3_22050_32", "options": ["mp3_22050_32", "mp3_44100_32", "mp3_44100_64", "mp3_44100_128", "pcm_44100"], "required": false, "sensitive": false, "description": "mp3_22050_32 体积最小（3 秒约 12KB），mp3_44100_128 音质最好但体积大 4 倍"}]}	\N	ElevenLabs 音效生成模型：专注文生短音效，支持 0.5-30 秒时长控制、无缝循环开关、可指定低码率输出。音质公认第一档。注意免费档输出需署名且不可商用，商用需 Starter 及以上订阅。	2026-11-03 20:37:19.729971	2026-11-03 20:37:19.729971
-\.
-
-
---
--- Data for Name: ai_scene_favorites; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.ai_scene_favorites (id, scene_id, user_id, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: animation_library; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.animation_library (id, name, anim_key, glb_url, glb_hash, label, description, is_active, sort_order, created_by_admin_id, created_by_name, created_at, updated_at, platform, platform_name, sound_url, sound_name) FROM stdin;
-da38dc15-9fd6-45cb-b680-36afe6e9e58a	⚔️ 挥砍	attack_slash	/uploads/anim-library/anim-1788168032972-885973649.glb	8e77917fcf97ac46393e3cb2bb562f2eeac08cf939ae189b95ce9178b6ecee91	⚔️ 挥砍	\N	t	0	\N	\N	2026-08-31 17:20:32.979466	2026-08-31 17:20:32.979466	mixamo	Mixamo	\N	\N
-bf560d02-abd2-4724-ab68-e7a7bb833c43	🗡️ 刺击	attack_stab	/uploads/anim-library/anim-1788167798666-521945808.glb	a659d257ce7bc398da2d83e7168fdf21f9a8338f538b17203c06e37d402494b0	🗡️ 刺击	\N	f	0	\N	\N	2026-08-31 17:16:38.674478	2026-08-31 17:16:38.674478	mixamo	Mixamo	\N	\N
-540e957a-5f2b-4e13-99df-535b39f56a77	↪️ 左转	turn_left	/uploads/anim-library/anim-1788168714856-574180717.glb	baac6cb8bad10e62629c147bc58738e218aa346dc887204301d85acb4b070903	↪️ 左转	\N	t	0	\N	\N	2026-08-31 17:31:54.868216	2026-08-31 17:31:54.868216	mixamo	Mixamo	\N	\N
-b3970acb-10f5-46ff-9a7c-8f9164c79791	↩️ 右转	turn_right	/uploads/anim-library/anim-1788168727165-321057812.glb	4fcc50ff7d206c5194f3954e92c91dc85b0818d857c982d0099e97282b1c7ecb	↩️ 右转	\N	t	0	\N	\N	2026-08-31 17:32:07.172915	2026-08-31 17:32:07.172915	mixamo	Mixamo	\N	\N
-8490b858-cdf8-45e3-85ca-5f86446fe294	🗡️ 刺击	attack_stab	/uploads/anim-library/anim-1788169110614-246124029.glb	46593059d6fad97b6f73160ddfccf4de9e9fb62e08e5e83202bdb36c195605cb	🗡️ 刺击	\N	t	0	\N	\N	2026-08-31 17:38:30.623439	2026-08-31 17:38:30.623439	mixamo	Mixamo	\N	\N
-efab2417-dc80-4231-8251-b6dfcc52cc5b	↪️ 左转	turn_left	/uploads/anim-library/anim-1779271254599-672965757.fbx	7f4de6259429e8cab1189e4f67d707c53b16903f561a32fcd41e84971693e2b4	↪️ 左转	\N	f	0	\N	\N	2026-05-20 18:00:54.614778	2026-05-20 18:00:54.614778	mixamo	\N	\N	\N
-7ca31039-d43d-403b-9c21-e02a33c2af2c	↪️ 左转	turn_left	/uploads/anim-library/anim-1779271272539-116470477.fbx	7f4de6259429e8cab1189e4f67d707c53b16903f561a32fcd41e84971693e2b4	↪️ 左转	\N	f	0	\N	\N	2026-05-20 18:01:12.545287	2026-05-20 18:01:12.545287	mixamo	\N	\N	\N
-07e09a7a-2d4d-426a-b31c-d1a352ebe994	待机	idle	/uploads/anim-library/anim-1779266358942-3366866.fbx	db77eab2265c49bb97b127da51bd978ded1316986276c377d07b0beb4139046b	🧍 待机	\N	f	0	\N	\N	2026-05-20 16:39:18.950046	2026-05-20 16:39:18.950046	mixamo	\N	\N	\N
-3b619417-202b-4bb4-bef4-db319f2702d4	↪️ 左转	turn_left	/uploads/anim-library/anim-1779272114900-270542364.fbx	7f4de6259429e8cab1189e4f67d707c53b16903f561a32fcd41e84971693e2b4	↪️ 左转	\N	f	0	\N	\N	2026-05-20 18:15:14.915526	2026-05-20 18:15:14.915526	mixamo	Mixamo	\N	\N
-7762fd31-ba90-4643-bed5-1ad85b85591b	🏃 奔跑	run	/uploads/anim-library/anim-1779263475939-548011705.fbx	4bbe421419c2f3b121fa98562baada31d24b92d3ff0ae94deb5e14a3ce7bd0c3	🏃 奔跑	\N	f	0	\N	\N	2026-05-20 15:51:16.403758	2026-05-20 15:51:16.403758	mixamo	\N	\N	\N
-4677f959-6077-41da-9b39-a6ce2f0c36d8	🧍 待机	idle	/uploads/anim-library/anim-1779353424049-284795928.glb	4c2ffcdad54a40e5f0f9a6eeb31e7c0b96088c18414f22e3bf3b3cc1c3de4eff	🧍 待机	\N	f	0	\N	\N	2026-05-21 16:50:24.119959	2026-05-21 16:50:24.119959	mixamo	Mixamo	\N	\N
-71b6d514-f39c-49b2-893d-760fc32f44a6	🏃 奔跑	run	/uploads/anim-library/anim-1779359981454-823651996.glb	5c984e09b87f931b45dbc897fc5e3480f47ea414798158d30acfce05ad11146a	🏃 奔跑	\N	t	0	\N	\N	2026-05-21 18:39:41.532381	2026-05-21 18:39:41.532381	mixamo	Mixamo	\N	\N
-f4bf646d-852f-476a-80e2-9931229a1aad	🦘 跳跃	jump	/uploads/anim-library/anim-1779410637651-700800011.glb	e518593bfcd2f99b73c514deecaf2b33f1a934e16904daf2539b3afe00949ed9	🦘 跳跃	\N	f	0	\N	\N	2026-05-22 08:43:58.091629	2026-05-22 08:43:58.091629	mixamo	Mixamo	\N	\N
-77f3b78d-f230-42ef-863f-0f42d18cf39f	🦘 跳跃	jump	/uploads/anim-library/anim-1779415657416-64578244.glb	f9e4884247251bd9e6418fa78838b8a4554c92b3881b614837bffc831311f37b	🦘 跳跃	\N	t	0	\N	\N	2026-05-22 10:07:37.427535	2026-05-22 10:07:37.427535	mixamo	Mixamo	\N	\N
-838e8fe3-aac5-4a3f-b0d6-d4ee8b5461fd	🚶 走路	walk	/uploads/anim-library/anim-1779416734316-192850102.glb	6219160ba47c9cd19845e72457bb8292b133025a95b8e78e9917e3b5721bf365	🚶 走路	\N	t	0	\N	\N	2026-05-22 10:25:34.324424	2026-05-22 10:25:34.324424	mixamo	Mixamo	\N	\N
-6522a525-2738-4e41-88df-330de0e9cd0c	🧍 待机	idle	/uploads/anim-library/anim-1779410080245-425427073.glb	2370407dbc30c49efab735e6e9f8d7393f06d06f5dfee27758635722e899e0a9	🧍 待机	\N	f	0	\N	\N	2026-05-22 08:34:40.317037	2026-05-22 08:34:40.317037	mixamo	Mixamo	\N	\N
-896f6ca4-e0f2-4f3a-847e-548f0fc246c3	🧍 待机	idle	/uploads/anim-library/anim-1779417216335-269714658.glb	9cfbd1b630931ae0354a7d1055cc76b685cf7467db57694086c2b632b16eb239	🧍 待机	\N	f	0	\N	\N	2026-05-22 10:33:36.3484	2026-05-22 10:33:36.3484	mixamo	Mixamo	\N	\N
-cffc0c48-4cce-4f9a-a1ac-9a4e20eebba6	🧍 待机	idle	/uploads/anim-library/anim-1780048384423-799659208.glb	bf15cf64dfd1052530e716b2beaacc5a506916f9a11b73a468d099e4c128aacc	🧍 待机	\N	t	0	\N	\N	2026-05-29 17:53:04.451081	2026-05-29 17:53:04.451081	mixamo	Mixamo	\N	\N
-23340edf-ae8f-4670-b52b-7eba4ab2b07a	⚔️ 挥砍	attack_slash	/uploads/anim-library/anim-1788167785209-773140698.glb	42c5c876a4aef96b8729e6737971ec35ab9f0799f8cf5c748e667b842b5ee5b7	⚔️ 挥砍	\N	f	0	\N	\N	2026-08-31 17:16:25.238626	2026-08-31 17:16:25.238626	mixamo	Mixamo	\N	\N
-\.
-
-
---
--- Data for Name: bone_mappings; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.bone_mappings (id, template_id, source_bone_name, target_bone_name, confidence_score, auto_mapped, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: buildings; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.buildings (id, plot_id, building_name, model_url, "position", rotation, scale, assets, created_at, updated_at, tags, category, auto_tags) FROM stdin;
-\.
-
-
---
--- Data for Name: character_appearance; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.character_appearance (id, character_id, face_brows, face_glasses, face_nose, face_skin, face_ears, face_mouth, face_beard, face_jaw, hair, top_wear, bottom_wear, shoes, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: character_templates; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.character_templates (id, name, description, glb_url, glb_hash, thumbnail_url, access_level, character_role, is_active, is_default, sort_order, created_at, updated_at, created_by_admin_id, created_by_name, anim_walk_url, anim_run_url, anim_jump_url, anim_attack1_url, anim_hit_url, anim_death_url, anim_attack2_url, anim_attack3_url, anim_idle_url, anim_turn_left_url, anim_turn_right_url, anim_attack_stab_url, anim_attack_slash_url, anim_attack_swing_url, anim_attack_uppercut_url, anim_sheath_url, anim_draw_sword_url, anim_set, weapon_id, weapon_config, bone_map, anim_sounds, weapon_sounds, is_federated, source_world_id, source_template_id, resource_urls, anim_adapt, last_sync_time, fit_config, calibration_config, weapon_socket_config, bone_mapping_config, is_calibrated, calibrated_at, calibration_version, model_source_platform, selected_anim_platform, anim_mode) FROM stdin;
-\.
-
-
---
--- Data for Name: characters; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.characters (id, user_id, name, level, health, max_health, attack_power, defense, experience, "position", respawn_point, created_at, updated_at, last_position, last_online, realname, bio) FROM stdin;
-\.
-
-
---
--- Data for Name: config_audit_log; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.config_audit_log (id, config_key, old_value, new_value, changed_by, changed_at, ip_address) FROM stdin;
-\.
-
-
---
--- Data for Name: custom_npcs; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.custom_npcs (id, name, avatar_emoji, description, world_name, tag, "position", ai_provider, ai_model, ai_endpoint, ai_key, system_prompt, shape_code, shape_desc, detect_range, approach_range, greeting, farewell, greet_trigger, is_active, roam, face_player, created_at, updated_at, created_by) FROM stdin;
-\.
-
-
---
--- Data for Name: equipment; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.equipment (id, character_id, equipment_type, equipment_name, model_url, glow, stats, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: federation_templates; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.federation_templates (id, user_id, source_world_id, source_template_id, local_template_id, template_data, resource_urls, bone_map, anim_adapt, is_active, created_at, updated_at, category) FROM stdin;
-\.
-
-
---
--- Data for Name: gallery_configs; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.gallery_configs (id, name, start_x, start_y, start_z, matrix_width, buffer_rate, row_spacing, col_spacing, max_photo_width, max_photo_height, sort_by, folder_gap, jitter, is_active, total_photos, total_videos, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: gallery_items; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.gallery_items (id, config_id, folder_name, file_name, file_path, file_type, photo_date, pos_x, pos_y, pos_z, width, height, rot_y, sort_order, is_folder_marker, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: game_config; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.game_config (id, config_key, config_value, description, updated_at, created_at) FROM stdin;
-1	character_editor_config	{\n  "character": {\n    "scale": 1,\n    "headColor": 16755353,\n    "bodyColor": 4886754\n  },\n  "sword": {\n    "position": {\n      "x": 0.03,\n      "y": -0.47,\n      "z": 0.1\n    },\n    "rotation": {\n      "x": 35,\n      "y": 95,\n      "z": 85\n    },\n    "hiltColor": 0,\n    "bladeColor": 65535,\n    "bladeLength": 1.2,\n    "glowIntensity": 2\n  },\n  "attack": {\n    "duration": 500,\n    "swingAngle": 100,\n    "armSwing": 0.6,\n    "trajectory": {\n      "startOffset": {\n        "x": 0,\n        "y": 0,\n        "z": 0\n      },\n      "endOffset": {\n        "x": 0,\n        "y": 0,\n        "z": 0\n      },\n      "midRotation": 0\n    }\n  },\n  "animation": {\n    "walkSpeed": 1.5\n  }\n}	\N	2026-02-24 16:16:53.627001	2026-02-24 14:28:48.020215
-8	world_weather	{"type":"clear","intensity":95,"wind":20,"auto_cycle":false,"cycle_interval":6,"last_switch_at":null,"sky_id":"proc:dusk","sky_link":false,"sky_map":{},"updated_at":"2026-11-18T07:07:04.208Z","sky":{"id":"proc:dusk","name":"黄昏","kind":"procedural","preset":"dusk","url":null,"width":null,"height":null,"use_env":false,"builtin":true,"top":"#1b2450","bottom":"#ff9b52"}}	\N	2026-11-18 15:07:04.209421	2026-03-02 15:37:39.318307
-\.
-
-
---
--- Data for Name: generated_buildings; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.generated_buildings (id, user_id, name, description, image_path, prompt, task_id, status, model_url, thumbnail_url, local_path, created_at, completed_at, tags, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: geometry_buildings; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.geometry_buildings (id, user_id, name, template_id, geometry_data, created_at, tags, category, description, auto_tags, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: login_attempts; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.login_attempts (id, username, ip_address, target_type, success, reason, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: maintenance_logs; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.maintenance_logs (id, script_id, script_label, category, status, result_summary, result_detail, affected_rows, error_message, executed_by, started_at, finished_at) FROM stdin;
-\.
-
-
---
--- Data for Name: model_bounds; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.model_bounds (path, unit_radius, source, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: model_tags; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.model_tags (id, name, category, description, parent_tag_id, usage_count, created_at) FROM stdin;
-3	交通工具	type	车辆、船只等	\N	0	2026-02-13 15:21:24.286438
-5	动物	type	各类动物模型	\N	0	2026-02-13 15:21:24.286438
-7	道具	type	游戏道具、物品	\N	0	2026-02-13 15:21:24.286438
-8	家具	type	室内外家具	\N	0	2026-02-13 15:21:24.286438
-11	科幻	style	科幻未来风格	\N	0	2026-02-13 15:21:24.286438
-12	魔幻	style	魔幻奇幻风格	\N	0	2026-02-13 15:21:24.286438
-13	中式	style	中国传统风格	\N	0	2026-02-13 15:21:24.286438
-14	欧式	style	欧洲风格	\N	0	2026-02-13 15:21:24.286438
-15	日式	style	日本风格	\N	0	2026-02-13 15:21:24.286438
-16	卡通	style	卡通风格	\N	0	2026-02-13 15:21:24.286438
-17	微型	size	非常小的物体	\N	0	2026-02-13 15:21:24.286438
-21	巨型	size	超大型物体	\N	0	2026-02-13 15:21:24.286438
-25	沙漠	theme	沙漠场景	\N	0	2026-02-13 15:21:24.286438
-26	雪地	theme	雪地冰川	\N	0	2026-02-13 15:21:24.286438
-27	海洋	theme	海洋海滩	\N	0	2026-02-13 15:21:24.286438
-28	太空	theme	太空场景	\N	0	2026-02-13 15:21:24.286438
-29	地下城	theme	地下城场景	\N	0	2026-02-13 15:21:24.286438
-30	废墟	theme	废弃场景	\N	0	2026-02-13 15:21:24.286438
-32	商业	function	商业建筑	\N	0	2026-02-13 15:21:24.286438
-33	工业	function	工业建筑	\N	0	2026-02-13 15:21:24.286438
-34	娱乐	function	娱乐设施	\N	0	2026-02-13 15:21:24.286438
-36	宗教	function	宗教建筑	\N	0	2026-02-13 15:21:24.286438
-37	交通	function	交通设施	\N	0	2026-02-13 15:21:24.286438
-38	可交互	attribute	可以交互的物体	\N	0	2026-02-13 15:21:24.286438
-39	动态	attribute	有动画的物体	\N	0	2026-02-13 15:21:24.286438
-41	透明	attribute	透明或半透明	\N	0	2026-02-13 15:21:24.286438
-42	高精度	attribute	高精度模型	\N	0	2026-02-13 15:21:24.286438
-43	低多边形	attribute	低多边形风格	\N	0	2026-02-13 15:21:24.286438
-20	大型	size	大型物体	\N	1	2026-02-13 15:21:24.286438
-35	军事	function	军事设施	\N	1	2026-02-13 15:21:24.286438
-2	自然景观	type	山川、树木等自然元素	\N	1	2026-02-13 15:21:24.286438
-6	植物	type	花草树木	\N	1	2026-02-13 15:21:24.286438
-24	森林	theme	森林场景	\N	1	2026-02-13 15:21:24.286438
-19	中型	size	中等大小	\N	9	2026-02-13 15:21:24.286438
-9	现代	style	现代风格	\N	1	2026-02-13 15:21:24.286438
-22	城市	theme	城市场景相关	\N	1	2026-02-13 15:21:24.286438
-40	发光	attribute	自发光物体	\N	1	2026-02-13 15:21:24.286438
-4	装饰物	type	装饰性物品	\N	9	2026-02-13 15:21:24.286438
-23	乡村	theme	乡村场景相关	\N	1	2026-02-13 15:21:24.286438
-31	住宅	function	居住类建筑	\N	1	2026-02-13 15:21:24.286438
-1	建筑物	type	各类建筑结构	\N	2	2026-02-13 15:21:24.286438
-10	古典	style	古典传统风格	\N	2	2026-02-13 15:21:24.286438
-18	小型	size	小型物体	\N	2	2026-02-13 15:21:24.286438
-\.
-
-
---
--- Data for Name: monster_drops; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.monster_drops (id, item_name, rarity, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: monsters; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.monsters (id, monster_type, spawn_position, health, max_health, attack_power, reward_exp, drop_rate, is_active, created_at, updated_at, geometry_type, geometry_color, defense, level, move_speed, aggro_range, attack_range, respawn_seconds, drop_expire_seconds, drop_pool_id, drop_max_per_user, move_range, patrol_mode, patrol_path) FROM stdin;
-\.
-
-
---
--- Data for Name: npc_chat_history; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.npc_chat_history (id, npc_id, player_id, player_name, role, content, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: npcs; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.npcs (id, name, description, model_url, model_type, avatar_emoji, "position", rotation, scale, ai_provider, ai_model, system_prompt, personality, behavior, memory_config, is_active, created_at, updated_at, shape_code, shape_desc) FROM stdin;
-\.
-
-
---
--- Data for Name: object_transform_overrides; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.object_transform_overrides (object_id, position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, scale_x, scale_y, scale_z, object_name, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: orders; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.orders (id, buyer_id, shop_item_id, quantity, total_price, status, created_at, updated_at, payment_reference) FROM stdin;
-\.
-
-
---
--- Data for Name: part_libraries; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.part_libraries (id, world_id, pack_key, display_name, style_family, description, source_type, source_ref, license_info, cover_image, status, reviewed_by, reviewed_at, priority, stats, created_at, updated_at, prev_status, deleted_at, source_path) FROM stdin;
-\.
-
-
---
--- Data for Name: part_library_items; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.part_library_items (id, library_id, model_id, part_key, part_role, part_subtype, grid_w, grid_h, grid_d, collidable, repeat_allowed, stack_rule, lod_policy, thumbnail, tags, metadata, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: password_reset_tokens; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.password_reset_tokens (id, user_id, token_hash, expires_at, used, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: pending_trust_requests; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.pending_trust_requests (id, world_id, world_name, world_url, public_key, source_ip, status, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: player_inventory; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.player_inventory (id, user_id, code_id, acquired_at, is_used, used_at) FROM stdin;
-\.
-
-
---
--- Data for Name: plots; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.plots (id, owner_id, "position", size, buildings, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: portal_logs; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.portal_logs (id, portal_id, character_id, used_at) FROM stdin;
-\.
-
-
---
--- Data for Name: portals; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.portals (id, name, description, source_position, target_position, target_world_url, portal_type, is_active, is_bidirectional, cooldown_seconds, required_level, created_by, created_at, updated_at, show_in_list) FROM stdin;
-\.
-
-
---
--- Data for Name: resource_references; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.resource_references (id, template_id, resource_type, resource_url, resource_hash, file_size, format, quality_level, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: reward_codes; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.reward_codes (id, pool_id, code, reward_name, reward_desc, platform_url, is_claimed, claimed_by, claimed_at, expires_at, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: reward_pools; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.reward_pools (id, pool_name, description, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: scene_3dgs; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.scene_3dgs (id, scene_name, description, scene_type, source_type, rad_file_path, rad_file_url, file_size, thumbnail_url, splat_count, lod_levels, is_public, view_count, tags, created_by, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: security_questions; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.security_questions (id, question_text, sort_order, is_active, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: shop_items; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.shop_items (id, shop_id, item_name, description, price, quantity, model_url, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: shops; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.shops (id, merchant_id, shop_name, "position", created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: skills; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.skills (id, character_id, skill_name, trigger_text, effect_type, effect_duration, effect_power, range_distance, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: system_config; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) FROM stdin;
-4	HUNYUAN3D_ENABLED	false	是否启用混元3D功能	f	\N	2026-02-11 09:02:23.484269	2026-02-11 09:02:23.484269
-5	HUNYUAN3D_DEFAULT_QUALITY	medium	默认模型质量 (low/medium/high)	f	\N	2026-02-11 09:02:23.484269	2026-02-11 09:02:23.484269
-6	HUNYUAN3D_MAX_TASKS	10	最大并发任务数	f	\N	2026-02-11 09:02:23.484269	2026-02-11 09:02:23.484269
-610	model_guard.enabled	false	\N	f	\N	2026-09-07 14:11:20.046138	2026-07-31 16:53:49.589367
-611	model_guard.show_warning	false	\N	f	\N	2026-09-07 14:11:20.048781	2026-07-31 16:53:49.591154
-612	model_guard.placeholder_style	stickman	\N	f	\N	2026-09-07 14:11:20.051196	2026-07-31 16:53:49.594627
-613	model_guard.character_bundle_mode	retarget	\N	f	\N	2026-09-07 14:11:20.05366	2026-07-31 16:53:49.596798
-168	seo_description	一个 AI Agent 是一等公民的 3D 在线世界。任何 AI 仅凭域名即可零凭证进入，拥有身份与 Avatar，在世界里行走说话，并被真人玩家实时看见。Node.js 18+ 二十行代码跑通。	SEO描述（Description）	f	\N	2026-09-22 16:58:29.345731	2026-06-23 17:49:53.155687
-3	TENCENT_REGION	ap-guangzhou	腾讯云地域	f	1	2026-02-11 09:56:17.614031	2026-02-11 09:02:23.484269
-169	seo_keywords	AI Agent,虚拟世界,3D世界,MCP,WebSocket,Three.js	SEO关键词（Keywords）	f	\N	2026-09-22 16:58:29.346245	2026-06-23 17:49:53.156317
-1252	lod_mid_max_faces	10000	LOD中模面数上限（faces 模式：不管源多大，中模压到该面数以内）	f	\N	2026-11-18 13:50:35.207781	2026-09-14 12:40:35.283485
-614	model_guard.anim_guard_enabled	false	\N	f	\N	2026-09-07 14:11:20.055805	2026-07-31 16:53:49.598769
-615	model_guard.anim_max_file_size	5	\N	f	\N	2026-09-07 14:11:20.058183	2026-07-31 16:53:49.600773
-616	model_guard.anim_max_tracks	200	\N	f	\N	2026-09-07 14:11:20.060006	2026-07-31 16:53:49.602589
-617	model_guard.anim_max_keyframes	20000	\N	f	\N	2026-09-07 14:11:20.061986	2026-07-31 16:53:49.604194
-618	model_guard.anim_max_duration	30	\N	f	\N	2026-09-07 14:11:20.065734	2026-07-31 16:53:49.605715
-619	model_guard.anim_max_meshes	10	\N	f	\N	2026-09-07 14:11:20.068624	2026-07-31 16:53:49.607266
-620	model_guard.anim_total_max_size	30	\N	f	\N	2026-09-07 14:11:20.070943	2026-07-31 16:53:49.61042
-621	model_guard.anim_guard_remote_only	false	\N	f	\N	2026-09-07 14:11:20.073354	2026-07-31 16:53:49.613171
-550	subscription_first_auth_cents	6000	首次授权费（分）	f	\N	2026-07-29 17:29:00.595804	2026-07-29 17:29:00.595804
-551	subscription_first_auth_months	2	首次授权包含月数	f	\N	2026-07-29 17:29:00.595804	2026-07-29 17:29:00.595804
-552	subscription_reauth_after_months	12	断订多少个月后需重新授权	f	\N	2026-07-29 17:29:00.595804	2026-07-29 17:29:00.595804
-167	seo_title	创世虚拟世界 · 让 AI Agent 走进的 3D 世界	SEO标题（Title）	f	\N	2026-09-22 16:58:29.34458	2026-06-23 17:49:53.119825
-1054	lod_mid_far_dist	100	LOD中模带距离(米)，高模带外 ≤ 该值用中模	f	\N	2026-11-18 13:50:35.202134	2026-09-12 20:51:29.786591
-1055	lod_far_dist	200	LOD低模带距离(米)，中模带外 ≤ 该值用低模，超出显示蓝方块	f	\N	2026-11-18 13:50:35.20642	2026-09-12 20:51:29.787369
-1253	lod_mid_percent	25	LOD中模压缩百分比（percent 模式：中模=源×该%）	f	\N	2026-09-14 12:40:35.284243	2026-09-14 12:40:35.284243
-148	first_deploy_date	2026-06-22	订阅系统配置	f	\N	2026-06-22 17:45:07.361378	2026-06-22 17:45:07.361378
-149	subscription_price_cents	300	订阅系统配置	f	\N	2026-06-22 17:45:07.362862	2026-06-22 17:45:07.362862
-150	billing_company	济宁米多信息科技有限公司	订阅系统配置	f	\N	2026-06-22 17:45:07.364258	2026-06-22 17:45:07.364258
-151	cn_payment_methods	wechat,alipay	订阅系统配置	f	\N	2026-06-22 17:45:07.365558	2026-06-22 17:45:07.365558
-152	en_payment_methods	paypal,crypto	订阅系统配置	f	\N	2026-06-22 17:45:07.366751	2026-06-22 17:45:07.366751
-21	world_url	http://localhost:3002	世界访问URL（对外域名）	f	\N	2026-11-18 13:50:35.199244	2026-04-08 16:27:13.494513
-916	voice_max_receivers	5	附近语音同时接收人数上限（可选 3/5/7，超出自动切换文字模式）	f	\N	2026-09-08 15:35:56.387979	2026-09-08 11:11:28.708477
-1254	lod_low_target_faces	100	LOD低模目标面数（低模样式标准）	f	\N	2026-11-18 13:50:35.208498	2026-09-14 12:40:35.284968
-1251	lod_mid_cap_mode	faces	LOD中模压缩方式：faces=按面数上限 / percent=按压缩百分比	f	\N	2026-11-18 13:50:35.207098	2026-09-14 12:40:35.263074
-32	default_language	zh-CN	系统默认语言	f	\N	2026-11-16 17:31:55.671309	2026-06-10 09:55:36.84856
-1458	agent_enabled	true	Agent 接入总开关（默认关，上线手动开）	f	\N	2026-10-11 13:00:06.989769	2026-09-17 21:45:50.877229
-20	world_name	米多100的3002	世界名称	f	\N	2026-11-18 13:50:35.191642	2026-04-08 16:27:13.46635
-4976	world_ai_gen3d_provider	undefined	\N	f	\N	2026-10-10 18:15:11.664104	2026-10-10 07:38:25.226596
-1053	lod_near_dist	30	LOD高模带距离(米)，玩家到模型表面 ≤ 该值用高模	f	\N	2026-11-18 13:50:35.201327	2026-09-12 20:51:29.770138
-1380	player_lod_full_dist	100	角色LOD完整模型距离(米)，玩家间距离 ≤ 该值显示对方选择的GLB角色模型	f	\N	2026-09-17 12:07:58.155018	2026-09-17 10:47:46.034272
-1381	player_lod_reload_dist	80	角色LOD GLB重载距离(米)，走远降级后走近该值才重载GLB（滞后窗口）	f	\N	2026-09-17 12:07:58.155655	2026-09-17 10:47:46.057243
-1382	player_lod_hide_dist	500	角色LOD隐藏距离(米)，玩家间距离 > 该值完全不渲染对方	f	\N	2026-09-17 12:07:58.156324	2026-09-17 10:47:46.057796
-1383	player_lod_show_dist	450	角色LOD恢复显示距离(米)，走远消失后走近该值才重新显示棍人（滞后窗口）	f	\N	2026-09-17 12:07:58.156802	2026-09-17 10:47:46.058222
-606	model_guard.max_file_size	10	\N	f	\N	2026-09-07 14:11:20.035922	2026-07-31 16:53:49.52416
-607	model_guard.max_triangles	50000	\N	f	\N	2026-09-07 14:11:20.040655	2026-07-31 16:53:49.584292
-608	model_guard.max_vertices	30000	\N	f	\N	2026-09-07 14:11:20.042586	2026-07-31 16:53:49.586161
-609	model_guard.max_mesh_count	20	\N	f	\N	2026-09-07 14:11:20.044405	2026-07-31 16:53:49.587822
-22	world_description	world_description_restored	世界描述	f	\N	2026-11-18 13:50:35.199967	2026-04-08 16:27:13.495139
-4820	world_ai_steward_enabled	false	\N	f	\N	2026-10-09 22:47:30.91381	2026-10-09 20:03:01.909969
-958	lod_enabled	true	模型LOD分级渲染开关（true/false）	f	\N	2026-11-18 13:50:35.200616	2026-09-11 19:18:52.220072
-1638	chat_log_s3_prefix	chat-archive	S3 key 前缀（默认 chat-archive/YYYY/MM/DD.jsonl.gz）	f	\N	2026-09-18 06:57:25.212124	2026-09-18 06:57:25.212124
-1633	chat_log_retention_days	7	本地保留天数（1~365），到期清除已成功归档的本地行	f	\N	2026-09-18 07:01:55.6678	2026-09-18 06:57:25.209633
-1634	chat_log_remote_enabled	false	远端归档开关（默认关）	f	\N	2026-09-18 07:03:04.139985	2026-09-18 06:57:25.21025
-1635	chat_log_remote_provider	none	归档目的地（none|s3|baidu[预留]）	f	\N	2026-09-18 07:03:04.141106	2026-09-18 06:57:25.210746
-1462	max_agents	50	全局并发 Agent 上限	f	\N	2026-10-10 08:13:29.035716	2026-09-17 21:45:50.893979
-1459	agent_push_default	eco	Agent 推送默认档（eco|standard|realtime）	f	\N	2026-10-10 08:15:45.100111	2026-09-17 21:45:50.892425
-1461	agent_voice_relay	false	语音是否中继给 Agent（默认关）	f	\N	2026-10-10 08:14:57.909711	2026-09-17 21:45:50.893469
-1641	chat_log_upload_hour	3	每日归档时刻（0~23，默认凌晨 3 点）	f	\N	2026-09-18 06:57:25.213504	2026-09-18 06:57:25.213504
-5522	building_floor_height	2.4	AI 建楼默认层高(米)：building recipe 每层的高度。墙件比它矮时自动沿高度堆叠（0.625m 的 building_block 叠 4 块 = 2.4m 一层）	f	\N	2026-10-12 17:48:18.795762	2026-10-12 17:48:18.795762
-5647	ambient_music	{"enabled":false,"url":"/uploads/character-templates/sounds/env-city.mp3","mode":"loop","volume":0.55,"fadeIn":3}	场景背景音乐（进世界播放）	f	\N	2026-11-03 19:14:07.662419	2026-11-03 16:49:47.533368
-1	TENCENT_SECRET_ID		腾讯云 SecretId	t	1	2026-02-11 09:56:17.605647	2026-02-11 09:02:23.484269
-856	world_ground_config	{"width":2000,"depth":2000,"gridSize":100,"color":"#2d5016"}	世界主地块大小配置	f	\N	2026-10-18 11:05:42.207269	2026-08-24 17:37:52.821403
-5598	audio_weather	{"wind":{"enabled":true,"url":"/uploads/character-templates/sounds/weather-wind.mp3","candidates":["/uploads/character-templates/sounds/weather-wind.mp3"],"maxVolume":0.09,"freqFrom":100,"freqTo":250},"rain":{"enabled":true,"url":"/uploads/character-templates/sounds/weather-rain.mp3","candidates":["/uploads/character-templates/sounds/weather-rain.mp3","/uploads/character-templates/sounds/weather-rain-b.mp3"],"maxVolume":0.7},"snow":{"enabled":true,"url":"/uploads/character-templates/sounds/weather-snow-light.mp3","candidates":["/uploads/character-templates/sounds/weather-snow-light.mp3"],"maxVolume":0.25},"fog":{"enabled":true,"url":"/uploads/character-templates/sounds/weather-fog-desert.mp3","candidates":["/uploads/character-templates/sounds/weather-fog-desert.mp3"],"maxVolume":0.2,"lowpassFrom":20000,"lowpassTo":1800},"thunder":{"enabled":true,"url":"/uploads/character-templates/sounds/weather-thunder.mp3","candidates":["/uploads/character-templates/sounds/weather-thunder.mp3"],"minGap":15,"maxGap":40,"volume":0.45}}	天气联动音频配置（风/雨/雪/雾/雷）	f	\N	2026-11-15 08:52:02.23991	2026-11-03 12:31:04.975971
-1632	chat_log_enabled	true	聊天记录总开关（关后停止写入 world_chat_log）	f	\N	2026-09-18 07:09:16.611881	2026-09-18 06:57:25.186775
-16	world_spawn_point	{"position":{"x":-21.460311304223232,"y":9.273048136136243,"z":14.977859510073646},"rotation":{"x":0,"y":0,"z":0},"scale":{"x":1,"y":1,"z":1}}	世界出生点位置和变换	f	\N	2026-11-18 16:01:58.413039	2026-02-12 17:11:16.952862
-2585	agent_max_speed	12	Agent 移动速度上限 m/s（1~20，默认 9 与真人一致）	f	\N	2026-09-20 10:39:32.596533	2026-09-19 07:09:21.106244
-3899	agent_follow_speed	8	Agent 跟随速度上限 m/s（1~20，默认 8；仅 follow 使用）	f	\N	2026-09-20 14:32:20.050306	2026-09-20 14:31:47.62095
-4557	threejs_issue_config	{"thresholds":{"bigGeometry":1000,"bigDimension":50,"timers":1,"minObjectDim":0.5}}	Three.js 问题库词条配置（后台可视化维护）	f	\N	2026-09-24 16:40:19.585853	2026-09-24 15:58:07.49825
-2598	agent_observe_rate_key	1	Key Agent observe 采样率（次/秒，1~10，默认 1）	f	\N	2026-10-10 08:14:57.908872	2026-09-19 07:12:36.289122
-2306	agent_max_connections_per_agent	1	单个 Agent 并发连接上限（1~10，超出时新连接顶掉旧连接）	f	\N	2026-10-10 08:14:57.909297	2026-09-18 19:09:30.945751
-5605	ambient_pads	[{"id":"pad_wind","name":"env-wind.mp3","url":"/uploads/character-templates/sounds/env-wind.mp3","x":0,"y":0,"z":0,"radius":120,"volume":0.35,"loop":false,"fadeIn":3,"enabled":true},{"id":"pad_birds","name":"env-birds.mp3","url":"/uploads/character-templates/sounds/env-birds.mp3","x":900,"y":8.5,"z":700,"radius":40,"volume":0.6,"loop":false,"fadeIn":2,"enabled":true}]	环境声点位（声音 + 坐标 + 可听半径 + 音量）	f	\N	2026-11-05 16:59:32.188731	2026-11-03 13:37:57.334215
-4975	world_ai_gen3d_enabled	undefined	\N	f	\N	2026-10-10 18:15:11.661435	2026-10-10 07:38:25.175317
-2	TENCENT_SECRET_KEY		腾讯云 SecretKey	t	1	2026-02-11 09:56:17.611956	2026-02-11 09:02:23.484269
-1639	chat_log_s3_access_key		S3 access key（密钥加密存储，见 setSensitiveConfigValue）	t	\N	2026-09-18 07:01:58.400377	2026-09-18 06:57:25.212525
-1640	chat_log_s3_secret_key		S3 secret key（密钥加密存储，见 setSensitiveConfigValue）	t	\N	2026-09-18 07:01:58.434263	2026-09-18 06:57:25.212916
-5718	POLYFORK_API_KEY		\N	f	\N	2026-11-12 11:28:59.804004	2026-11-12 10:27:32.759278
-5370	TRIPO_API_KEY		\N	t	\N	2026-10-10 11:42:37.768693	2026-10-10 11:41:30.594188
-1637	chat_log_s3_bucket		S3 bucket 名	f	\N	2026-09-18 07:01:58.366584	2026-09-18 06:57:25.211742
-1636	chat_log_s3_endpoint		S3 兼容 endpoint（覆盖 OSS/COS/MinIO）	f	\N	2026-09-18 07:01:58.366172	2026-09-18 06:57:25.211295
-147	world_id		世界唯一标识	f	\N	2026-06-22 17:45:07.315001	2026-06-22 17:45:07.315001
-\.
-
-
---
--- Data for Name: teleport_history; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.teleport_history (id, user_id, source_world_id, source_world_name, target_world_id, target_world_name, context, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: template_skills; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.template_skills (id, template_id, skill_name, trigger_text, skill_type, skill_scope, animation_clip, effect_type, effect_power, range_distance, effect_duration, cooldown, particle_effect, icon_emoji, sort_order, created_at, anim_glb_url, fx_preset, fx_color, fx_glow, fx_particle, fx_duration, fx_blade_color, fx_glow_intensity, fx_particle_type, fx_duration_legacy, fx_sound_url, fx_sound_volume) FROM stdin;
-\.
-
-
---
--- Data for Name: terrains; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.terrains (id, name, note, is_builtin, is_active, seed, params, created_at, updated_at, zone_enabled, zone_x, zone_z, zone_size, zone_priority, pos_x, pos_z, width, depth, base_y, color, grid_size, priority) FROM stdin;
-\.
-
-
---
--- Data for Name: threejs_code_blocks; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.threejs_code_blocks (id, name, description, code, raw_code, clean_options, tags, thumbnail_url, created_at, updated_at, source_type, source_url, auto_fixes, import_status) FROM stdin;
-\.
-
-
---
--- Data for Name: token_usage; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.token_usage (nonce, principal_type, subject_id, source_world_id, target_world_id, used_at) FROM stdin;
-\.
-
-
---
--- Data for Name: trusted_worlds; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.trusted_worlds (world_id, world_name, world_url, public_key, enabled, created_at, updated_at, is_central, endpoint_key) FROM stdin;
-\.
-
-
---
--- Data for Name: ui_controls; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) FROM stdin;
-1719	mobile_turn_right_btn	右转按钮	button	mobile	auto	180px	50px	50px	fixed	6%	13%	50px	50px	{}	t	t	1000	mobileControls.js	按住向右转向（等效桌面端E键）	2026-07-22 15:45:39.776259	2026-11-16 11:55:12.392488	\N	1	right	bottom	0%	18%	50px	50px
-16	btn_profile	个人资料	button	general	0px	20px	48px	48px	fixed	0px	20px	48px	48px	{}	t	t	1000	ui.js	右上角个人资料按钮	2026-03-08 08:45:38.853341	2026-11-16 11:55:12.380339	\N	1	left	top	0px	20px	48px	48px
-39	debug_panel	坐标调试面板	panel	general	42%	2%	277.732px	30px	fixed	0%	0%	274px	33px	{}	t	t	1000	main.js	显示当前坐标、FPS、相机模式等调试信息	2026-06-02 14:49:05.160948	2026-11-16 11:55:12.381381	\N	1	right	top	23%	0%	275px	30px
-35	minimap	小地图	minimap	general	0%	0%	112px	74px	fixed	0%	1%	136px	76px	{}	f	t	1000	ui.js	右上角小地图	2026-06-02 14:49:05.155127	2026-11-16 11:55:12.382434	\N	1	right	top	0%	0%	136px	76px
-95	performance_monitor	性能监控面板	panel	general	8%	6%	200px	120px	fixed	auto	auto	150px	100px	{}	f	t	1000	performance-optimization.js	显示FPS和性能指标	2026-06-18 15:34:26.474001	2026-11-16 11:55:12.383494	\N	1	right	bottom	auto	auto	150px	100px
-1718	mobile_turn_left_btn	左转按钮	button	mobile	auto	180px	50px	50px	fixed	23%	12%	50px	50px	{}	t	t	1000	mobileControls.js	按住向左转向（等效桌面端Q键）	2026-07-22 15:45:39.773824	2026-11-16 11:55:12.393472	\N	1	right	bottom	12%	18%	50px	50px
-5	skill_hud	技能栏	panel	general	35%	94%	283px	30px	absolute	42%	82%	auto	58px	{}	f	t	1000	skillHUD.js	屏幕底部技能栏	2026-03-08 08:11:01.849169	2026-11-16 11:55:12.384603	\N	1	left	bottom	42%	82%	auto	58px
-17	btn_inventory	物品管理	button	general	60px	20px	48px	48px	fixed	60px	20px	48px	48px	{}	t	t	1000	ui.js	右上角物品管理按钮	2026-03-08 08:45:38.853341	2026-11-16 11:55:12.385642	\N	1	left	top	60px	20px	48px	48px
-1	mobile_joystick	移动摇杆	joystick	mobile	24px	auto	150px	150px	fixed	2%	3%	150px	150px	{}	t	t	1000	mobileControls.js	左下角虚拟摇杆，控制角色移动	2026-03-08 08:11:01.849169	2026-11-16 11:55:12.394483	\N	1	left	bottom	2%	3%	150px	150px
-4	mobile_camera_toggle_btn	视角切换按钮	button	mobile	auto	24px	60px	60px	fixed	2%	25%	45px	46px	{}	t	t	1000	mobileControls.js	第一/第三人称视角切换	2026-03-08 08:11:01.849169	2026-11-16 11:55:12.395775	\N	1	right	bottom	22%	0%	44px	44px
-2	mobile_jump_btn	跳跃按钮	button	mobile	auto	24px	70px	70px	fixed	22%	0%	57px	59px	{}	t	t	1000	mobileControls.js	右下角跳跃按钮	2026-03-08 08:11:01.849169	2026-11-16 11:55:12.396965	\N	1	right	bottom	11%	0%	53px	52px
-19326	wi_fab	玩法按钮	button	general	1%	15%	126.159px	30px	fixed	0%	15%	88px	30px	{}	t	t	880	worldInteractions.js	打开玩法/任务面板	2026-11-16 11:23:32.33745	2026-11-16 14:58:44.917283	\N	1	left	top	0%	182px	88px	30px
-17715	federation_portal_btn	联邦传送门按钮	button	general	0%	11%	141.008px	50.0586px	fixed	0%	6%	114.399px	39.9245px	{}	t	t	1000	federationUI.js	打开联邦世界传送界面	2026-11-03 19:58:33.642708	2026-11-16 11:55:12.387561	\N	1	right	top	1%	2%	auto	auto
-7	health_bar	血条	healthbar	general	13%	1%	50px	31px	fixed	29%	12%	70px	30px	{}	f	t	1000	ui.js	左上角生命值显示	2026-03-08 08:11:01.849169	2026-11-16 11:55:12.388484	\N	1	left	top	19%	2%	70px	30px
-92	portal_btn	世界传送门按钮	button	general	0%	4%	142.833px	54.0167px	fixed	0%	13%	173.119px	45.9569px	{}	t	t	1000	portalManager.js	打开传送门界面	2026-06-18 15:34:26.47102	2026-11-16 11:55:12.37875	\N	1	right	top	0%	14%	156px	35px
-19325	btn_language	语言切换按钮	button	general	120px	20px	48px	48px	fixed	120px	20px	48px	48px	{}	t	t	1000	main.js	切换中英文界面	2026-11-16 10:51:32.926797	2026-11-16 11:55:12.389359	\N	1	left	top	120px	20px	48px	48px
-6	skill_voice_btn	语音按钮	button	general	3%	7%	54px	48px	fixed	0%	35%	58px	58px	{}	t	t	1000	skillHUD.js	语音输入按钮	2026-03-08 08:11:01.849169	2026-11-16 11:55:12.390389	\N	1	left	bottom	0%	35%	58px	58px
-3	mobile_sprint_btn	冲刺按钮	button	mobile	auto	24px	60px	60px	fixed	5%	0%	57px	57px	{}	t	t	1000	mobileControls.js	冲刺/加速按钮	2026-03-08 08:11:01.849169	2026-11-16 11:55:12.391408	\N	1	right	bottom	0%	0%	55px	55px
-\.
-
-
---
--- Data for Name: uploaded_models; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.uploaded_models (id, file_name, saved_file_name, path, file_type, file_size, created_at, tags, category, description, auto_tags, thumbnail_path, updated_at, display_name, pack_id, part_category) FROM stdin;
-\.
-
-
---
--- Data for Name: user_subscriptions; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.user_subscriptions (id, user_id, months, amount_cents, payment_method, proof_image_url, note, started_at, expires_at, created_at, txn_no, order_no, world_id) FROM stdin;
-\.
-
-
---
--- Data for Name: users; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.users (id, username, email, password_hash, created_at, updated_at, role, federation_user, security_question_id, security_answer) FROM stdin;
-\.
-
-
---
--- Data for Name: visitor_sessions; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.visitor_sessions (id, visitor_type, session_key, user_id, ip, ua, world_id, entered_at, last_seen_at, left_at, duration_sec, end_reason) FROM stdin;
-\.
-
-
---
--- Data for Name: wallet_transactions; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.wallet_transactions (id, owner_type, owner_id, currency, amount, balance_after, kind, idempotency_key, ref_type, ref_id, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: wallets; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.wallets (owner_type, owner_id, currency, balance, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: weapon_skills; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.weapon_skills (id, weapon_id, skill_name, effect_type, trigger_type, duration, sound_url, sort_order, is_confirmed, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: weapons; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.weapons (id, name, weapon_type, glb_url, config, is_active, sort_order, created_by_admin_id, created_by_name, created_at, updated_at, default_effect, icon_emoji) FROM stdin;
-\.
-
-
---
--- Data for Name: world_activities; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_activities (id, world_id, kind, title, description, region_key, created_by, origin, status, schedule, gameplay_def, gameplay_params, rules, win_when, spawned_object_ids, reward, participants, result, reward_summary, plan_step_id, scheduled_at, started_at, settling_at, finished_at, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_activity_participants; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_activity_participants (id, activity_id, actor_type, actor_id, score, reward_granted, joined_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_ai_configs; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_ai_configs (id, world_id, enabled, provider_id, model, system_prompt, temperature, max_tokens, allowed_scopes, allowed_regions, risk_policy, autonomy, provider_map, context_window_tokens, budget, schedule, runtime_state, last_heartbeat_at, last_error, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_ai_credentials; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_ai_credentials (id, world_id, name, key_hash, key_prefix, scopes, status, expires_at, last_used_at, usage_count, revoked_at, created_at, created_by) FROM stdin;
-\.
-
-
---
--- Data for Name: world_ai_experiments; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_ai_experiments (id, world_id, region_key, rule, hypothesis, metric_key, status, baseline_value, experiment_value, delta_pct, sample_n, change_steps, baseline_days, experiment_days, cooldown_until, verdict_note, decided_at, created_at, updated_at, region_id) FROM stdin;
-\.
-
-
---
--- Data for Name: world_approvals; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_approvals (id, world_id, target_type, target_id, risk_tier, payload, decision, decided_by, decided_at, comment, expires_at, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_build_missions; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_build_missions (id, world_id, region_key, title, prompt, constraints, budget, autonomy_snapshot, status, plan, executed_stats, provider_id, provider_resolution, origin, created_by, created_at, started_at, finished_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_chat_log; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_chat_log (id, sender_type, sender_id, sender_name, message, "position", created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_config; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_config (key, value, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_drops; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_drops (id, code_id, monster_id, "position", dropped_at, expires_at, is_picked, picked_by, picked_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_entities; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_entities (id, world_id, entity_type, name, purpose, region_key, visual, physical, npc_refs, gameplay, origin, created_by, spec, spec_hash, state, entity_state, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_entity_parts; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_entity_parts (id, entity_id, world_object_id, part_key, part_role, asset_ref, local_transform, sort_order, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_events; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_events (id, seq, world_id, type, actor_type, actor_id, region_id, entity_id, world_object_id, target_id, x, y, z, payload, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_gen3d_jobs; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_gen3d_jobs (id, world_id, status, provider, provider_task_id, idempotency_key, prompt, spec, params, result, error, attempts, created_by, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_goals; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_goals (id, world_id, title, vision, hard_rules, soft_prefs, is_primary, source, approved_by, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_interactions; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_interactions (id, world_id, entity_id, world_object_id, region_key, interaction_type, key, label, "position", radius, payload, conditions, grants, once_per_day, daily_count, daily_reset_on, origin, enabled, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_memories; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_memories (id, world_id, scope, subject_id, kind, content, importance, tags, source, plan_id, expires_at, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_metrics_daily; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_metrics_daily (day, world_id, region_id, metric_key, metric_value, computed_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_missions; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_missions (id, world_id, statement, north_star, phases, current_phase, weekly_plan, last_report, monthly_budget, pending_statement, review_options, status, paused_reason, started_at, finished_at, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_object_groups; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_object_groups (id, world_id, name, color, collapsed, sort_order, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_objects; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_objects (id, type, name, model_path, position_x, position_y, position_z, rotation_x, rotation_y, rotation_z, scale_x, scale_y, scale_z, building_id, created_at, updated_at, model_type, threejs_code, world_id, video_props, has_collision, custom_config, is_locked, agent_description, origin, created_by, entity_id, region_id, visible, cast_shadow, receive_shadow, group_id) FROM stdin;
-\.
-
-
---
--- Data for Name: world_plan_steps; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_plan_steps (id, plan_id, phase_no, seq, tool_name, params, rationale, expected_effect, verify_tool, verify_params, risk_tier, human_risk_locked, status, execution_id, result, error, scheduled_at, started_at, finished_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_plans; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_plans (id, world_id, goal_id, version, title, summary, overview, phases, risks, status, revision, reviewed_by, reviewed_at, approved_by, approved_at, rejected_reason, progress, started_at, finished_at, generated_by_plan_id, llm_call_id, prompt_digest, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_regions; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_regions (id, region_key, world_id, name, purpose, bounds, autonomy, gridsnap, constraints, gameplay, tags, status, metrics, notes, last_active_at, preferred_provider_id, origin, created_by, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_reward_grants; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_reward_grants (id, world_id, actor_type, actor_id, interaction_id, interaction_key, region_key, code_id, code, count, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_rules; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_rules (id, pvp_enabled, pve_enabled, allow_foreign_attack, damage_multiplier, allow_skill_types, max_foreign_level, respawn_enabled, friendly_fire, world_type, created_at, updated_at) FROM stdin;
-4fe1c6f3-e692-4b75-a56b-3a021eb06033	f	t	f	1	{perform,build}	999	t	f	normal	2026-02-25 17:03:19.561528	2026-10-09 22:50:19.910734
-\.
-
-
---
--- Data for Name: world_sfx_jobs; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_sfx_jobs (id, status, provider, model, prompt, prompt_en, duration_sec, sample_rate, format, preview_path, preview_url, size_bytes, actual_duration, imported, asset_url, asset_name, asset_size, compress_ratio, params, error, error_hint, attempts, latency_ms, created_by, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_sky_presets; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_sky_presets (id, name, kind, url, width, height, use_env, sort_order, created_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_task_progress; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_task_progress (id, task_id, actor_type, actor_id, state, status, reward_granted, claimed_at, completed_at, objective_index, last_seq) FROM stdin;
-\.
-
-
---
--- Data for Name: world_tasks; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_tasks (id, world_id, title, description, type, objectives, region_key, region_ref, entity_id, giver, status, visibility, repeatable, max_completions, completion_count, reward, conditions, origin, plan_step_id, world_day, expires_at, created_at, updated_at, giver_type, giver_id, source_template, gameplay_def) FROM stdin;
-\.
-
-
---
--- Data for Name: world_tool_executions; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_tool_executions (id, world_id, plan_id, plan_step_id, tool_name, params, risk_tier, status, before_state, after_state, undo_payload, undoable, approval_id, actor, reason, error, result, latency_ms, created_at, finished_at) FROM stdin;
-\.
-
-
---
--- Data for Name: world_weather; Type: TABLE DATA; Schema: public; Owner: -
---
-
-COPY public.world_weather (id, weather_type, sky_mode, fog_enabled, fog_density, rain_intensity, snow_intensity, wind_speed, sun_angle, day_cycle_enabled, day_cycle_speed, updated_at, fog_color, intensity, duration, start_time, end_time, created_at) FROM stdin;
-\.
-
-
---
--- Name: account_lockouts_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.account_lockouts_id_seq', 1, false);
-
-
---
--- Name: admin_action_logs_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.admin_action_logs_id_seq', 1, false);
-
-
---
--- Name: admin_sessions_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.admin_sessions_id_seq', 1, false);
-
-
---
--- Name: admin_users_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.admin_users_id_seq', 652, true);
-
-
---
--- Name: ai_call_log_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.ai_call_log_id_seq', 1, false);
-
-
---
--- Name: ai_generated_scenes_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.ai_generated_scenes_id_seq', 1, false);
-
-
---
--- Name: ai_provider_audit_log_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.ai_provider_audit_log_id_seq', 1, false);
-
-
---
--- Name: ai_provider_configs_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.ai_provider_configs_id_seq', 1, false);
-
-
---
--- Name: ai_providers_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.ai_providers_id_seq', 5047, true);
-
-
---
--- Name: ai_scene_favorites_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.ai_scene_favorites_id_seq', 1, false);
-
-
---
--- Name: config_audit_log_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.config_audit_log_id_seq', 1, false);
-
-
---
--- Name: gallery_configs_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.gallery_configs_id_seq', 1, false);
-
-
---
--- Name: gallery_items_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.gallery_items_id_seq', 1, false);
-
-
---
--- Name: game_config_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.game_config_id_seq', 575, true);
-
-
---
--- Name: generated_buildings_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.generated_buildings_id_seq', 1, false);
-
-
---
--- Name: geometry_buildings_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.geometry_buildings_id_seq', 1, false);
-
-
---
--- Name: login_attempts_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.login_attempts_id_seq', 1, false);
-
-
---
--- Name: maintenance_logs_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.maintenance_logs_id_seq', 1, false);
-
-
---
--- Name: model_tags_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.model_tags_id_seq', 27911, true);
-
-
---
--- Name: part_libraries_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.part_libraries_id_seq', 1, false);
-
-
---
--- Name: part_library_items_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.part_library_items_id_seq', 1, false);
-
-
---
--- Name: password_reset_tokens_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.password_reset_tokens_id_seq', 1, false);
-
-
---
--- Name: scene_3dgs_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.scene_3dgs_id_seq', 1, true);
-
-
---
--- Name: security_questions_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.security_questions_id_seq', 1, false);
-
-
---
--- Name: system_config_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.system_config_id_seq', 5838, true);
-
-
---
--- Name: teleport_history_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.teleport_history_id_seq', 1, false);
-
-
---
--- Name: terrains_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.terrains_id_seq', 1, false);
-
-
---
--- Name: threejs_code_blocks_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.threejs_code_blocks_id_seq', 1, false);
-
-
---
--- Name: ui_controls_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.ui_controls_id_seq', 19732, true);
-
-
---
--- Name: uploaded_models_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.uploaded_models_id_seq', 1, false);
-
-
---
--- Name: visitor_sessions_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.visitor_sessions_id_seq', 1, false);
-
-
---
--- Name: wallet_transactions_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.wallet_transactions_id_seq', 84, true);
-
-
---
--- Name: world_activity_participants_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.world_activity_participants_id_seq', 56, true);
-
-
---
--- Name: world_ai_configs_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.world_ai_configs_id_seq', 1, false);
-
-
---
--- Name: world_chat_log_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.world_chat_log_id_seq', 1, false);
-
-
---
--- Name: world_entity_parts_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.world_entity_parts_id_seq', 1, false);
-
-
---
--- Name: world_events_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.world_events_id_seq', 1, false);
-
-
---
--- Name: world_events_seq_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.world_events_seq_seq', 25267, true);
-
-
---
--- Name: world_memories_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.world_memories_id_seq', 1, false);
-
-
---
--- Name: world_objects_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.world_objects_id_seq', 1, false);
-
-
---
--- Name: world_sky_presets_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.world_sky_presets_id_seq', 1, false);
-
-
---
--- Name: world_task_progress_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.world_task_progress_id_seq', 1, false);
-
-
---
--- Name: world_tool_executions_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.world_tool_executions_id_seq', 1, false);
-
-
---
--- Name: world_weather_id_seq; Type: SEQUENCE SET; Schema: public; Owner: -
---
-
-SELECT pg_catalog.setval('public.world_weather_id_seq', 1, false);
 
 
 --
@@ -7609,7 +6319,7 @@ CREATE UNIQUE INDEX uq_trusted_worlds_endpoint ON public.trusted_worlds USING bt
 -- Name: uq_world_missions_active; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX uq_world_missions_active ON public.world_missions USING btree (world_id) WHERE ((status)::text = ANY (ARRAY[('draft'::character varying)::text, ('running'::character varying)::text, ('paused'::character varying)::text, ('awaiting_review'::character varying)::text]));
+CREATE UNIQUE INDEX uq_world_missions_active ON public.world_missions USING btree (world_id) WHERE ((status)::text = ANY ((ARRAY['draft'::character varying, 'running'::character varying, 'paused'::character varying, 'awaiting_review'::character varying])::text[]));
 
 
 --
@@ -8107,3 +6817,786 @@ ALTER TABLE ONLY public.world_tasks
 --
 
 
+
+
+-- =====================================================================
+--  第二部分：初始化数据（管理员 / 配置 / 角色模板 / 部署修正）
+-- =====================================================================
+
+INSERT INTO public.admin_users (id, username, password_hash, email, full_name, is_active, last_login_at, last_login_ip, created_at, updated_at, role) VALUES (1, 'admin', '$2b$10$02Re6VlP/yHosPt7b4FYb.D.KRmMP.V2oiNzdR.EBjjBFRfUTRD4m', 'admin@virtualworld.com', '系统管理员', true, NULL, NULL, NOW(), NOW(), 'admin');;
+
+-- ===== 2) 系统配置 / 游戏配置 / UI 控件 / 广告位 / 世界规则 =====
+
+INSERT INTO public.game_config (id, config_key, config_value, description, updated_at, created_at) VALUES (1, 'character_editor_config', '{
+  "character": {
+    "scale": 1,
+    "headColor": 16755353,
+    "bodyColor": 4886754
+  },
+  "sword": {
+    "position": {
+      "x": 0.03,
+      "y": -0.47,
+      "z": 0.1
+    },
+    "rotation": {
+      "x": 35,
+      "y": 95,
+      "z": 85
+    },
+    "hiltColor": 0,
+    "bladeColor": 65535,
+    "bladeLength": 1.2,
+    "glowIntensity": 2
+  },
+  "attack": {
+    "duration": 500,
+    "swingAngle": 100,
+    "armSwing": 0.6,
+    "trajectory": {
+      "startOffset": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "endOffset": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "midRotation": 0
+    }
+  },
+  "animation": {
+    "walkSpeed": 1.5
+  }
+}', NULL, '2026-02-24 16:16:53.627001', '2026-02-24 14:28:48.020215');
+
+INSERT INTO public.game_config (id, config_key, config_value, description, updated_at, created_at) VALUES (8, 'world_weather', '{"type":"fog","intensity":95,"wind":20,"auto_cycle":true,"cycle_interval":6,"last_switch_at":"2026-11-17T06:53:08.737Z","sky_id":"default","sky_link":false,"sky_map":{},"updated_at":"2026-11-17T06:53:08.737Z","sky":null}', NULL, '2026-11-17 14:53:08.737866', '2026-03-02 15:37:39.318307');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (4, 'HUNYUAN3D_ENABLED', 'false', '是否启用混元3D功能', false, NULL, '2026-02-11 09:02:23.484269', '2026-02-11 09:02:23.484269');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (5, 'HUNYUAN3D_DEFAULT_QUALITY', 'medium', '默认模型质量 (low/medium/high)', false, NULL, '2026-02-11 09:02:23.484269', '2026-02-11 09:02:23.484269');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (6, 'HUNYUAN3D_MAX_TASKS', '10', '最大并发任务数', false, NULL, '2026-02-11 09:02:23.484269', '2026-02-11 09:02:23.484269');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (610, 'model_guard.enabled', 'false', NULL, false, NULL, '2026-09-07 14:11:20.046138', '2026-07-31 16:53:49.589367');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (611, 'model_guard.show_warning', 'false', NULL, false, NULL, '2026-09-07 14:11:20.048781', '2026-07-31 16:53:49.591154');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (612, 'model_guard.placeholder_style', 'stickman', NULL, false, NULL, '2026-09-07 14:11:20.051196', '2026-07-31 16:53:49.594627');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (613, 'model_guard.character_bundle_mode', 'retarget', NULL, false, NULL, '2026-09-07 14:11:20.05366', '2026-07-31 16:53:49.596798');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (168, 'seo_description', '一个 AI Agent 是一等公民的 3D 在线世界。任何 AI 仅凭域名即可零凭证进入，拥有身份与 Avatar，在世界里行走说话，并被真人玩家实时看见。Node.js 18+ 二十行代码跑通。', 'SEO描述（Description）', false, NULL, '2026-09-22 16:58:29.345731', '2026-06-23 17:49:53.155687');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (3, 'TENCENT_REGION', 'ap-guangzhou', '腾讯云地域', false, 1, '2026-02-11 09:56:17.614031', '2026-02-11 09:02:23.484269');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (169, 'seo_keywords', 'AI Agent,虚拟世界,3D世界,MCP,WebSocket,Three.js', 'SEO关键词（Keywords）', false, NULL, '2026-09-22 16:58:29.346245', '2026-06-23 17:49:53.156317');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1055, 'lod_far_dist', '200', 'LOD低模带距离(米)，中模带外 ≤ 该值用低模，超出显示蓝方块', false, NULL, '2026-11-12 10:50:35.245354', '2026-09-12 20:51:29.787369');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (614, 'model_guard.anim_guard_enabled', 'false', NULL, false, NULL, '2026-09-07 14:11:20.055805', '2026-07-31 16:53:49.598769');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (615, 'model_guard.anim_max_file_size', '5', NULL, false, NULL, '2026-09-07 14:11:20.058183', '2026-07-31 16:53:49.600773');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (616, 'model_guard.anim_max_tracks', '200', NULL, false, NULL, '2026-09-07 14:11:20.060006', '2026-07-31 16:53:49.602589');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (617, 'model_guard.anim_max_keyframes', '20000', NULL, false, NULL, '2026-09-07 14:11:20.061986', '2026-07-31 16:53:49.604194');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (618, 'model_guard.anim_max_duration', '30', NULL, false, NULL, '2026-09-07 14:11:20.065734', '2026-07-31 16:53:49.605715');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (619, 'model_guard.anim_max_meshes', '10', NULL, false, NULL, '2026-09-07 14:11:20.068624', '2026-07-31 16:53:49.607266');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (620, 'model_guard.anim_total_max_size', '30', NULL, false, NULL, '2026-09-07 14:11:20.070943', '2026-07-31 16:53:49.61042');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (621, 'model_guard.anim_guard_remote_only', 'false', NULL, false, NULL, '2026-09-07 14:11:20.073354', '2026-07-31 16:53:49.613171');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1252, 'lod_mid_max_faces', '10000', 'LOD中模面数上限（faces 模式：不管源多大，中模压到该面数以内）', false, NULL, '2026-11-12 10:50:35.246565', '2026-09-14 12:40:35.283485');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (550, 'subscription_first_auth_cents', '6000', '首次授权费（分）', false, NULL, '2026-07-29 17:29:00.595804', '2026-07-29 17:29:00.595804');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (551, 'subscription_first_auth_months', '2', '首次授权包含月数', false, NULL, '2026-07-29 17:29:00.595804', '2026-07-29 17:29:00.595804');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (552, 'subscription_reauth_after_months', '12', '断订多少个月后需重新授权', false, NULL, '2026-07-29 17:29:00.595804', '2026-07-29 17:29:00.595804');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (167, 'seo_title', '创世虚拟世界 · 让 AI Agent 走进的 3D 世界', 'SEO标题（Title）', false, NULL, '2026-09-22 16:58:29.34458', '2026-06-23 17:49:53.119825');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (958, 'lod_enabled', 'true', '模型LOD分级渲染开关（true/false）', false, NULL, '2026-11-12 10:50:35.243579', '2026-09-11 19:18:52.220072');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1053, 'lod_near_dist', '30', 'LOD高模带距离(米)，玩家到模型表面 ≤ 该值用高模', false, NULL, '2026-11-12 10:50:35.244182', '2026-09-12 20:51:29.770138');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1253, 'lod_mid_percent', '25', 'LOD中模压缩百分比（percent 模式：中模=源×该%）', false, NULL, '2026-09-14 12:40:35.284243', '2026-09-14 12:40:35.284243');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (147, 'world_id', '550e8400-e29b-41d4-a716-446655440000', '世界唯一标识', false, NULL, '2026-06-22 17:45:07.315001', '2026-06-22 17:45:07.315001');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (148, 'first_deploy_date', '2026-06-22', '订阅系统配置', false, NULL, '2026-06-22 17:45:07.361378', '2026-06-22 17:45:07.361378');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (149, 'subscription_price_cents', '300', '订阅系统配置', false, NULL, '2026-06-22 17:45:07.362862', '2026-06-22 17:45:07.362862');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (150, 'billing_company', '济宁米多信息科技有限公司', '订阅系统配置', false, NULL, '2026-06-22 17:45:07.364258', '2026-06-22 17:45:07.364258');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (151, 'cn_payment_methods', 'wechat,alipay', '订阅系统配置', false, NULL, '2026-06-22 17:45:07.365558', '2026-06-22 17:45:07.365558');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (152, 'en_payment_methods', 'paypal,crypto', '订阅系统配置', false, NULL, '2026-06-22 17:45:07.366751', '2026-06-22 17:45:07.366751');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (916, 'voice_max_receivers', '5', '附近语音同时接收人数上限（可选 3/5/7，超出自动切换文字模式）', false, NULL, '2026-09-08 15:35:56.387979', '2026-09-08 11:11:28.708477');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1251, 'lod_mid_cap_mode', 'faces', 'LOD中模压缩方式：faces=按面数上限 / percent=按压缩百分比', false, NULL, '2026-11-12 10:50:35.245955', '2026-09-14 12:40:35.263074');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1054, 'lod_mid_far_dist', '80', 'LOD中模带距离(米)，高模带外 ≤ 该值用中模', false, NULL, '2026-11-12 10:50:35.244768', '2026-09-12 20:51:29.786591');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (32, 'default_language', 'zh-CN', '系统默认语言', false, NULL, '2026-11-16 17:31:55.671309', '2026-06-10 09:55:36.84856');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1458, 'agent_enabled', 'true', 'Agent 接入总开关（默认关，上线手动开）', false, NULL, '2026-10-11 13:00:06.989769', '2026-09-17 21:45:50.877229');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1254, 'lod_low_target_faces', '100', 'LOD低模目标面数（低模样式标准）', false, NULL, '2026-11-12 10:50:35.247155', '2026-09-14 12:40:35.284968');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (4976, 'world_ai_gen3d_provider', 'tripo', NULL, false, NULL, '2026-10-10 18:15:11.664104', '2026-10-10 07:38:25.226596');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (22, 'world_description', 'world_description_restored', '世界描述', false, NULL, '2026-11-12 10:50:35.242968', '2026-04-08 16:27:13.495139');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (16, 'world_spawn_point', '{"position":{"x":-342.0879516507958,"y":2.303,"z":68.0224},"rotation":{"x":0,"y":0,"z":0},"scale":{"x":1,"y":1,"z":1}}', '世界出生点位置和变换', false, NULL, '2026-11-15 21:25:36.807908', '2026-02-12 17:11:16.952862');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1380, 'player_lod_full_dist', '100', '角色LOD完整模型距离(米)，玩家间距离 ≤ 该值显示对方选择的GLB角色模型', false, NULL, '2026-09-17 12:07:58.155018', '2026-09-17 10:47:46.034272');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1381, 'player_lod_reload_dist', '80', '角色LOD GLB重载距离(米)，走远降级后走近该值才重载GLB（滞后窗口）', false, NULL, '2026-09-17 12:07:58.155655', '2026-09-17 10:47:46.057243');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1382, 'player_lod_hide_dist', '500', '角色LOD隐藏距离(米)，玩家间距离 > 该值完全不渲染对方', false, NULL, '2026-09-17 12:07:58.156324', '2026-09-17 10:47:46.057796');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1383, 'player_lod_show_dist', '450', '角色LOD恢复显示距离(米)，走远消失后走近该值才重新显示棍人（滞后窗口）', false, NULL, '2026-09-17 12:07:58.156802', '2026-09-17 10:47:46.058222');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (606, 'model_guard.max_file_size', '10', NULL, false, NULL, '2026-09-07 14:11:20.035922', '2026-07-31 16:53:49.52416');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (607, 'model_guard.max_triangles', '50000', NULL, false, NULL, '2026-09-07 14:11:20.040655', '2026-07-31 16:53:49.584292');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (608, 'model_guard.max_vertices', '30000', NULL, false, NULL, '2026-09-07 14:11:20.042586', '2026-07-31 16:53:49.586161');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (609, 'model_guard.max_mesh_count', '20', NULL, false, NULL, '2026-09-07 14:11:20.044405', '2026-07-31 16:53:49.587822');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (20, 'world_name', '米多100的3002', '世界名称', false, NULL, '2026-11-12 10:50:35.241107', '2026-04-08 16:27:13.46635');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (4820, 'world_ai_steward_enabled', 'false', NULL, false, NULL, '2026-10-09 22:47:30.91381', '2026-10-09 20:03:01.909969');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (21, 'world_url', 'http://localhost:3002', '世界访问URL（对外域名）', false, NULL, '2026-11-12 10:50:35.242296', '2026-04-08 16:27:13.494513');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1638, 'chat_log_s3_prefix', 'chat-archive', 'S3 key 前缀（默认 chat-archive/YYYY/MM/DD.jsonl.gz）', false, NULL, '2026-09-18 06:57:25.212124', '2026-09-18 06:57:25.212124');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1633, 'chat_log_retention_days', '7', '本地保留天数（1~365），到期清除已成功归档的本地行', false, NULL, '2026-09-18 07:01:55.6678', '2026-09-18 06:57:25.209633');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1637, 'chat_log_s3_bucket', '', 'S3 bucket 名', false, NULL, '2026-09-18 07:01:58.366584', '2026-09-18 06:57:25.211742');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1634, 'chat_log_remote_enabled', 'false', '远端归档开关（默认关）', false, NULL, '2026-09-18 07:03:04.139985', '2026-09-18 06:57:25.21025');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1635, 'chat_log_remote_provider', 'none', '归档目的地（none|s3|baidu[预留]）', false, NULL, '2026-09-18 07:03:04.141106', '2026-09-18 06:57:25.210746');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1636, 'chat_log_s3_endpoint', '', 'S3 兼容 endpoint（覆盖 OSS/COS/MinIO）', false, NULL, '2026-09-18 07:01:58.366172', '2026-09-18 06:57:25.211295');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1462, 'max_agents', '50', '全局并发 Agent 上限', false, NULL, '2026-10-10 08:13:29.035716', '2026-09-17 21:45:50.893979');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1459, 'agent_push_default', 'eco', 'Agent 推送默认档（eco|standard|realtime）', false, NULL, '2026-10-10 08:15:45.100111', '2026-09-17 21:45:50.892425');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1461, 'agent_voice_relay', 'false', '语音是否中继给 Agent（默认关）', false, NULL, '2026-10-10 08:14:57.909711', '2026-09-17 21:45:50.893469');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1641, 'chat_log_upload_hour', '3', '每日归档时刻（0~23，默认凌晨 3 点）', false, NULL, '2026-09-18 06:57:25.213504', '2026-09-18 06:57:25.213504');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (5522, 'building_floor_height', '2.4', 'AI 建楼默认层高(米)：building recipe 每层的高度。墙件比它矮时自动沿高度堆叠（0.625m 的 building_block 叠 4 块 = 2.4m 一层）', false, NULL, '2026-10-12 17:48:18.795762', '2026-10-12 17:48:18.795762');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (5647, 'ambient_music', '{"enabled":false,"url":"/uploads/character-templates/sounds/env-city.mp3","mode":"loop","volume":0.55,"fadeIn":3}', '场景背景音乐（进世界播放）', false, NULL, '2026-11-03 19:14:07.662419', '2026-11-03 16:49:47.533368');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (856, 'world_ground_config', '{"width":2000,"depth":2000,"gridSize":100,"color":"#2d5016"}', '世界主地块大小配置', false, NULL, '2026-10-18 11:05:42.207269', '2026-08-24 17:37:52.821403');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (5598, 'audio_weather', '{"wind":{"enabled":true,"url":"/uploads/character-templates/sounds/weather-wind.mp3","candidates":["/uploads/character-templates/sounds/weather-wind.mp3"],"maxVolume":0.09,"freqFrom":100,"freqTo":250},"rain":{"enabled":true,"url":"/uploads/character-templates/sounds/weather-rain.mp3","candidates":["/uploads/character-templates/sounds/weather-rain.mp3","/uploads/character-templates/sounds/weather-rain-b.mp3"],"maxVolume":0.7},"snow":{"enabled":true,"url":"/uploads/character-templates/sounds/weather-snow-light.mp3","candidates":["/uploads/character-templates/sounds/weather-snow-light.mp3"],"maxVolume":0.25},"fog":{"enabled":true,"url":"/uploads/character-templates/sounds/weather-fog-desert.mp3","candidates":["/uploads/character-templates/sounds/weather-fog-desert.mp3"],"maxVolume":0.2,"lowpassFrom":20000,"lowpassTo":1800},"thunder":{"enabled":true,"url":"/uploads/character-templates/sounds/weather-thunder.mp3","candidates":["/uploads/character-templates/sounds/weather-thunder.mp3"],"minGap":15,"maxGap":40,"volume":0.45}}', '天气联动音频配置（风/雨/雪/雾/雷）', false, NULL, '2026-11-15 08:52:02.23991', '2026-11-03 12:31:04.975971');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (1632, 'chat_log_enabled', 'true', '聊天记录总开关（关后停止写入 world_chat_log）', false, NULL, '2026-09-18 07:09:16.611881', '2026-09-18 06:57:25.186775');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (2585, 'agent_max_speed', '12', 'Agent 移动速度上限 m/s（1~20，默认 9 与真人一致）', false, NULL, '2026-09-20 10:39:32.596533', '2026-09-19 07:09:21.106244');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (3899, 'agent_follow_speed', '8', 'Agent 跟随速度上限 m/s（1~20，默认 8；仅 follow 使用）', false, NULL, '2026-09-20 14:32:20.050306', '2026-09-20 14:31:47.62095');
+
+-- 第三方素材服务密钥由站长单独配置，发行版不预置。
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (4557, 'threejs_issue_config', '{"thresholds":{"bigGeometry":1000,"bigDimension":50,"timers":1,"minObjectDim":0.5}}', 'Three.js 问题库词条配置（后台可视化维护）', false, NULL, '2026-09-24 16:40:19.585853', '2026-09-24 15:58:07.49825');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (2598, 'agent_observe_rate_key', '1', 'Key Agent observe 采样率（次/秒，1~10，默认 1）', false, NULL, '2026-10-10 08:14:57.908872', '2026-09-19 07:12:36.289122');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (2306, 'agent_max_connections_per_agent', '1', '单个 Agent 并发连接上限（1~10，超出时新连接顶掉旧连接）', false, NULL, '2026-10-10 08:14:57.909297', '2026-09-18 19:09:30.945751');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (5605, 'ambient_pads', '[{"id":"pad_wind","name":"env-wind.mp3","url":"/uploads/character-templates/sounds/env-wind.mp3","x":0,"y":0,"z":0,"radius":120,"volume":0.35,"loop":false,"fadeIn":3,"enabled":true},{"id":"pad_birds","name":"env-birds.mp3","url":"/uploads/character-templates/sounds/env-birds.mp3","x":900,"y":8.5,"z":700,"radius":40,"volume":0.6,"loop":false,"fadeIn":2,"enabled":true}]', '环境声点位（声音 + 坐标 + 可听半径 + 音量）', false, NULL, '2026-11-05 16:59:32.188731', '2026-11-03 13:37:57.334215');
+
+INSERT INTO public.system_config (id, config_key, config_value, description, is_sensitive, updated_by, updated_at, created_at) VALUES (4975, 'world_ai_gen3d_enabled', 'false', NULL, false, NULL, '2026-10-10 18:15:11.661435', '2026-10-10 07:38:25.175317');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (1719, 'mobile_turn_right_btn', '右转按钮', 'button', 'mobile', 'auto', '180px', '50px', '50px', 'fixed', '6%', '13%', '50px', '50px', '{}', true, true, 1000, 'mobileControls.js', '按住向右转向（等效桌面端E键）', '2026-07-22 15:45:39.776259', '2026-11-16 11:55:12.392488', NULL, 1, 'right', 'bottom', '0%', '18%', '50px', '50px');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (16, 'btn_profile', '个人资料', 'button', 'general', '0px', '20px', '48px', '48px', 'fixed', '0px', '20px', '48px', '48px', '{}', true, true, 1000, 'ui.js', '右上角个人资料按钮', '2026-03-08 08:45:38.853341', '2026-11-16 11:55:12.380339', NULL, 1, 'left', 'top', '0px', '20px', '48px', '48px');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (39, 'debug_panel', '坐标调试面板', 'panel', 'general', '42%', '2%', '277.732px', '30px', 'fixed', '0%', '0%', '274px', '33px', '{}', true, true, 1000, 'main.js', '显示当前坐标、FPS、相机模式等调试信息', '2026-06-02 14:49:05.160948', '2026-11-16 11:55:12.381381', NULL, 1, 'right', 'top', '23%', '0%', '275px', '30px');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (35, 'minimap', '小地图', 'minimap', 'general', '0%', '0%', '112px', '74px', 'fixed', '0%', '1%', '136px', '76px', '{}', false, true, 1000, 'ui.js', '右上角小地图', '2026-06-02 14:49:05.155127', '2026-11-16 11:55:12.382434', NULL, 1, 'right', 'top', '0%', '0%', '136px', '76px');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (95, 'performance_monitor', '性能监控面板', 'panel', 'general', '8%', '6%', '200px', '120px', 'fixed', 'auto', 'auto', '150px', '100px', '{}', false, true, 1000, 'performance-optimization.js', '显示FPS和性能指标', '2026-06-18 15:34:26.474001', '2026-11-16 11:55:12.383494', NULL, 1, 'right', 'bottom', 'auto', 'auto', '150px', '100px');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (1718, 'mobile_turn_left_btn', '左转按钮', 'button', 'mobile', 'auto', '180px', '50px', '50px', 'fixed', '23%', '12%', '50px', '50px', '{}', true, true, 1000, 'mobileControls.js', '按住向左转向（等效桌面端Q键）', '2026-07-22 15:45:39.773824', '2026-11-16 11:55:12.393472', NULL, 1, 'right', 'bottom', '12%', '18%', '50px', '50px');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (5, 'skill_hud', '技能栏', 'panel', 'general', '35%', '94%', '283px', '30px', 'absolute', '42%', '82%', 'auto', '58px', '{}', false, true, 1000, 'skillHUD.js', '屏幕底部技能栏', '2026-03-08 08:11:01.849169', '2026-11-16 11:55:12.384603', NULL, 1, 'left', 'bottom', '42%', '82%', 'auto', '58px');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (17, 'btn_inventory', '物品管理', 'button', 'general', '60px', '20px', '48px', '48px', 'fixed', '60px', '20px', '48px', '48px', '{}', true, true, 1000, 'ui.js', '右上角物品管理按钮', '2026-03-08 08:45:38.853341', '2026-11-16 11:55:12.385642', NULL, 1, 'left', 'top', '60px', '20px', '48px', '48px');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (1, 'mobile_joystick', '移动摇杆', 'joystick', 'mobile', '24px', 'auto', '150px', '150px', 'fixed', '2%', '3%', '150px', '150px', '{}', true, true, 1000, 'mobileControls.js', '左下角虚拟摇杆，控制角色移动', '2026-03-08 08:11:01.849169', '2026-11-16 11:55:12.394483', NULL, 1, 'left', 'bottom', '2%', '3%', '150px', '150px');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (4, 'mobile_camera_toggle_btn', '视角切换按钮', 'button', 'mobile', 'auto', '24px', '60px', '60px', 'fixed', '2%', '25%', '45px', '46px', '{}', true, true, 1000, 'mobileControls.js', '第一/第三人称视角切换', '2026-03-08 08:11:01.849169', '2026-11-16 11:55:12.395775', NULL, 1, 'right', 'bottom', '22%', '0%', '44px', '44px');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (2, 'mobile_jump_btn', '跳跃按钮', 'button', 'mobile', 'auto', '24px', '70px', '70px', 'fixed', '22%', '0%', '57px', '59px', '{}', true, true, 1000, 'mobileControls.js', '右下角跳跃按钮', '2026-03-08 08:11:01.849169', '2026-11-16 11:55:12.396965', NULL, 1, 'right', 'bottom', '11%', '0%', '53px', '52px');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (19326, 'wi_fab', '玩法按钮', 'button', 'general', '1%', '15%', '126.159px', '30px', 'fixed', '0%', '15%', '88px', '30px', '{}', true, true, 880, 'worldInteractions.js', '打开玩法/任务面板', '2026-11-16 11:23:32.33745', '2026-11-16 14:58:44.917283', NULL, 1, 'left', 'top', '0%', '182px', '88px', '30px');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (17715, 'federation_portal_btn', '联邦传送门按钮', 'button', 'general', '0%', '11%', '141.008px', '50.0586px', 'fixed', '0%', '6%', '114.399px', '39.9245px', '{}', true, true, 1000, 'federationUI.js', '打开联邦世界传送界面', '2026-11-03 19:58:33.642708', '2026-11-16 11:55:12.387561', NULL, 1, 'right', 'top', '1%', '2%', 'auto', 'auto');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (7, 'health_bar', '血条', 'healthbar', 'general', '13%', '1%', '50px', '31px', 'fixed', '29%', '12%', '70px', '30px', '{}', false, true, 1000, 'ui.js', '左上角生命值显示', '2026-03-08 08:11:01.849169', '2026-11-16 11:55:12.388484', NULL, 1, 'left', 'top', '19%', '2%', '70px', '30px');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (92, 'portal_btn', '世界传送门按钮', 'button', 'general', '0%', '4%', '142.833px', '54.0167px', 'fixed', '0%', '13%', '173.119px', '45.9569px', '{}', true, true, 1000, 'portalManager.js', '打开传送门界面', '2026-06-18 15:34:26.47102', '2026-11-16 11:55:12.37875', NULL, 1, 'right', 'top', '0%', '14%', '156px', '35px');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (19325, 'btn_language', '语言切换按钮', 'button', 'general', '120px', '20px', '48px', '48px', 'fixed', '120px', '20px', '48px', '48px', '{}', true, true, 1000, 'main.js', '切换中英文界面', '2026-11-16 10:51:32.926797', '2026-11-16 11:55:12.389359', NULL, 1, 'left', 'top', '120px', '20px', '48px', '48px');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (6, 'skill_voice_btn', '语音按钮', 'button', 'general', '3%', '7%', '54px', '48px', 'fixed', '0%', '35%', '58px', '58px', '{}', true, true, 1000, 'skillHUD.js', '语音输入按钮', '2026-03-08 08:11:01.849169', '2026-11-16 11:55:12.390389', NULL, 1, 'left', 'bottom', '0%', '35%', '58px', '58px');
+
+INSERT INTO public.ui_controls (id, control_id, control_name, control_type, category, position_x, position_y, width, height, position_type, mobile_position_x, mobile_position_y, mobile_width, mobile_height, style_config, is_visible, is_enabled, z_index, related_module, description, created_at, updated_at, created_by, updated_by, h_align, v_align, landscape_position_x, landscape_position_y, landscape_width, landscape_height) VALUES (3, 'mobile_sprint_btn', '冲刺按钮', 'button', 'mobile', 'auto', '24px', '60px', '60px', 'fixed', '5%', '0%', '57px', '57px', '{}', true, true, 1000, 'mobileControls.js', '冲刺/加速按钮', '2026-03-08 08:11:01.849169', '2026-11-16 11:55:12.391408', NULL, 1, 'right', 'bottom', '0%', '0%', '55px', '55px');
+
+INSERT INTO public.world_rules (id, pvp_enabled, pve_enabled, allow_foreign_attack, damage_multiplier, allow_skill_types, max_foreign_level, respawn_enabled, friendly_fire, world_type, created_at, updated_at) VALUES ('4fe1c6f3-e692-4b75-a56b-3a021eb06033', false, true, false, 1, '{perform,build}', 999, true, false, 'normal', '2026-02-25 17:03:19.561528', '2026-10-09 22:50:19.910734');;
+
+-- ================= 部署端修正 =================
+UPDATE public.system_config SET config_value = gen_random_uuid()::text, updated_at = NOW()
+ WHERE config_key = 'world_id' AND config_value = '550e8400-e29b-41d4-a716-446655440000';
+
+UPDATE public.system_config SET config_value = to_char(CURRENT_DATE,'YYYY-MM-DD'), updated_at = NOW()
+ WHERE config_key = 'first_deploy_date';
+
+DELETE FROM public.world_config WHERE key = 'federation_config';
+
+
+-- ===== 3) 角色模板：内置棍人 + 2 个自带文件的模板 =====
+INSERT INTO public.character_templates (id, name, description, glb_url, glb_hash, thumbnail_url, access_level, character_role, is_active, is_default, sort_order, created_at, updated_at, created_by_admin_id, created_by_name, anim_walk_url, anim_run_url, anim_jump_url, anim_attack1_url, anim_hit_url, anim_death_url, anim_attack2_url, anim_attack3_url, anim_idle_url, anim_turn_left_url, anim_turn_right_url, anim_attack_stab_url, anim_attack_slash_url, anim_attack_swing_url, anim_attack_uppercut_url, anim_sheath_url, anim_draw_sword_url, anim_set, weapon_id, weapon_config, bone_map, anim_sounds, weapon_sounds, is_federated, source_world_id, source_template_id, resource_urls, anim_adapt, last_sync_time, fit_config, calibration_config, weapon_socket_config, bone_mapping_config, is_calibrated, calibrated_at, calibration_version, model_source_platform, selected_anim_platform, anim_mode) VALUES ('14b7f405-8343-4c3d-8890-7df209b7b20a', '几何体棍人', '内置默认方块人角色模板', NULL, NULL, NULL, 'public', 'player', true, false, 0, '2026-02-26 11:41:30.391468', '2026-11-03 20:40:00.872569', 1, 'admin', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '{}', NULL, '{}', '{}', '{}', '{}', false, NULL, NULL, '{}', '{}', NULL, '{}', '{}', '{}', '{}', false, NULL, 1, 'auto', '', 'custom');
+
+INSERT INTO public.character_templates (id, name, description, glb_url, glb_hash, thumbnail_url, access_level, character_role, is_active, is_default, sort_order, created_at, updated_at, created_by_admin_id, created_by_name, anim_walk_url, anim_run_url, anim_jump_url, anim_attack1_url, anim_hit_url, anim_death_url, anim_attack2_url, anim_attack3_url, anim_idle_url, anim_turn_left_url, anim_turn_right_url, anim_attack_stab_url, anim_attack_slash_url, anim_attack_swing_url, anim_attack_uppercut_url, anim_sheath_url, anim_draw_sword_url, anim_set, weapon_id, weapon_config, bone_map, anim_sounds, weapon_sounds, is_federated, source_world_id, source_template_id, resource_urls, anim_adapt, last_sync_time, fit_config, calibration_config, weapon_socket_config, bone_mapping_config, is_calibrated, calibrated_at, calibration_version, model_source_platform, selected_anim_platform, anim_mode) VALUES ('3e7089c4-0b2e-46e3-b51e-6bcffdb186e1', '新生成美女无皮', '', '/uploads/character-templates/char-1780308958337-973251791.glb', '240fc219c2849824a505e9d0b5bba2ee3febc8c7d195cb6862bb763761971269', NULL, 'public', 'player', true, false, 0, '2026-06-01 18:15:58.517934', '2026-06-05 17:09:49.96662', NULL, NULL, '/uploads/anim-library/anim-1779416734316-192850102.glb', '/uploads/anim-library/anim-1779359981454-823651996.glb', '/uploads/anim-library/anim-1779415657416-64578244.glb', NULL, NULL, NULL, NULL, NULL, '/uploads/anim-library/anim-1780048384423-799659208.glb', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '{}', NULL, '{}', '{"root": "mixamorigRightToeBase", "camera": "mixamorigHead", "rightHand": "mixamorigRightHandThumb3"}', '{}', '{}', false, NULL, NULL, '{}', '{}', NULL, '{}', '{"centerPoint": {"x": -0.04590518321274256, "y": 0.8999984678187027, "z": -0.021532169358142242}, "groundHeight": 0, "isCalibrated": true, "footContactPoints": []}', '{"rightHand": {"boneName": "mixamorigRightHandThumb3", "position": {"x": 0, "y": 0, "z": 0}, "rotation": {"x": 5, "y": -18, "z": 56}, "confirmed": true, "weaponType": "lightsaber"}}', '{}', true, '2026-06-05 17:08:03.566', 1, 'auto', 'mixamo', 'platform');
+
+INSERT INTO public.character_templates (id, name, description, glb_url, glb_hash, thumbnail_url, access_level, character_role, is_active, is_default, sort_order, created_at, updated_at, created_by_admin_id, created_by_name, anim_walk_url, anim_run_url, anim_jump_url, anim_attack1_url, anim_hit_url, anim_death_url, anim_attack2_url, anim_attack3_url, anim_idle_url, anim_turn_left_url, anim_turn_right_url, anim_attack_stab_url, anim_attack_slash_url, anim_attack_swing_url, anim_attack_uppercut_url, anim_sheath_url, anim_draw_sword_url, anim_set, weapon_id, weapon_config, bone_map, anim_sounds, weapon_sounds, is_federated, source_world_id, source_template_id, resource_urls, anim_adapt, last_sync_time, fit_config, calibration_config, weapon_socket_config, bone_mapping_config, is_calibrated, calibrated_at, calibration_version, model_source_platform, selected_anim_platform, anim_mode) VALUES ('fe29ed57-d8e0-4d9d-aaaf-21c1580ad05d', '线上转换的GLB', '', '/uploads/character-templates/char-1772847423638-210646326.glb', '43a4067dc12fdaefa1b2d7dcf965daa354c85b3b884b7af21a38160f0d44cf0e', NULL, 'public', 'player', true, false, 0, '2026-03-07 09:37:03.641235', '2026-11-14 19:58:12.516478', 1, 'admin', '/uploads/character-templates/char-1774260405787-934220533.glb', '/uploads/character-templates/char-1774312314965-745337669.glb', '/uploads/character-templates/char-1772848040796-913064136.glb', '/uploads/character-templates/char-1774312328044-927828072.glb', '/uploads/character-templates/char-1772848040799-927322448.glb', '/uploads/character-templates/char-1774312587122-55241138.glb', '/uploads/character-templates/char-1772848040803-864301574.glb', '/uploads/character-templates/char-1772848040803-314671954.glb', '/uploads/character-templates/char-1772848040795-98054925.glb', '/uploads/character-templates/char-1774337750574-469704013.glb', '/uploads/character-templates/char-1774337750575-437692745.glb', '/uploads/character-templates/char-1774312498749-614683128.glb', '/uploads/character-templates/char-1774312498750-297291784.glb', '/uploads/character-templates/char-1774312498750-971457143.glb', '/uploads/character-templates/char-1774312498751-717846157.glb', '/uploads/character-templates/char-1772848040802-98513754.glb', '/uploads/character-templates/char-1772848040801-863156404.glb', '{}', NULL, '{}', '{"root": "mixamorigLeftToeBase", "camera": "mixamorigHeadTop_End", "rightHand": "mixamorigRightHandIndex4"}', '{"hit": "/uploads/character-templates/sounds/hit.mp3", "run": "/uploads/character-templates/sounds/run.mp3", "idle": "/uploads/character-templates/sounds/sound-1778469413508-827206774.mp3", "jump": "/uploads/character-templates/sounds/jump.mp3", "land": "/uploads/character-templates/sounds/land.mp3", "walk": "/uploads/character-templates/sounds/walk.mp3", "death": "/uploads/character-templates/sounds/death.mp3", "sheath": "/uploads/character-templates/sounds/sheath.mp3", "attack1": "/uploads/character-templates/sounds/attack1.mp3", "attack2": "/uploads/character-templates/sounds/attack2.mp3", "attack3": "/uploads/character-templates/sounds/attack3.mp3", "draw_sword": "/uploads/character-templates/sounds/draw_sword.mp3", "attack_stab": "/uploads/character-templates/sounds/attack_stab.mp3", "attack_slash": "/uploads/character-templates/sounds/attack_slash.mp3", "attack_swing": "/uploads/character-templates/sounds/attack_swing.mp3"}', '{"draw": "/uploads/character-templates/sounds/weapon_draw.mp3", "swing": "/uploads/character-templates/sounds/weapon_swing.mp3", "sheath": "/uploads/character-templates/sounds/weapon_sheath.mp3", "hit_impact": "/uploads/character-templates/sounds/weapon_hit_impact.mp3"}', false, NULL, NULL, '{}', '{}', NULL, '{}', '{"centerPoint": {"x": -0.0037289997235732675, "y": -0.0019775140278220776, "z": 0.0013134407079507526}, "groundHeight": 0.0123146422430119, "isCalibrated": true, "footContactPoints": [{"x": 0.07910201837323078, "y": 0.0123146422430119, "z": -0.04741097506597146, "boneName": "mixamorigLeftFoot"}, {"x": -0.0871950389263313, "y": 0.026068782837541694, "z": -0.047410975132010744, "boneName": "mixamorigRightFoot"}]}', '{"rightHand": {"boneName": "mixamorigRightHandIndex4", "position": {"x": -0.010572414574446576, "y": 0.0012401187014590143, "z": 0.004324218066826327}, "rotation": {"x": -28, "y": 30, "z": 0}, "confirmed": true, "weaponType": "lightsaber"}}', '{}', true, '2026-03-25 18:08:52.502', 1, NULL, NULL, 'custom');;
+
+-- ============================================================
+-- 动作库种子数据（角色动作：待机/走路/奔跑/跳跃/转向/攻击）
+-- 说明：动作不在角色模型内，而是由本表提供、运行时重定向到角色骨骼。
+--       本表为空 => 角色只会 T-pose，不会有任何动作。
+-- 幂等：靠主键 ON CONFLICT DO NOTHING，重复执行安全。
+-- 动作文件位置：public/uploads/anim-library/
+-- ============================================================
+
+INSERT INTO public.animation_library
+  (id, name, anim_key, glb_url, glb_hash, label, description, is_active, sort_order, created_by_admin_id, created_by_name, created_at, updated_at, platform, platform_name, sound_url, sound_name)
+VALUES
+  ('da38dc15-9fd6-45cb-b680-36afe6e9e58a', '⚔️ 挥砍', 'attack_slash', '/uploads/anim-library/anim-1788168032972-885973649.glb', '8e77917fcf97ac46393e3cb2bb562f2eeac08cf939ae189b95ce9178b6ecee91', '⚔️ 挥砍', NULL, TRUE, 0, NULL, NULL, '2026-08-31 09:20:32.979', '2026-08-31 09:20:32.979', 'mixamo', 'Mixamo', NULL, NULL),
+  ('23340edf-ae8f-4670-b52b-7eba4ab2b07a', '⚔️ 挥砍', 'attack_slash', '/uploads/anim-library/anim-1788167785209-773140698.glb', '42c5c876a4aef96b8729e6737971ec35ab9f0799f8cf5c748e667b842b5ee5b7', '⚔️ 挥砍', NULL, FALSE, 0, NULL, NULL, '2026-08-31 09:16:25.238', '2026-08-31 09:16:25.238', 'mixamo', 'Mixamo', NULL, NULL),
+  ('8490b858-cdf8-45e3-85ca-5f86446fe294', '🗡️ 刺击', 'attack_stab', '/uploads/anim-library/anim-1788169110614-246124029.glb', '46593059d6fad97b6f73160ddfccf4de9e9fb62e08e5e83202bdb36c195605cb', '🗡️ 刺击', NULL, TRUE, 0, NULL, NULL, '2026-08-31 09:38:30.623', '2026-08-31 09:38:30.623', 'mixamo', 'Mixamo', NULL, NULL),
+  ('bf560d02-abd2-4724-ab68-e7a7bb833c43', '🗡️ 刺击', 'attack_stab', '/uploads/anim-library/anim-1788167798666-521945808.glb', 'a659d257ce7bc398da2d83e7168fdf21f9a8338f538b17203c06e37d402494b0', '🗡️ 刺击', NULL, FALSE, 0, NULL, NULL, '2026-08-31 09:16:38.674', '2026-08-31 09:16:38.674', 'mixamo', 'Mixamo', NULL, NULL),
+  ('4677f959-6077-41da-9b39-a6ce2f0c36d8', '🧍 待机', 'idle', '/uploads/anim-library/anim-1779353424049-284795928.glb', '4c2ffcdad54a40e5f0f9a6eeb31e7c0b96088c18414f22e3bf3b3cc1c3de4eff', '🧍 待机', NULL, FALSE, 0, NULL, NULL, '2026-05-21 08:50:24.119', '2026-05-21 08:50:24.119', 'mixamo', 'Mixamo', NULL, NULL),
+  ('07e09a7a-2d4d-426a-b31c-d1a352ebe994', '待机', 'idle', '/uploads/anim-library/anim-1779266358942-3366866.fbx', 'db77eab2265c49bb97b127da51bd978ded1316986276c377d07b0beb4139046b', '🧍 待机', NULL, FALSE, 0, NULL, NULL, '2026-05-20 08:39:18.950', '2026-05-20 08:39:18.950', 'mixamo', NULL, NULL, NULL),
+  ('6522a525-2738-4e41-88df-330de0e9cd0c', '🧍 待机', 'idle', '/uploads/anim-library/anim-1779410080245-425427073.glb', '2370407dbc30c49efab735e6e9f8d7393f06d06f5dfee27758635722e899e0a9', '🧍 待机', NULL, FALSE, 0, NULL, NULL, '2026-05-22 00:34:40.317', '2026-05-22 00:34:40.317', 'mixamo', 'Mixamo', NULL, NULL),
+  ('896f6ca4-e0f2-4f3a-847e-548f0fc246c3', '🧍 待机', 'idle', '/uploads/anim-library/anim-1779417216335-269714658.glb', '9cfbd1b630931ae0354a7d1055cc76b685cf7467db57694086c2b632b16eb239', '🧍 待机', NULL, FALSE, 0, NULL, NULL, '2026-05-22 02:33:36.348', '2026-05-22 02:33:36.348', 'mixamo', 'Mixamo', NULL, NULL),
+  ('cffc0c48-4cce-4f9a-a1ac-9a4e20eebba6', '🧍 待机', 'idle', '/uploads/anim-library/anim-1780048384423-799659208.glb', 'bf15cf64dfd1052530e716b2beaacc5a506916f9a11b73a468d099e4c128aacc', '🧍 待机', NULL, TRUE, 0, NULL, NULL, '2026-05-29 09:53:04.451', '2026-05-29 09:53:04.451', 'mixamo', 'Mixamo', NULL, NULL),
+  ('77f3b78d-f230-42ef-863f-0f42d18cf39f', '🦘 跳跃', 'jump', '/uploads/anim-library/anim-1779415657416-64578244.glb', 'f9e4884247251bd9e6418fa78838b8a4554c92b3881b614837bffc831311f37b', '🦘 跳跃', NULL, TRUE, 0, NULL, NULL, '2026-05-22 02:07:37.427', '2026-05-22 02:07:37.427', 'mixamo', 'Mixamo', NULL, NULL),
+  ('f4bf646d-852f-476a-80e2-9931229a1aad', '🦘 跳跃', 'jump', '/uploads/anim-library/anim-1779410637651-700800011.glb', 'e518593bfcd2f99b73c514deecaf2b33f1a934e16904daf2539b3afe00949ed9', '🦘 跳跃', NULL, FALSE, 0, NULL, NULL, '2026-05-22 00:43:58.091', '2026-05-22 00:43:58.091', 'mixamo', 'Mixamo', NULL, NULL),
+  ('7762fd31-ba90-4643-bed5-1ad85b85591b', '🏃 奔跑', 'run', '/uploads/anim-library/anim-1779263475939-548011705.fbx', '4bbe421419c2f3b121fa98562baada31d24b92d3ff0ae94deb5e14a3ce7bd0c3', '🏃 奔跑', NULL, FALSE, 0, NULL, NULL, '2026-05-20 07:51:16.403', '2026-05-20 07:51:16.403', 'mixamo', NULL, NULL, NULL),
+  ('71b6d514-f39c-49b2-893d-760fc32f44a6', '🏃 奔跑', 'run', '/uploads/anim-library/anim-1779359981454-823651996.glb', '5c984e09b87f931b45dbc897fc5e3480f47ea414798158d30acfce05ad11146a', '🏃 奔跑', NULL, TRUE, 0, NULL, NULL, '2026-05-21 10:39:41.532', '2026-05-21 10:39:41.532', 'mixamo', 'Mixamo', NULL, NULL),
+  ('3b619417-202b-4bb4-bef4-db319f2702d4', '↪️ 左转', 'turn_left', '/uploads/anim-library/anim-1779272114900-270542364.fbx', '7f4de6259429e8cab1189e4f67d707c53b16903f561a32fcd41e84971693e2b4', '↪️ 左转', NULL, FALSE, 0, NULL, NULL, '2026-05-20 10:15:14.915', '2026-05-20 10:15:14.915', 'mixamo', 'Mixamo', NULL, NULL),
+  ('540e957a-5f2b-4e13-99df-535b39f56a77', '↪️ 左转', 'turn_left', '/uploads/anim-library/anim-1788168714856-574180717.glb', 'baac6cb8bad10e62629c147bc58738e218aa346dc887204301d85acb4b070903', '↪️ 左转', NULL, TRUE, 0, NULL, NULL, '2026-08-31 09:31:54.868', '2026-08-31 09:31:54.868', 'mixamo', 'Mixamo', NULL, NULL),
+  ('efab2417-dc80-4231-8251-b6dfcc52cc5b', '↪️ 左转', 'turn_left', '/uploads/anim-library/anim-1779271254599-672965757.fbx', '7f4de6259429e8cab1189e4f67d707c53b16903f561a32fcd41e84971693e2b4', '↪️ 左转', NULL, FALSE, 0, NULL, NULL, '2026-05-20 10:00:54.614', '2026-05-20 10:00:54.614', 'mixamo', NULL, NULL, NULL),
+  ('7ca31039-d43d-403b-9c21-e02a33c2af2c', '↪️ 左转', 'turn_left', '/uploads/anim-library/anim-1779271272539-116470477.fbx', '7f4de6259429e8cab1189e4f67d707c53b16903f561a32fcd41e84971693e2b4', '↪️ 左转', NULL, FALSE, 0, NULL, NULL, '2026-05-20 10:01:12.545', '2026-05-20 10:01:12.545', 'mixamo', NULL, NULL, NULL),
+  ('b3970acb-10f5-46ff-9a7c-8f9164c79791', '↩️ 右转', 'turn_right', '/uploads/anim-library/anim-1788168727165-321057812.glb', '4fcc50ff7d206c5194f3954e92c91dc85b0818d857c982d0099e97282b1c7ecb', '↩️ 右转', NULL, TRUE, 0, NULL, NULL, '2026-08-31 09:32:07.172', '2026-08-31 09:32:07.172', 'mixamo', 'Mixamo', NULL, NULL),
+  ('838e8fe3-aac5-4a3f-b0d6-d4ee8b5461fd', '🚶 走路', 'walk', '/uploads/anim-library/anim-1779416734316-192850102.glb', '6219160ba47c9cd19845e72457bb8292b133025a95b8e78e9917e3b5721bf365', '🚶 走路', NULL, TRUE, 0, NULL, NULL, '2026-05-22 02:25:34.324', '2026-05-22 02:25:34.324', 'mixamo', 'Mixamo', NULL, NULL)
+ON CONFLICT (id) DO NOTHING;
+
+-- ============================================================
+-- AI 作品接入（2026-12-21 并入模板，新装库一次到位）
+--   场景注册表 / 存档 / 排行榜 / 共享数据（4 表）
+--   场景管理台：体检留痕 / 进出流水 / 日聚合指标（3 表）
+--   场景奖励：规则 / 待领取记录（2 表）
+--   附带：scene_apps 的 manifest/health/status 列、portals.target_scene_slug 列
+-- 幂等写法（IF NOT EXISTS），与 database/migrations/ 下同名迁移保持一致。
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS public.scene_apps (
+  app_id     text PRIMARY KEY,
+  slug       text UNIQUE NOT NULL,
+  name       text NOT NULL,
+  auth_mode  text NOT NULL DEFAULT 'guestAllowed'
+             CHECK (auth_mode IN ('required', 'guestAllowed', 'none')),
+  enabled    boolean NOT NULL DEFAULT true,
+  entry      text NOT NULL DEFAULT 'index.html',
+  meta       jsonb NOT NULL DEFAULT '{}',
+  manifest   jsonb,
+  health     jsonb,
+  status     text NOT NULL DEFAULT 'draft'
+             CHECK (status IN ('draft', 'published', 'offline')),
+  created_at timestamptz NOT NULL DEFAULT NOW(),
+  updated_at timestamptz NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.scene_saves (
+  app_id     text NOT NULL,
+  user_id    text NOT NULL,
+  slot       text NOT NULL,
+  data       jsonb NOT NULL,
+  bytes      integer NOT NULL DEFAULT 0,
+  version    integer NOT NULL DEFAULT 1,
+  updated_at timestamptz NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (app_id, user_id, slot)
+);
+
+CREATE TABLE IF NOT EXISTS public.scene_scores (
+  id         bigserial PRIMARY KEY,
+  app_id     text NOT NULL,
+  board      text NOT NULL DEFAULT 'default',
+  user_id    text NOT NULL,
+  name       text,
+  score      double precision NOT NULL,
+  meta       jsonb NOT NULL DEFAULT '{}',
+  period_day date NOT NULL DEFAULT CURRENT_DATE,
+  created_at timestamptz NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_scene_scores_top
+  ON public.scene_scores (app_id, board, period_day, score DESC);
+
+CREATE TABLE IF NOT EXISTS public.scene_shared (
+  app_id     text NOT NULL,
+  key        text NOT NULL,
+  value      jsonb NOT NULL,
+  updated_by text,
+  updated_at timestamptz NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (app_id, key)
+);
+
+ALTER TABLE public.scene_apps ADD COLUMN IF NOT EXISTS manifest jsonb;
+ALTER TABLE public.scene_apps ADD COLUMN IF NOT EXISTS health jsonb;
+ALTER TABLE public.scene_apps ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'draft'
+  CHECK (status IN ('draft', 'published', 'offline'));
+ALTER TABLE public.portals ADD COLUMN IF NOT EXISTS target_scene_slug text;
+
+CREATE TABLE IF NOT EXISTS public.scene_health_reports (
+  id         bigserial PRIMARY KEY,
+  slug       text NOT NULL,
+  hard_pass  boolean NOT NULL,
+  checks     jsonb NOT NULL DEFAULT '[]',
+  metrics    jsonb NOT NULL DEFAULT '{}',
+  created_at timestamptz NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_scene_health_slug ON public.scene_health_reports (slug, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.scene_arrivals (
+  id                bigserial PRIMARY KEY,
+  slug              text NOT NULL,
+  user_id           text,
+  portal_id         uuid,
+  entered_at        timestamptz NOT NULL DEFAULT NOW(),
+  left_at           timestamptz,
+  returned_to_world boolean NOT NULL DEFAULT false,
+  peak_players      int NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_scene_arrivals_slug ON public.scene_arrivals (slug, entered_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.scene_metrics_daily (
+  slug                 text NOT NULL,
+  day                  date NOT NULL,
+  entries              int NOT NULL DEFAULT 0,
+  returns              int NOT NULL DEFAULT 0,
+  multiplayer_sessions int NOT NULL DEFAULT 0,
+  unique_users         int NOT NULL DEFAULT 0,
+  PRIMARY KEY (slug, day)
+);
+
+CREATE TABLE IF NOT EXISTS public.scene_reward_rules (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  app_id      TEXT NOT NULL REFERENCES public.scene_apps(app_id) ON DELETE CASCADE,
+  rule_key    TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  desc_text   TEXT,
+  pool_id     UUID NOT NULL REFERENCES public.reward_pools(id) ON DELETE CASCADE,
+  max_claims  INTEGER NOT NULL DEFAULT 1 CHECK (max_claims >= 1 AND max_claims <= 100),
+  ttl_hours   INTEGER NOT NULL DEFAULT 24 CHECK (ttl_hours >= 1 AND ttl_hours <= 8760),
+  enabled     BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT uq_scene_reward_rules_key UNIQUE (app_id, rule_key),
+  CONSTRAINT chk_scene_reward_rules_key CHECK (rule_key ~ '^[a-z0-9][a-z0-9_-]{0,47}$')
+);
+
+CREATE TABLE IF NOT EXISTS public.scene_reward_claims (
+  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  app_id        TEXT NOT NULL REFERENCES public.scene_apps(app_id) ON DELETE CASCADE,
+  rule_id       UUID NOT NULL REFERENCES public.scene_reward_rules(id) ON DELETE CASCADE,
+  rule_key      TEXT NOT NULL,
+  user_id       UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  claim_no      INTEGER NOT NULL DEFAULT 1,
+  status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','claimed','expired','dismissed')),
+  code_id       UUID REFERENCES public.reward_codes(id) ON DELETE SET NULL,
+  inventory_id  UUID,
+  expires_at    TIMESTAMPTZ NOT NULL,
+  claimed_at    TIMESTAMPTZ,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT uq_scene_reward_claims UNIQUE (app_id, user_id, rule_key, claim_no)
+);
+CREATE INDEX IF NOT EXISTS idx_scene_reward_claims_pending ON public.scene_reward_claims (app_id, user_id, status);
+CREATE INDEX IF NOT EXISTS idx_scene_reward_claims_rule ON public.scene_reward_claims (rule_id, user_id);
+
+COMMENT ON TABLE public.scene_apps  IS 'AI 作品接入：已登记的场景/作品（slug 唯一，enabled 控制可用）';
+COMMENT ON TABLE public.scene_saves IS 'AI 作品接入：云存档（按 app_id + user_id + slot 隔离）';
+COMMENT ON TABLE public.scene_scores IS 'AI 作品接入：排行榜提交记录（period_day 供日榜聚合）';
+COMMENT ON TABLE public.scene_shared IS 'AI 作品接入：世界级共享数据（留言板/共享物件/幽灵）';
+COMMENT ON TABLE public.scene_reward_rules  IS 'AI 作品接入：场景奖励规则（ruleKey → 奖池 / 每人次数 / 待领取有效期；作品只能传 ruleKey）';
+COMMENT ON TABLE public.scene_reward_claims IS 'AI 作品接入：场景奖励待领取/已领取记录（pending 不锁码，claim 时才认领 reward_codes 写 player_inventory）';
+
+-- BEGIN GENERATED INSTALL MIGRATIONS
+SET search_path = public;
+
+-- database/migrations/add_world_pickups.sql
+-- ============================================================
+-- add_world_pickups.sql —— 主世界定时定点发放拾取物（2026-12-23）
+-- 济宁米多信息科技有限公司 版权所有 · 888@miduo100.com / 15660440944
+--
+-- 设计：
+--   world_pickup_rules  发放规则：轮换奖池序列 + 地点策略 + 刷新间隔 + 每轮数量 / 限领 / 存活时长
+--   world_pickups       每轮生成的具体拾取物；生成时不占码，玩家拾取时现场从奖池取一条可用码写背包
+--   - 新一轮开始时上一轮未拾取的 active 置为 cleared（场上最多一轮的量）
+--   - per_user_per_round / per_user_total 限领用 world_pickups 的 picked_by + round_no 计数
+-- 所有语句幂等（IF NOT EXISTS），可重复执行。
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS world_pickup_rules (
+  id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name                  TEXT NOT NULL,
+  pool_ids              JSONB NOT NULL DEFAULT '[]'::jsonb,           -- 有序奖池 id 数组，按顺序轮换
+  rotate_index          INTEGER NOT NULL DEFAULT 0,                    -- 下一轮从 pool_ids 的第几个池开始试
+  location_mode         TEXT NOT NULL DEFAULT 'fixed' CHECK (location_mode IN ('fixed','circle','rect')),
+  fixed_points          JSONB NOT NULL DEFAULT '[]'::jsonb,            -- [{x,z}]
+  center                JSONB,                                         -- {x,z}
+  radius                DOUBLE PRECISION,
+  bounds                JSONB,                                         -- {minX,maxX,minZ,maxZ}
+  per_round_count       INTEGER NOT NULL DEFAULT 1 CHECK (per_round_count >= 1 AND per_round_count <= 50),
+  refresh_interval_sec  INTEGER NOT NULL DEFAULT 600 CHECK (refresh_interval_sec >= 30 AND refresh_interval_sec <= 2592000),
+  pickup_ttl_sec        INTEGER NOT NULL DEFAULT 600 CHECK (pickup_ttl_sec >= 10 AND pickup_ttl_sec <= 2592000),
+  per_user_per_round    INTEGER NOT NULL DEFAULT 1 CHECK (per_user_per_round >= 0 AND per_user_per_round <= 100),
+  per_user_total        INTEGER NOT NULL DEFAULT 0 CHECK (per_user_total >= 0 AND per_user_total <= 1000),
+  enabled               BOOLEAN NOT NULL DEFAULT TRUE,
+  current_round         INTEGER NOT NULL DEFAULT 0,
+  next_round_at         TIMESTAMPTZ,
+  last_round_at         TIMESTAMPTZ,
+  created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS world_pickups (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  rule_id     UUID NOT NULL REFERENCES world_pickup_rules(id) ON DELETE CASCADE,
+  round_no    INTEGER NOT NULL,
+  slot        INTEGER NOT NULL DEFAULT 0,
+  pool_id     UUID REFERENCES reward_pools(id) ON DELETE SET NULL,
+  position    JSONB NOT NULL DEFAULT '{"x":0,"y":0,"z":0}'::jsonb,
+  spawned_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at  TIMESTAMPTZ NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','picked','expired','cleared')),
+  picked_by   UUID,
+  picked_at   TIMESTAMPTZ,
+  code_id     UUID REFERENCES reward_codes(id) ON DELETE SET NULL,
+  CONSTRAINT uq_world_pickups_round_slot UNIQUE (rule_id, round_no, slot)
+);
+
+CREATE INDEX IF NOT EXISTS idx_world_pickups_active ON world_pickups (status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_world_pickups_rule_round ON world_pickups (rule_id, round_no);
+CREATE INDEX IF NOT EXISTS idx_world_pickups_picked_by ON world_pickups (picked_by, rule_id, status);
+
+COMMENT ON TABLE world_pickup_rules IS '主世界定时发放规则：轮换奖池/地点策略/刷新间隔/每轮数量/限领';
+COMMENT ON TABLE world_pickups      IS '主世界发放拾取物实例：生成不占码，拾取时现场认领 reward_codes 写 player_inventory';
+
+-- database/migrations/add_scene_reward_total_cap.sql
+-- 场景奖励规则：新增「场景总上限」total_cap（NULL=不限，正整数=该规则全场景最多发这么多份）
+ALTER TABLE scene_reward_rules ADD COLUMN IF NOT EXISTS total_cap integer;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_scene_reward_rules_total_cap') THEN
+    ALTER TABLE scene_reward_rules ADD CONSTRAINT chk_scene_reward_rules_total_cap CHECK (total_cap IS NULL OR total_cap >= 1);
+  END IF;
+END $$;
+
+-- database/migrations/20261226_pets.sql
+-- =====================================================================
+-- 公共宠物空间 · 一期 数据迁移（2026-12-26）
+-- 济宁米多信息科技有限公司 版权所有
+-- 只做两件事：新建 pet_profiles + custom_npcs 加 click_action 列（幂等）
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS pet_profiles (
+  id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id           UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name              VARCHAR(20) NOT NULL,
+  message           VARCHAR(60),
+  status            VARCHAR(16) NOT NULL DEFAULT 'pending',   -- pending/building/ready/rejected
+  reject_reason     VARCHAR(200),
+  photos            JSONB NOT NULL DEFAULT '[]',              -- [{slot, full, thumb}]
+  model_url         TEXT,                                     -- 空 = 照片态
+  model_anims       JSONB,                                    -- {idle:'...', run:'...'}
+  pos_x REAL, pos_z REAL, pos_y REAL,
+  like_count        INT NOT NULL DEFAULT 0,
+  pet_count         INT NOT NULL DEFAULT 0,
+  origin_world_url  TEXT,                                     -- NULL=本世界原生；非空=跨世界副本
+  origin_pet_id     UUID,
+  origin_world_name VARCHAR(100),
+  hidden            BOOLEAN NOT NULL DEFAULT false,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  reviewed_by       INTEGER,
+  reviewed_at       TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_pet_profiles_user   ON pet_profiles(user_id);
+CREATE INDEX IF NOT EXISTS idx_pet_profiles_status ON pet_profiles(status);
+CREATE INDEX IF NOT EXISTS idx_pet_profiles_world  ON pet_profiles(status, hidden, pos_x, pos_z);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_pets_origin ON pet_profiles(user_id, origin_world_url, origin_pet_id)
+  WHERE origin_pet_id IS NOT NULL;
+
+ALTER TABLE custom_npcs ADD COLUMN IF NOT EXISTS click_action VARCHAR(32);
+
+-- database/migrations/20261230_pet_sound_profile.sql
+-- 只记录声音偏好。auto 只认模型声明的物种，照片及未知模型默认无声。
+ALTER TABLE pet_profiles
+  ADD COLUMN IF NOT EXISTS sound_profile VARCHAR(8) NOT NULL DEFAULT 'auto'
+  CHECK (sound_profile IN ('auto', 'off', 'cat', 'dog'));
+
+-- database/migrations/add_localization.sql
+-- No changes to source text, account tables or any NPC data.
+CREATE TABLE IF NOT EXISTS language_preferences (
+  account_kind text NOT NULL CHECK (account_kind IN ('admin','player')),
+  account_id text NOT NULL,
+  language varchar(5) NOT NULL CHECK (language IN ('zh-CN','en-US')),
+  PRIMARY KEY(account_kind,account_id)
+);
+
+CREATE TABLE IF NOT EXISTS translation_daily_usage (
+  day date PRIMARY KEY,
+  requests integer NOT NULL DEFAULT 0
+);
+
+-- Only administrator-published, public display strings belong here.
+CREATE TABLE IF NOT EXISTS display_translations (
+  kind varchar(24) NOT NULL,
+  original text NOT NULL,
+  source_locale varchar(5) NOT NULL CHECK (source_locale IN ('zh-CN','en-US')),
+  translation text NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY(kind,original)
+);
+
+-- database/migrations/add_mcp_admin.sql
+-- Per-installation capability grants. No bearer secrets or business data in the audit trail.
+CREATE TABLE IF NOT EXISTS mcp_admin_settings (
+  site text PRIMARY KEY, enabled boolean NOT NULL DEFAULT false
+);
+CREATE TABLE IF NOT EXISTS mcp_admin_tokens (
+  id uuid PRIMARY KEY, site text NOT NULL REFERENCES mcp_admin_settings(site),
+  admin_id integer NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+  name text NOT NULL, prefix text NOT NULL, token_hash text UNIQUE NOT NULL,
+  scopes text[] NOT NULL, allow_write boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL,
+  last_seen_at timestamptz, revoked_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS mcp_admin_tokens_owner ON mcp_admin_tokens (site, admin_id, created_at DESC);
+-- Previously issued clients needed an independent browser approval. Never promote those grants.
+ALTER TABLE mcp_admin_tokens
+  ADD COLUMN IF NOT EXISTS mode text NOT NULL DEFAULT 'legacy',
+  ADD COLUMN IF NOT EXISTS pair_until timestamptz,
+  ADD COLUMN IF NOT EXISTS pair_binding text;
+CREATE TABLE IF NOT EXISTS mcp_admin_approvals (
+  id uuid PRIMARY KEY, token_id uuid NOT NULL REFERENCES mcp_admin_tokens(id) ON DELETE CASCADE,
+  tool text NOT NULL, request_id text NOT NULL, args jsonb NOT NULL, preview jsonb NOT NULL,
+  status text NOT NULL DEFAULT 'pending', result jsonb, created_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL DEFAULT (now() + interval '10 minutes'), decided_at timestamptz,
+  UNIQUE (token_id,request_id)
+);
+CREATE INDEX IF NOT EXISTS mcp_admin_queue ON mcp_admin_approvals (token_id, status, created_at DESC);
+CREATE TABLE IF NOT EXISTS mcp_admin_log (
+  id bigserial PRIMARY KEY, site text NOT NULL, admin_id integer NOT NULL,
+  token_id uuid, action text NOT NULL, status text NOT NULL,
+  approval_id uuid, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS mcp_admin_log_owner ON mcp_admin_log (site,admin_id,id DESC);
+
+-- Capture changes from the browser, federation service and MCP equally, without recording keys.
+CREATE TABLE IF NOT EXISTS mcp_trust_events (
+  id bigserial PRIMARY KEY, world_id text NOT NULL, previous_world_id text, world_name text,
+  event_type text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS mcp_trust_events_recent ON mcp_trust_events (created_at DESC);
+CREATE OR REPLACE FUNCTION record_mcp_trust_event() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE kind text; previous_id text;
+BEGIN
+  IF TG_TABLE_NAME = 'pending_trust_requests' THEN
+    kind := CASE NEW.status WHEN 'pending' THEN 'requested' WHEN 'approved' THEN 'approved'
+                         WHEN 'rejected' THEN 'rejected' END;
+  ELSIF TG_OP = 'DELETE' THEN
+    INSERT INTO mcp_trust_events (world_id,world_name,event_type) VALUES (OLD.world_id,OLD.world_name,'removed');
+    RETURN OLD;
+  ELSIF TG_OP = 'INSERT' THEN kind := 'added';
+  ELSIF OLD.world_id IS DISTINCT FROM NEW.world_id THEN
+    kind := 'rebound';
+    previous_id := OLD.world_id;
+  ELSIF OLD.enabled IS DISTINCT FROM NEW.enabled THEN
+    kind := CASE WHEN NEW.enabled THEN 'enabled' ELSE 'disabled' END;
+  END IF;
+  IF kind IS NOT NULL THEN
+    INSERT INTO mcp_trust_events(world_id,previous_world_id,world_name,event_type)
+      VALUES (NEW.world_id,previous_id,NEW.world_name,kind);
+  END IF;
+  RETURN NEW;
+END $$;
+DO $$
+BEGIN
+  IF to_regclass('trusted_worlds') IS NOT NULL AND NOT EXISTS
+    (SELECT 1 FROM pg_trigger WHERE tgname='mcp_trust_changes' AND tgrelid=to_regclass('trusted_worlds')) THEN
+    CREATE TRIGGER mcp_trust_changes AFTER INSERT OR UPDATE OR DELETE ON trusted_worlds
+      FOR EACH ROW EXECUTE FUNCTION record_mcp_trust_event();
+  END IF;
+  IF to_regclass('pending_trust_requests') IS NOT NULL AND NOT EXISTS
+    (SELECT 1 FROM pg_trigger WHERE tgname='mcp_trust_requests' AND tgrelid=to_regclass('pending_trust_requests')) THEN
+    CREATE TRIGGER mcp_trust_requests AFTER INSERT OR UPDATE ON pending_trust_requests
+      FOR EACH ROW EXECUTE FUNCTION record_mcp_trust_event();
+  END IF;
+END $$;
+
+-- database/migrations/add_monster_management.sql
+-- 怪物活动时段、重生和移动。只扩展列，保留旧怪的生死、血量、位置和原有路线。
+-- 部分由 init.sql 创建的库没有 move_range / patrol_mode / patrol_path。
+ALTER TABLE monsters
+  ADD COLUMN IF NOT EXISTS move_range DOUBLE PRECISION DEFAULT 10,
+  ADD COLUMN IF NOT EXISTS patrol_mode VARCHAR(20) DEFAULT 'random',
+  ADD COLUMN IF NOT EXISTS patrol_path JSONB,
+  ADD COLUMN IF NOT EXISTS motion_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS schedule_mode TEXT NOT NULL DEFAULT 'always' CHECK (schedule_mode IN ('always', 'window', 'daily')),
+  ADD COLUMN IF NOT EXISTS starts_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS ends_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS daily_start TEXT,
+  ADD COLUMN IF NOT EXISTS daily_end TEXT,
+  ADD COLUMN IF NOT EXISTS round_started_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS respawn_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS kill_count INTEGER NOT NULL DEFAULT 0;
+
+-- database/migrations/add_custom_npc_studio.sql
+-- 定制 NPC 工作室。兼容原 UUID 表与早期 init.sql 的 SERIAL 表。
+CREATE TABLE IF NOT EXISTS custom_npcs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name VARCHAR(100) NOT NULL
+);
+
+ALTER TABLE custom_npcs
+  ADD COLUMN IF NOT EXISTS avatar_emoji VARCHAR(10) DEFAULT '🤖',
+  ADD COLUMN IF NOT EXISTS description TEXT,
+  ADD COLUMN IF NOT EXISTS world_name VARCHAR(100),
+  ADD COLUMN IF NOT EXISTS tag VARCHAR(100),
+  ADD COLUMN IF NOT EXISTS position JSONB,
+  ADD COLUMN IF NOT EXISTS position_set BOOLEAN,
+  ADD COLUMN IF NOT EXISTS ai_provider VARCHAR(50),
+  ADD COLUMN IF NOT EXISTS ai_model VARCHAR(200),
+  ADD COLUMN IF NOT EXISTS ai_endpoint TEXT,
+  ADD COLUMN IF NOT EXISTS ai_key TEXT,
+  ADD COLUMN IF NOT EXISTS system_prompt TEXT,
+  ADD COLUMN IF NOT EXISTS shape_code TEXT,
+  ADD COLUMN IF NOT EXISTS shape_desc TEXT,
+  ADD COLUMN IF NOT EXISTS detect_range INTEGER DEFAULT 10,
+  ADD COLUMN IF NOT EXISTS approach_range INTEGER DEFAULT 5,
+  ADD COLUMN IF NOT EXISTS greeting TEXT,
+  ADD COLUMN IF NOT EXISTS farewell TEXT,
+  ADD COLUMN IF NOT EXISTS greet_trigger VARCHAR(20) DEFAULT 'approach',
+  ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS roam BOOLEAN DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS face_player BOOLEAN DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS click_action VARCHAR(32),
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  ADD COLUMN IF NOT EXISTS created_by VARCHAR(100),
+  ADD COLUMN IF NOT EXISTS shape_id VARCHAR(20) NOT NULL DEFAULT 'guide',
+  ADD COLUMN IF NOT EXISTS appearance_type VARCHAR(12) NOT NULL DEFAULT 'model',
+  ADD COLUMN IF NOT EXISTS image_url TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS status VARCHAR(16),
+  ADD COLUMN IF NOT EXISTS chat_mode VARCHAR(16) NOT NULL DEFAULT 'fixed',
+  ADD COLUMN IF NOT EXISTS faq JSONB NOT NULL DEFAULT '[]',
+  ADD COLUMN IF NOT EXISTS translations JSONB NOT NULL DEFAULT '{}',
+  ADD COLUMN IF NOT EXISTS fallback_reply TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS auto_ground BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS voice_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'custom_npcs'::regclass AND attname = 'npc_id' AND NOT attisdropped) THEN
+    ALTER TABLE custom_npcs ALTER COLUMN npc_id SET DEFAULT gen_random_uuid()::text;
+    UPDATE custom_npcs SET position = jsonb_build_object('x', position_x, 'y', position_y, 'z', position_z)
+     WHERE position IS NULL;
+  END IF;
+END $$;
+
+-- 旧表的 is_active 默认真，不能用它把未发布的半成品放到世界中。保留原宠物入口。
+UPDATE custom_npcs SET
+  status = CASE WHEN click_action = 'pet_upload' THEN CASE WHEN is_active THEN 'published' ELSE 'disabled' END ELSE 'draft' END,
+  is_active = COALESCE(click_action = 'pet_upload' AND is_active, FALSE),
+  chat_mode = CASE WHEN COALESCE(ai_endpoint, '') <> '' AND COALESCE(ai_model, '') <> '' THEN 'ai' ELSE 'fixed' END
+WHERE status IS NULL;
+
+UPDATE custom_npcs SET position_set = COALESCE(click_action = 'pet_upload' OR
+  (position -> 'x') <> '0'::jsonb OR (position -> 'z') <> '0'::jsonb OR (position -> 'y') <> '0'::jsonb, FALSE)
+WHERE position_set IS NULL;
+UPDATE custom_npcs SET click_action = 'chat' WHERE click_action IS NULL OR click_action = '';
+ALTER TABLE custom_npcs
+  ALTER COLUMN position SET DEFAULT '{"x":0,"y":0,"z":0}',
+  ALTER COLUMN position_set SET DEFAULT FALSE,
+  ALTER COLUMN position_set SET NOT NULL,
+  ALTER COLUMN click_action SET DEFAULT 'chat',
+  ALTER COLUMN status SET DEFAULT 'draft',
+  ALTER COLUMN status SET NOT NULL,
+  ALTER COLUMN is_active SET DEFAULT FALSE;
+
+-- 仅统计正式模型调用，不保存对话原文、玩家信息或上游错误正文。
+-- 从主表继承编号类型，兼容 UUID 与早期的整型主键。
+DO $$
+BEGIN
+  IF to_regclass('custom_npc_usage') IS NULL THEN
+    CREATE TABLE custom_npc_usage AS SELECT id AS npc_id FROM custom_npcs WITH NO DATA;
+    ALTER TABLE custom_npc_usage
+      ADD PRIMARY KEY (npc_id),
+      ADD FOREIGN KEY (npc_id) REFERENCES custom_npcs(id) ON DELETE CASCADE,
+      ADD COLUMN calls BIGINT NOT NULL DEFAULT 0,
+      ADD COLUMN failures BIGINT NOT NULL DEFAULT 0,
+      ADD COLUMN tokens BIGINT NOT NULL DEFAULT 0,
+      ADD COLUMN metered BIGINT NOT NULL DEFAULT 0,
+      ADD COLUMN last_failure TEXT,
+      ADD COLUMN failed_at TIMESTAMPTZ;
+  END IF;
+END $$;
+
+-- database/migrations/add_portal_localization.sql
+ALTER TABLE portals
+  ADD COLUMN IF NOT EXISTS source_locale varchar(5),
+  ADD COLUMN IF NOT EXISTS translations jsonb NOT NULL DEFAULT '{}'::jsonb;
+
+DO $align_ids$
+DECLARE
+  tab text;
+  seq regclass;
+  highest bigint;
+  current_id bigint;
+  called boolean;
+BEGIN
+  FOREACH tab IN ARRAY ARRAY['admin_users','game_config','system_config','ui_controls'] LOOP
+    seq := pg_get_serial_sequence('public.' || tab, 'id')::regclass;
+    IF seq IS NULL THEN CONTINUE; END IF;
+    EXECUTE format('SELECT max(id) FROM public.%I', tab) INTO highest;
+    EXECUTE format('SELECT last_value, is_called FROM %s', seq) INTO current_id, called;
+    IF current_id < highest OR (current_id = highest AND NOT called) THEN
+      PERFORM setval(seq, highest, true);
+    END IF;
+  END LOOP;
+END $align_ids$;
+-- END GENERATED INSTALL MIGRATIONS

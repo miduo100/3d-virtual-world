@@ -1,0 +1,170 @@
+/* Keep both LOD generation methods visible, even when one value is inactive. */
+#page-config #lod-settings-card {
+  display: grid;
+  min-width: 0;
+  gap: 11px;
+  container: lod / inline-size;
+  color: var(--cfg-text);
+  font-variant-numeric: tabular-nums;
+}
+#lod-settings-card [hidden],
+#lod-settings-card :is(#lod-validation, #lod-save-msg, #lod-progress, .lod-preview):empty {
+  display: none;
+}
+#lod-settings-card .lod-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+}
+#lod-settings-card h3 {
+  margin: 0;
+  color: var(--cfg-text);
+  font-size: 16px;
+  font-weight: 600;
+}
+#lod-settings-card small {
+  color: var(--cfg-sub);
+  font-size: 13px;
+  line-height: 1.6;
+}
+#lod-settings-card strong {
+  font-weight: 600;
+}
+#lod-settings-card .lod-divider {
+  padding-top: 11px;
+  border-top: 1px solid var(--cfg-line);
+}
+#lod-settings-card .lod-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+#lod-settings-card .lod-field,
+#lod-settings-card .lod-toggle {
+  margin: 0;
+  min-width: 0;
+  color: inherit;
+  font-size: 13px;
+  font-weight: normal;
+  line-height: 1.5;
+  text-align: left;
+}
+#lod-settings-card .lod-field {
+  display: grid;
+  gap: 6px;
+}
+#lod-settings-card .lod-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+#page-config #lod-settings-card .lod-toggle input {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  accent-color: var(--cfg-accent);
+  cursor: pointer;
+}
+#page-config #lod-settings-card input[type="number"] {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  font-variant-numeric: tabular-nums;
+}
+#page-config #lod-settings-card input[aria-invalid="true"] {
+  border-color: var(--cfg-warn);
+}
+#page-config #lod-settings-card input:disabled {
+  opacity: .6;
+  cursor: not-allowed;
+}
+#lod-settings-card .lod-method {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: 8px;
+  align-items: start;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--cfg-line);
+  border-radius: 10px;
+}
+#lod-settings-card .lod-method > :first-child {
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 600;
+}
+#lod-settings-card .lod-method:has(:checked) {
+  background: var(--cfg-tint);
+  border-color: var(--cfg-accent);
+}
+#lod-settings-card .lod-method:has(:checked) .lod-toggle {
+  color: var(--cfg-accent);
+}
+#lod-settings-card .lod-method:has(input[type="radio"]:not(:checked)) {
+  color: var(--cfg-sub);
+}
+#lod-settings-card :is(.lod-preview, #lod-confirm, #lod-progress) {
+  padding: 10px 14px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  background: var(--cfg-surface);
+  border-radius: 8px;
+}
+#lod-settings-card :is(#lod-validation, #lod-save-msg, #lod-progress, #lod-status-line) {
+  font-size: 13px;
+  line-height: 1.6;
+}
+#lod-settings-card #lod-save-msg {
+  color: var(--cfg-accent);
+}
+#lod-settings-card :is(#lod-validation, #lod-save-msg.lod-error, #lod-progress.lod-error, #lod-status-line.lod-error) {
+  color: var(--cfg-warn);
+}
+#lod-settings-card #lod-status-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  color: var(--cfg-sub);
+}
+#lod-settings-card #lod-status-line b {
+  color: var(--cfg-text);
+  font-weight: 600;
+  font-size: 14px;
+}
+#lod-settings-card #lod-confirm:not([hidden]) {
+  display: grid;
+  gap: 10px;
+}
+#lod-settings-card .lod-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+@container lod (max-width: 580px) {
+  #lod-settings-card #lod-mid-cap-mode {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #lod-settings-card .lod-method {
+    grid-template-columns: minmax(0, 1fr) minmax(100px, 42%);
+    grid-template-rows: auto;
+    align-items: center;
+  }
+  #lod-settings-card .lod-distances {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #lod-settings-card .lod-distances label {
+    grid-template-columns: minmax(0, 1fr) minmax(90px, 38%);
+    align-items: center;
+  }
+}
+@container lod (max-width: 330px) {
+  #lod-settings-card .lod-method {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

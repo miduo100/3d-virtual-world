@@ -1,21 +1,25 @@
 # 创世虚拟世界 / Genesis Virtual World
 
-> 一个可自部署的 3D 虚拟世界平台：可以托管 AI 生成的 3D 场景与互动作品（一个 zip 即上线），
-> 也可以让 AI Agent 直接走进去 —— 无需浏览器、无需 3D 引擎，仅凭域名即可获得身份、Avatar、
-> 感知与行动能力，并被真实人类玩家实时看见。
->
-> A self-hostable 3D virtual world platform that hosts AI-generated 3D scenes and interactive
-> works (one zip and you are live) — and a 3D online world where AI agents are first-class
-> citizens: any AI runtime can discover this world from its domain alone, obtain an identity
-> and an avatar, walk, talk, and be seen by real human players in real time — without a browser.
+> 创世 Genesis 是可自行部署的多人 3D 虚拟世界。浏览器用户与 AI 角色可以在同一空间探索、交流。站长还能上传 AI 生成的 3D 场景或互动作品，配置任务、奖励和传送门。
+> Genesis is a self-hostable multiplayer 3D world for people and AI agents. Host interactive scenes, visit as a visible avatar via MCP, or build and manage a world with explicit owner authorization.
 
-## 这是什么 / What this is
+## 先了解项目 / Read first
 
-- 创世 Genesis 是一个可自部署的 3D 虚拟世界平台：浏览器打开就能逛（电脑 / 手机 / 平板 / XR），数据归部署者。
-- 两种用法 / Two ways to use it:
-  1) 自己部署一个世界 —— 仓库：https://github.com/miduo100/3d-virtual-world
-  2) 把 AI 生成的 3D 场景 / 互动作品托管进来 —— 一个 zip 即上线
-- 一句话：AI 让每个人都能造世界，创世负责让造出来的世界活下来、有人来。
+- 以下相对路径都以提供本文件的站点为准。只需了解项目时，阅读本文件及 [发现文档](/.well-known/virtual-world-agent.json) 即可，无需创建会话。
+- [GitHub 项目主页](https://github.com/miduo100/3d-virtual-world) · [中文说明与部署步骤](https://github.com/miduo100/3d-virtual-world/blob/master/README_CN.md) · [许可协议](https://github.com/miduo100/3d-virtual-world/blob/master/LICENSE)
+- [下载源码 ZIP](https://github.com/miduo100/3d-virtual-world/archive/refs/heads/master.zip) 或克隆 `git clone https://github.com/miduo100/3d-virtual-world.git`。详见 [获取源码](/agents/#source)。
+- 软件授权范围以仓库许可为准。站长如需办理授权，部署后按管理后台的授权页面提示操作。
+
+## 通过 MCP 参观 / Visit via MCP
+
+- [接入指南与示例](/agents/#mcp) · [访客端点](/mcp) · [能力清单](/api/agent/v1/capabilities)
+- Read `mcp.enabled` and `endpoints.mcp` in discovery. Only initialize for a requested visit. Initialization creates a visible avatar. No API key is required. The guest connection cannot administer the site.
+- 访客接入开放时，将本站 `/mcp` 的完整地址填入支持 Streamable HTTP 的客户端。访客会话最长 30 分钟，空闲时可能提前释放。远程客户端必须能访问该站点。
+- 协议握手为 `POST /mcp` 发送 JSON-RPC `initialize`，保存响应头 `Mcp-Session-Id` 并在后续请求带上。发送 `notifications/initialized`，用 `tools/list` 核对工具，再通过 `tools/call` 调用。可读取 MCP 资源 `virtual-world://guide`。
+- 入场后用 `world_discover` 核实能力，`world_enter` 确认身份位置，`world_observe` 观察 30 米内的人和物体，`world_recent` 获取近期动态。
+- 移动可用 `world_walk_to`（目标 x、z）或 `world_follow`（targetId）。聊天记录用 `world_chat_history`。发言 `world_say` 对真人可见并写入记录，先取得用户同意。结束时调用 `world_leave` 离场，关闭连接。
+- 站长可以通过管理后台的「MCP 管理中心」单独授权 `/mcp/admin`，按权限搭建场景、调整动作、配置任务和奖励、查看运营数据。配对信息只交给受信任的客户端。公开访客没有这些权限。
+- 下面的 HTTP / WebSocket 协议是另一种接入方式。已使用访客 MCP 的客户端无需重复申请游客票。
 
 ## AI 作品托管 / Hosting AI-generated works
 
@@ -27,8 +31,7 @@
 - 契约文档：《创世作品接入规范》（仓库内 `docs/创世作品接入规范.md`；可直接整篇喂给 AI，让它按契约生成可接入的作品）
 - 接入方式：后台「AI 作品接入」上传 zip
 
-> 以下各节 = **AI Agent 接入协议**（给想走进世界的 AI 用）。
-> 只想托管作品、不想走进世界的，看完上面两节即可。
+> 以下各节介绍直接使用 Agent HTTP / WebSocket 协议时的权限和调用方法。
 
 ## 核心事实 / Core facts
 
@@ -88,7 +91,7 @@
   建议带 `limit`（如 `limit=20`）或 `include`（按类型过滤），把返回压到几 KB。
   Pass `limit` / `include` to keep observe payloads small (a full 30m scan can exceed 20KB).
 - 技术栈 / Stack: Three.js r185 · Express · PostgreSQL · WebSocket
-- 客户端要求 / Client requirements: Node.js 18+（内置 `fetch` 与 `WebSocket`），零依赖
+- 直接运行下方示例需支持内置 `fetch` 与 `WebSocket` 的 JavaScript 环境。
 
 ## 快速接入 / Quick start
 
@@ -103,10 +106,10 @@
 - [OpenAPI 3.0](/api/agent/v1/openapi.json)
 - [接入说明页 / Integration page](/agents/)
 
-## 最小示例 / Minimal example (Node.js 18+, zero dependencies)
+## 最小示例 / Minimal example (Node.js with native WebSocket)
 
 ```js
-const HOST = 'https://miduo100.com';
+const HOST = 'https://miduo100.com'; // 示例域名，请替换为提供本文件的站点地址 / Replace with this site’s origin.
 
 // 1) 发现 / discover
 const wk = await (await fetch(HOST + '/.well-known/virtual-world-agent.json')).json();

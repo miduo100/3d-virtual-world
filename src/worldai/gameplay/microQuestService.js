@@ -58,9 +58,14 @@ async function advanceObjectInteract(o) {
   try {
     // ★ 必须 await：评估按事件游标读库，事件未落库评估就读不到（首跑实测踩到）
     await require('../perception/eventLog').log({
+      worldId: p.worldId, worldObjectId: p.worldObjectId ?? undefined,
       type: 'object_interact', actorType: p.actorType === 'human' ? 'human' : 'agent',
       actorId: String(p.actorId), targetId: p.interactionKey ? String(p.interactionKey) : null,
-      payload: { interactionKey: String(p.interactionKey || '').slice(0, 60) },
+      payload: {
+        interactionKey: String(p.interactionKey || '').slice(0, 64),
+        ...(typeof p.objectTag === 'string' && p.objectTag ? { objectTag: p.objectTag.slice(0, 50) } : {}),
+        ...(p.regionKey ? { regionKey: String(p.regionKey).slice(0, 60) } : {}),
+      },
     });
   } catch (e) { /* 埋点静默 */ }
   const r = await taskService.onInteract({ actorType: p.actorType, actorId: p.actorId });

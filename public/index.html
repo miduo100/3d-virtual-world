@@ -7,6 +7,12 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="css/worldCustomNpcs.css?v=2">
+  <link rel="stylesheet" href="css/worldInteractions.css?v=20261231d">
+  <link rel="stylesheet" href="css/ui-button-theme.css?v=20261231b">
+  <link rel="stylesheet" href="css/controlsGuide.css?v=20270101">
+  <link rel="alternate" type="text/plain" href="/llms.txt" title="Genesis AI · MCP">
+  <link rel="alternate" type="application/json" href="/.well-known/virtual-world-agent.json" title="Agent discovery">
   <!-- 实验开关（都不带参数时零开销）：?stall=1 卡顿探针 / ?prewarm=1 预热闸门原型 -->
   <script>if (/[?&]stall=1(&|$)/.test(location.search)) { document.write('<script src="js/stallProbe.js?v=1"><\/script>'); }
   if (/[?&]prewarm=1(&|$)/.test(location.search)) { document.write('<script src="js/prewarmPreview.js?v=1"><\/script>'); }
@@ -275,32 +281,6 @@
         right: 5px;
       }
       
-      #controls-hint {
-        width: 92%;
-        max-width: 92%;
-        padding: 14px;
-        max-height: 85vh;
-        font-size: 11px;
-      }
-      
-      #controls-hint > div:first-child {
-        font-size: 16px !important;
-        margin-bottom: 10px !important;
-      }
-      
-      #controls-hint > div:nth-child(2) {
-        gap: 8px 16px !important;
-        font-size: 11px !important;
-        line-height: 1.5 !important;
-      }
-
-      /* 背包弹窗已使用 clamp() 实现真正响应式，无需手机端额外覆盖 */
-    }
-
-    /* 操作指南弹窗分组条目横排：标题独占一行，其余条目横向排列、放不下自动换行 */
-    #controls-hint > div:nth-child(2) > div > div:nth-child(n+2) {
-      display: inline;
-      margin-right: 14px;
     }
     
     /* 防止移动端双击缩放 */
@@ -313,21 +293,35 @@
     /* ============================================
        右上角快捷按钮样式
        ============================================ */
-    #btn-profile:hover {
+    #btn-profile:not(.g-btn):hover {
       transform: scale(1.1);
       background: linear-gradient(135deg, rgba(0, 255, 0, 0.4), rgba(0, 200, 0, 0.5)) !important;
       box-shadow: 0 0 25px rgba(0, 255, 0, 0.6) !important;
     }
 
-    #btn-inventory:hover {
+    #btn-inventory:not(.g-btn):hover {
       transform: scale(1.1);
       background: linear-gradient(135deg, rgba(255, 193, 7, 0.4), rgba(255, 160, 0, 0.5)) !important;
       box-shadow: 0 0 25px rgba(255, 193, 7, 0.6) !important;
     }
 
-    #btn-profile:active,
-    #btn-inventory:active {
+    #btn-profile:not(.g-btn):active,
+    #btn-inventory:not(.g-btn):active {
       transform: scale(0.95);
+    }
+
+    #federation-teleport-btn:not(.g-btn):hover {
+      transform: translateY(-2px);
+      box-shadow: 0 6px 20px rgba(0, 255, 0, 0.6) !important;
+    }
+    button.g-pressed:not(.g-btn) { filter: brightness(1.4); }
+    #mobile-joystick[hidden], button[id^="mobile-"][hidden] { display: none !important; }
+
+    /* 将顶部同组控件一起移到游客条下方，保留传送入口间距以及单个按钮的按压变换。 */
+    :is(#btn-profile, #btn-inventory, #btn-language, #debug-panel, #world-portal-btn,
+        #federation-teleport-btn, #wi-fab, #world-feed-panel, #minimap, #health-bar,
+        #performance-panel):not([data-hud-bottom]) {
+      translate: var(--g-safe-x, 0px) calc(var(--guest-hud-inset, 0px) + var(--g-safe-y, 0px));
     }
 
     /* ============================================
@@ -582,10 +576,16 @@
       position: absolute;
       pointer-events: none;
       z-index: 500;
-      transform: translateX(-50%);
+      transform: translate(-50%,-100%);
       min-width: 90px;
       text-align: center;
     }
+    #monster-head-hud .mhud-info {
+      display: inline-flex; gap: 8px; padding: 2px 5px; border-radius: 4px;
+      font: 600 11px/1.3 monospace; color: white; white-space: nowrap;
+      background: rgba(12,16,21,.75); margin-top: 2px;
+    }
+    #monster-head-hud .mhud-time { color: #ffda87; }
     .mhud-name {
       font-family: 'Courier New', monospace;
       font-size: 12px;
@@ -688,54 +688,6 @@
     }
     /* ============================= */
 
-    /* =============================
-       AI 访客摘要（#world-intro）—— 内容由服务端注入，见 src/services/seoHtmlInjector.js。
-       位置：首屏「🎮 操作指南」弹窗内的最后一个分组，点「开始体验」后随弹窗一起消失。
-       为什么放这里：AI 爬虫不执行 JS，页面的静态正文里必须有「这个世界是什么」；
-       而操作指南本来就是首屏可见的 —— 对真人是顺带看一眼，对爬虫是货真价实的正文，
-       并且**不是隐藏文本**（初始可见，用户点「开始体验」才收起，等同于欢迎遮罩）。
-       ⚠️ 不要改成默认 display:none / visibility:hidden，也不要挪到滚不到的页面底部 ——
-       那会让内容对真人不可见，被判为隐藏文本（SEO 作弊）。
-       ⚠️ 本区块**不要加 data-i18n**：多语言替换会把注入的文案覆盖掉。
-       ============================= */
-    /* ⚠️ 操作指南弹窗位于 #ui-overlay（pointer-events: none）内部，而 pointer-events 是会
-       **继承**的属性 —— 不显式覆盖的话，弹窗里的按钮和链接全都点不动
-       （点击会穿透到 canvas，只是把弹窗关掉而已）。
-       这里只给「可点元素」开启 auto：面板空白处保持穿透，
-       点空白仍然等于「开始体验」（保留原有手感）。
-       —— 修的是既有问题：以前 `close-controls-hint` 的 click 回调其实是死代码。 */
-    #controls-hint button,
-    #controls-hint a {
-      pointer-events: auto;
-    }
-
-    #controls-hint .wi-block {
-      flex-basis: 100%;
-      padding-top: 12px;
-      border-top: 1px dashed rgba(0, 255, 0, 0.25);
-    }
-
-    #controls-hint .wi-title {
-      margin: 0 0 6px;
-      font-size: 13px;
-      font-weight: bold;
-      color: #00ffff;
-    }
-
-    #controls-hint .wi-desc {
-      margin: 0;
-      color: #c9d1d9;
-      line-height: 1.6;
-    }
-
-    #controls-hint .wi-meta {
-      margin: 6px 0 0;
-      color: #8b949e;
-      font-size: 12px;
-    }
-
-    #controls-hint .wi-meta a { color: #00cccc; text-decoration: none; }
-    #controls-hint .wi-meta a:hover { text-decoration: underline; }
     /* ============================================================
        个人资料设置 · 双栏设置页（2026-11-15 样式重做）
        说明：只替换外观层。所有元素 id 与原实现保持一致，
@@ -963,11 +915,13 @@
       color: #66837a;
     }
     /* 三个页面的标题互斥显示 */
-    .pf-head .pf-t1, .pf-head .pf-t2 { display: none; }
+    .pf-head .pf-t1, .pf-head .pf-t2, .pf-head .pf-t3 { display: none; }
     .pf-main[data-page="1"] .pf-t1 { display: block; }
     .pf-main[data-page="1"] .pf-t0 { display: none; }
     .pf-main[data-page="2"] .pf-t2 { display: block; }
     .pf-main[data-page="2"] .pf-t0 { display: none; }
+    .pf-main[data-page="3"] .pf-t3 { display: block; }
+    .pf-main[data-page="3"] .pf-t0 { display: none; }
 
     .pf-save {
       flex: 0 0 auto;
@@ -1262,10 +1216,9 @@
       .pf-tpl-thumb { font-size: 26px; }
       .pf-kv { grid-template-columns: 1fr; }
     }
-    /* ===== 世界传送门按钮：中文主行 + 英文副行（与联邦传送保持一致）===== */
-    #world-portal-btn .wpb-main { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+    /* 世界传送门按钮随当前语言显示单行文案 */
+    #world-portal-btn .wpb-main { display: flex; align-items: center; gap: 6px; }
     #world-portal-btn .wpb-icon { font-size: 16px; }
-    #world-portal-btn .wpb-en { font-size: 10px; opacity: 0.7; letter-spacing: 0.02em; }
 
     /* ===== UI 配置就绪前的防闪（FOUC）=====
        受「UI 控件管理」接管的常驻元素，在配置数据到达之前先隐身。
@@ -1281,6 +1234,7 @@
     body.ui-config-pending #btn-inventory,
     body.ui-config-pending #btn-language,
     body.ui-config-pending #world-portal-btn,
+    body.ui-config-pending #wi-fab,
     body.ui-config-pending #federation-teleport-btn,
     body.ui-config-pending #mobile-joystick,
     body.ui-config-pending #mobile-jump-btn,
@@ -1306,10 +1260,67 @@
   <canvas id="canvas"></canvas>
   <!-- 首屏加载遮罩「光之门户」：CSS/DOM 全部由该模块自注入（本文件已超 500 行，不在此加代码）。
        位置必须在旧 #loadingScreen 之前解析，首帧才直接是门户、不闪黑屏。 -->
-  <script src="js/loadingMask.js?v=6"></script>
+  <script src="js/loadingMask.js?v=7"></script>
   <!-- 操作指南延后显示闸门：解析期先把 #controls-hint 藏起来，等世界真有内容再显示
        （免遮档刷新时指南会压在一片空背景上，观感像"卡死"）。零侵入，只注入一条 CSS。 -->
-  <script src="js/controlsHintGate.js?v=1"></script>
+  <script src="js/controlsHintGate.js?v=20270101"></script>
+  <!-- 指南独立于 HUD，窄屏下方向键和世界按钮不会挡住滚动区。 -->
+  <div id="controls-hint" role="dialog" aria-labelledby="guide-title">
+    <header class="guide-header">
+      <h2 id="guide-title">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5Z"/></svg>
+        <span data-i18n="world.controls">操作指南</span>
+      </h2>
+      <div class="guide-modes">
+        <button type="button" aria-controls="guide-keys" aria-pressed="true" data-pt="键鼠">键鼠</button>
+        <button type="button" aria-controls="guide-touch" aria-pressed="false" data-pt="触屏">触屏</button>
+      </div>
+    </header>
+    <div class="guide-scroll">
+      <ul class="guide-grid" id="guide-keys">
+        <li><kbd>W A S D</kbd><span data-i18n="world.move">移动</span></li>
+        <li><kbd data-pt="鼠标拖动">鼠标拖动</kbd><span data-pt="转动视角">转动视角</span></li>
+        <li><kbd>Space</kbd><span data-i18n="world.jump">跳跃</span></li>
+        <li><kbd>Shift</kbd><span data-i18n="world.sprint">冲刺</span></li>
+        <li><kbd>C</kbd><span data-pt="第一/第三视角">第一/第三视角</span></li>
+        <li><kbd>F</kbd><span data-i18n="world.interact">交互</span></li>
+        <li><kbd>T</kbd><span data-pt="查看玩法">查看玩法</span></li>
+        <li><kbd data-pt="点击怪物">点击怪物</kbd><span data-pt="登录后攻击">登录后攻击</span></li>
+      </ul>
+      <ul class="guide-grid" id="guide-touch" hidden>
+        <li><kbd data-pt="方向盘">方向盘</kbd><span data-pt="移动与转向">移动与转向</span></li>
+        <li><kbd data-pt="滑动画面">滑动画面</kbd><span data-pt="转动视角">转动视角</span></li>
+        <li><kbd data-pt="跳跃键">跳跃键</kbd><span data-i18n="world.jump">跳跃</span></li>
+        <li><kbd data-pt="前进上滑">前进上滑</kbd><span data-i18n="world.sprint">冲刺</span></li>
+        <li><kbd data-pt="视角键">视角键</kbd><span data-i18n="world.switchView">切换视角</span></li>
+        <li><kbd data-pt="点击怪物">点击怪物</kbd><span data-pt="登录后攻击">登录后攻击</span></li>
+      </ul>
+
+      <!-- 标题和介绍由 seoHtmlInjector 注入，独立的接入链接在静态回退时也可读取。 -->
+      <section class="wi-block" id="world-intro" aria-label="关于这个世界">
+        <h1 class="wi-title">创世虚拟世界 · 自部署的 3D 世界，AI 作品传上来就能玩</h1>
+        <p class="wi-desc">创世 Genesis 是一个可以部署在自己服务器上的 3D 虚拟世界平台：浏览器打开就能逛，电脑、手机、平板、XR 都支持。用 AI 生成的 3D 场景或互动作品，一个 zip 上传即上线——账号登录、角色身份、云存档、排行榜、在线人数、奖励和传送全部自动获得，作品不用写后端。世界之间可握手互联，数据完全归你；AI Agent 也能通过开放协议与 MCP 直接走进世界。仓库与接入规范见 GitHub。</p>
+      </section>
+      <a class="guide-mcp" href="/agents/#mcp" target="_blank" rel="noopener">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="13" rx="4"/><path d="M12 7V3H9M1.5 12v3m21-3v3M9 12v2m6-2v2M10 17h4"/></svg>
+        <span><strong data-pt="MCP 接入指南">MCP 接入指南</strong>
+          <span data-pt="让 AI 观察、行走和对话。站长授权后，还能搭建场景、发布任务。">让 AI 观察、行走和对话。站长授权后，还能搭建场景、发布任务。</span>
+        </span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg>
+      </a>
+      <nav class="guide-resources">
+        <a href="/llms.txt" target="_blank" rel="noopener" data-pt="AI 说明 · llms.txt">AI 说明 · llms.txt</a>
+        <a href="/.well-known/virtual-world-agent.json" target="_blank" rel="noopener" data-pt="发现文档">发现文档</a>
+        <a href="https://github.com/miduo100/3d-virtual-world" target="_blank" rel="noopener" data-pt="GitHub 仓库">GitHub 仓库</a>
+        <a href="/agents/#source" target="_blank" rel="noopener" data-pt="下载与克隆">下载与克隆</a>
+      </nav>
+    </div>
+    <footer class="guide-footer">
+      <button type="button" id="close-controls-hint" data-i18n="world.startGame">知道了</button>
+      <a href="/agents/" target="_blank" rel="noopener" data-pt="让你的 AI 走进这个世界">让你的 AI 走进这个世界</a>
+      <!-- SITE_FILINGS -->
+    </footer>
+  </div>
   <div id="ui-overlay">
     <!-- Health Bar -->
     <!-- 血条：默认隐藏（后台 UI 控件管理里当前配的是隐藏），
@@ -1322,6 +1333,7 @@
     <div id="monster-head-hud">
       <div class="mhud-name">怪物</div>
       <div class="mhud-bar-bg"><div class="mhud-bar-fill"></div></div>
+      <div class="mhud-info"><span class="mhud-hp"></span><span class="mhud-time" hidden></span></div>
     </div>
 
     <!-- Minimap -->
@@ -1419,7 +1431,7 @@
       align-items: center;
       justify-content: center;
       line-height: 1.25;
-    " data-i18n-title="world.openPortalManager" title="打开传送门管理"><span class="wpb-main"><span class="wpb-icon">🌀</span><span>世界传送门</span></span><span class="wpb-en">World Portal</span></button>
+    " data-i18n-title="world.openPortalManager" title="打开传送门管理"><span class="wpb-main"><span class="wpb-icon">🌀</span><span data-pt="世界传送门">世界传送门</span></span></button>
 
 
 
@@ -1433,93 +1445,16 @@
       <div class="loading-spinner"></div>
     </div>
 
-    <!-- Controls Hint -->
-    <div id="controls-hint" style="
-      position: fixed;
-      top: 50%;
-      left: 50%;
-      transform: translate(-50%, -50%);
-      background: rgba(0, 0, 0, 0.7);
-      color: #00ff00;
-      border: 2px solid #00ff00;
-      text-align: center;
-      font-family: 'Courier New', monospace;
-      z-index: 999;
-      border-radius: 10px;
-      max-width: 520px;
-      width: 90%;
-      max-height: 90vh;
-      padding: 20px 24px;
-      box-sizing: border-box;
-      display: flex;
-      flex-direction: column;
-    ">
-      <div style="font-size: 20px; margin-bottom: 14px; font-weight: bold; flex-shrink: 0;" data-i18n="world.controls">🎮 操作指南</div>
-      <div style="display: flex; flex-wrap: wrap; gap: 12px 28px; text-align: left; font-size: 13px; line-height: 1.6; margin-bottom: 16px; overflow-y: auto; align-content: flex-start;">
-        <div>
-          <div style="color: #ffff00; font-weight: bold; margin-bottom: 4px;" data-i18n="world.firstPerson">📷 第一视角</div>
-          <div>WASD - <span data-i18n="world.move">移动</span></div>
-          <div><span data-i18n="world.mouseLabel">鼠标</span> - <span data-i18n="world.mouse">转向</span></div>
-        </div>
-        <div>
-          <div style="color: #ffff00; font-weight: bold; margin-bottom: 4px;" data-i18n="world.thirdPerson">👤 第三视角</div>
-          <div>W/S - <span data-i18n="world.forward">前</span>/<span data-i18n="world.backward">后</span></div>
-          <div>A/D - <span data-i18n="world.left">左</span>/<span data-i18n="world.right">右</span></div>
-          <div><span data-i18n="world.mouseLabel">鼠标</span> - <span data-i18n="world.rotate360">360°旋转</span></div>
-        </div>
-        <div>
-          <div style="color: #ff6666; font-weight: bold; margin-bottom: 4px;" data-i18n="world.combat">⚔️ 战斗</div>
-          <div><span data-i18n="world.touchAttack">触摸攻击</span></div>
-        </div>
-        <div>
-          <div style="color: #66ffff; font-weight: bold; margin-bottom: 4px;" data-i18n="world.other">🔧 其他</div>
-          <div>Space - <span data-i18n="world.jump">跳跃</span></div>
-          <div>Shift - <span data-i18n="world.sprint">冲刺</span></div>
-          <div>C - <span data-i18n="world.switchView">切换视角</span></div>
-          <div>F - <span data-i18n="world.interact">交互</span></div>
-          <div><span data-i18n="world.autoLevelView">视角自动回到水平位置</span></div>
-        </div>
-
-        <!-- AI 访客摘要：内容由**服务端注入**（src/services/seoHtmlInjector.js），
-             数据源是后台「🔍 SEO TDK 配置」(seo_title / seo_description / seo_keywords)。
-             这里是**兜底文案**，仅当服务端注入失败（回退静态文件）时才被看到；
-             要改内容请去后台配置：改一次，head 的 meta 与本区块同时生效。
-             放在首屏「操作指南」里的原因：AI 爬虫不执行 JS，静态正文里必须有"这个世界是什么"，
-             而对真人来说是打开页面顺带一眼的介绍，点「开始体验」后随弹窗一起消失。
-             ⚠️ 别改成默认 display:none；也别加 data-i18n（会被多语言替换覆盖）。 -->
-        <section class="wi-block" id="world-intro" aria-label="关于这个世界">
-          <h1 class="wi-title">🌍 创世虚拟世界 · 自部署的 3D 世界，AI 作品传上来就能玩</h1>
-          <p class="wi-desc">创世 Genesis 是一个可以部署在自己服务器上的 3D 虚拟世界平台：浏览器打开就能逛，电脑、手机、平板、XR 都支持。用 AI 生成的 3D 场景或互动作品，一个 zip 上传即上线——账号登录、角色身份、云存档、排行榜、在线人数、奖励和传送全部自动获得，作品不用写后端。世界之间可握手互联，数据完全归你；AI Agent 也能通过开放协议与 MCP 直接走进世界。仓库与接入规范见 GitHub。</p>
-          <p class="wi-meta">主题：3D虚拟世界 · 自部署 · AI作品托管 · 3D场景 · 互动作品 · AI Agent · MCP · Three.js · WebSocket · 联邦传送</p>
-          <p class="wi-meta">入口：<a href="/agents/">AI 接入说明</a> · <a href="/llms.txt">llms.txt</a> · <a href="/.well-known/virtual-world-agent.json">发现文档</a> · <a href="https://github.com/miduo100/3d-virtual-world">GitHub 仓库</a></p>
-        </section>
-      </div>
-      <button id="close-controls-hint" style="
-        padding: 8px 30px;
-        background: #00ff00;
-        color: #000;
-        border: none;
-        border-radius: 5px;
-        font-weight: bold;
-        cursor: pointer;
-        font-size: 14px;
-        flex-shrink: 0;
-        margin-top: auto;
-      " data-i18n="world.startGame">知道了</button>
-      <!-- AI 爬虫入口（静态标签，无脚本/无事件）：让爬虫能顺链接爬到 /agents/ -->
-      <a href="/agents/" style="display:block; margin-top:14px; flex-shrink:0; font-size:12px; color:#00cccc; text-decoration:none;">For AI Agents · 让你的 AI 走进这个世界</a>
-    </div>
-
     <!-- Debug Panel -->
     <div id="debug-panel" class="debug-panel">
       <div class="debug-panel-box">
-        <span class="debug-label">当前坐标</span>
+        <span class="debug-label" data-pt="当前坐标">当前坐标</span>
         <span class="debug-coords">
           <span class="coord-axis axis-x" id="coord-x">X:0</span>
           <span class="coord-axis axis-y" id="coord-y">Y:0</span>
           <span class="coord-axis axis-z" id="coord-z">Z:0</span>
         </span>
-        <button id="copy-coords-btn" class="debug-copy-btn" title="点击复制坐标到剪贴板">📋 复制</button>
+        <button id="copy-coords-btn" class="debug-copy-btn" data-pt="📋 复制" data-pt-title="点击复制坐标到剪贴板" title="点击复制坐标到剪贴板">📋 复制</button>
       </div>
     </div>
 
@@ -1549,7 +1484,7 @@
       ">
         <div style="font-size: 28px; margin-bottom: 20px; font-weight: bold;" data-i18n="world.exitPrompt">⚠️ 退出提示</div>
         <div style="font-size: 16px; margin-bottom: 30px; line-height: 1.6;">
-          确定要退出<strong style="color: #ffff00;">米多虚拟空间</strong>吗？<br>
+          <span data-pt="确定要退出米多虚拟空间吗？">确定要退出米多虚拟空间吗？</span><br>
           <span data-i18n="world.exitHint">您可以前往个人资料界面修改信息</span>
         </div>
         <div style="display: flex; gap: 20px; justify-content: center;">
@@ -1582,7 +1517,7 @@
     <!-- Profile Settings Page（双栏设置页 · 2026-11-15 样式重做，功能与 id 保持原样） -->
     <div id="profile-page">
       <div class="pf-panel">
-        <button type="button" class="pf-close" id="profile-close-btn" title="关闭" aria-label="关闭">✕</button>
+        <button type="button" class="pf-close" id="profile-close-btn" data-pt-title="关闭" data-pt-aria-label="关闭" title="关闭" aria-label="关闭">✕</button>
 
         <aside class="pf-side">
           <div class="pf-id">
@@ -1613,6 +1548,10 @@
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10h4M7 14h7"/></svg>
               <span data-i18n="world.pfNavAccount">账号信息</span>
             </button>
+            <button type="button" data-page="3">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="17" rx="4.6" ry="3.4"/><circle cx="6" cy="12.5" r="1.7"/><circle cx="10.8" cy="9.6" r="1.7"/><circle cx="16" cy="9.6" r="1.7"/><circle cx="20" cy="12.8" r="1.7"/></svg>
+              <span data-i18n="world.pfMyPets">我的宠物</span>
+            </button>
           </nav>
 
           <div class="pf-side-foot">
@@ -1631,6 +1570,8 @@
               <p class="pf-t1" data-i18n="world.pfBasicSub">这些信息会展示给同一个世界的其他玩家</p>
               <h2 class="pf-t2" data-i18n="world.pfNavAccount">账号信息</h2>
               <p class="pf-t2" data-i18n="world.pfAccountSub">邮箱与账号标识，仅自己可见</p>
+              <h2 class="pf-t3" data-i18n="world.pfMyPets">我的宠物</h2>
+              <p class="pf-t3" data-i18n="world.pfMyPetsSub">审核通过后会出现在世界里（照片先上线，模型建好后升级成 3D）</p>
             </div>
             <button type="button" id="save-profile-btn" class="pf-save is-hidden">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
@@ -1694,6 +1635,16 @@
                     <dd data-i18n="world.midoVirtualSpace">米多虚拟空间</dd>
                   </div>
                 </dl>
+              </section>
+
+              <!-- 页 3 · 我的宠物（内容由 petCenter.js 注入） -->
+              <section class="pf-page" data-page="3">
+                <label style="display:flex;align-items:center;gap:12px;margin-bottom:14px;font-size:14px">
+                  <span data-i18n="world.petSoundVolume">宠物音量</span>
+                  <input id="pet-sfx-volume" type="range" min="0" max="100" step="1" style="min-width:60px;flex:1;accent-color:#30bd9a">
+                  <output id="pet-sfx-level" for="pet-sfx-volume" style="min-width:3em;text-align:right"></output>
+                </label>
+                <div id="pet-center-root"></div>
               </section>
             </form>
           </div>
@@ -1958,9 +1909,13 @@
   </div>
 
   <!-- Three.js 核心库 - 本地加载 -->
-  <script src="i18n/i18n.js"></script>
+  <script src="i18n/i18n.js?v=3"></script>
+  <script src="i18n/adminLocale.js?v=1"></script>
+  <script src="i18n/content.js?v=2"></script>
+  <script src="i18n/player.js?v=20270101guide2"></script>
+  <script src="js/portalLocale.js?v=2"></script>
   <!-- WebGL2 能力检测与友好降级（r163 起不再支持 WebGL1，旧设备全屏提示；须先于 three 加载以便 window.stop 省流量） -->
-  <script src="js/webgl2Guard.js?v=185"></script>
+  <script src="js/webgl2Guard.js?v=186"></script>
   <script src="js/lib/three.min.js?v=185"></script>
   <!-- 缩放 Gizmo 增强（世界内管理员编辑）：默认等比缩放，按住 Shift = 单轴 -->
   <script src="js/transformGizmoEnhance.js?v=3"></script>
@@ -1973,21 +1928,21 @@
   <script src="js/lib/TransformControls.js?v=185"></script>
   
   <!-- 直接加载JS源文件（开发模式，无需打包） -->
-  <script src="js/config.js?v=34"></script>
+  <script src="js/config.js?v=35"></script>
   <!-- 资产地址协议修正（只做 http:// → https:// 的前缀替换，规避 Mixed Content） -->
   <script src="js/assetProtocolFix.js?v=1"></script>
   <!-- 登录过期弹窗（token 失效时页面内重登，api.js 自动重试原请求） -->
-  <script src="js/authPrompt.js?v=3"></script>
-  <script src="js/api.js?v=2"></script>
+  <script src="js/authPrompt.js?v=5"></script>
+  <script src="js/api.js?v=3"></script>
   <script src="js/geometryTemplates.js"></script>
-  <script src="js/geometryRenderer.js"></script>
+  <script src="js/geometryRenderer.js?v=4"></script>
   <script src="js/modelCacheDB.js"></script>
-  <script src="js/model-detector.js?v=1"></script>
+  <script src="js/model-detector.js?v=2"></script>
   
   <!-- 骨骼平台适配器 + 动画重定向 -->
   <script src="js/bone-platforms-config.js"></script>
   <script src="js/bone-platforms-adapter.js"></script>
-  <script src="js/anim-retarget-helper.js"></script>
+  <script src="js/anim-retarget-helper.js?v=2"></script>
   <!-- 畸形双骨骼链修复（GLTFLoader 去重后缀导致 SkinnedMesh 绑到副本链） -->
   <script src="js/duplicateBoneChainFixer.js"></script>
   <!-- 动作库动画骨骼约定托底补偿（模型 rest 约定与 Mixamo 动作库不一致时自动补偿） -->
@@ -1998,22 +1953,23 @@
   <script src="js/bonePhysicsConfig.js"></script>
   <!-- 骨骼物理引擎（Dynamic Bone 风格，头发/尾巴/裙子等跟随移动飘动） -->
   <script src="js/bone-physics.js"></script>
-  <script src="js/modules/remote-model-guard.js"></script>
+  <script src="js/modules/remote-model-guard.js?v=2"></script>
   <script src="js/self-contained-char.js"></script>
   <script src="js/modules/remote-anim-guard.js"></script>
-  <script src="js/modules/passwordRecovery.js"></script>
+  <script src="js/modules/passwordRecovery.js?v=1"></script>
   <script src="js/coordFormat.js"></script>
   <script src="js/bgThrottle.js?v=1"></script>
   <script src="js/entitySleepManager.js?v=1"></script>
-  <!-- 【2026-09-08 卡顿治理】灯池降容 8 盏 + 空闲期预绘制扫掠器 + 面向优先加载 -->
-  <script src="js/lightPool.js?v=2"></script>
-  <script src="js/preloadSweeper.js?v=3"></script>
+  <!-- 场景流式加载共用逐帧预算，合批材质预热只在首屏和空闲时运行 -->
+  <script src="js/lightPool.js?v=3"></script>
+  <script src="js/worldFrameBudget.js?v=4"></script>
+  <script src="js/preloadSweeper.js?v=9"></script>
   <script src="js/loadFacing.js?v=1"></script>
-  <script src="js/geometryBatcher.js?v=4"></script>
-  <script src="js/capsuleCollision.js?v=13"></script>
+  <script src="js/geometryBatcher.js?v=7"></script>
+  <script src="js/capsuleCollision.js?v=14"></script>
   <!-- 【2026-09-08 会话2】GLB 解析 Worker 客户端（worker 内 parse，主线程零停顿） -->
   <script src="js/gltfWorkerClient.js?v=6"></script>
-  <script src="js/loadingProgress.js?v=8"></script>
+  <script src="js/loadingProgress.js?v=9"></script>
   <script src="js/skyPresets.js?v=1"></script>
   <script src="js/skyManager.js?v=9"></script>
   <!-- 地形系统（地形=地块：多块地形各有位置/面积/基准高度；无地形处玩家按 -Y 一直下落） -->
@@ -2021,19 +1977,26 @@
   <script src="js/terrain/terrainHeight.js?v=8"></script>
   <script src="js/terrain/terrainChunk.js?v=2"></script>
   <script src="js/terrain/terrainSystem.js?v=6"></script>
-  <script src="js/world.js?v=40"></script>
+  <script src="js/worldLoadScheduler.js?v=3"></script>
+  <script src="js/monsterVisuals.js?v=3"></script>
+  <script src="js/weatherSurfaces.js?v=1"></script>
+  <script src="js/worldPrecipitation.js?v=1"></script>
+  <script src="js/saberVisual.js?v=1"></script>
+  <script src="js/saberFX.js?v=1"></script>
+  <script src="js/world.js?v=59"></script>
   <!-- 【2026-11-13】世界 NPC 动作：从外部接管 _bakeSkinsToStatic，角色不再被去蒙皮并播 Idle。
        不改 world.js；删本行 + js/npcAnimator.js 即可完全回退。 -->
-  <script src="js/npcAnimator.js?v=7"></script>
+  <script src="js/npcAnimator.js?v=8"></script>
   <script src="js/worldObjectBounds.js?v=3"></script>
-  <script src="js/placeholderField.js?v=7"></script>
+  <script src="js/placeholderField.js?v=14"></script>
   <!-- 【2026-10-22】加载期着色器程序预热闸门：把"首次绘制同步建程序"摊到每帧 1 个对象，
        消除加载期转视角/走动时 2~3 秒的画面冻结（原 prewarmGate/compileBudget 丢失后重建） -->
   <script src="js/loadingPrewarm.js?v=1"></script>
-  <script src="js/worldTextureOptimizer.js"></script>
-  <script src="js/worldLodAssets.js?v=9"></script>
-  <script src="js/worldInstanceMerger_v2.js?v=15"></script>
-  <script src="js/worldLodStandalone.js?v=7"></script>
+  <script src="js/worldTextureOptimizer.js?v=7"></script>
+  <script src="js/worldLodAssets.js?v=11"></script>
+  <script src="js/worldLoadCost.js?v=1"></script>
+  <script src="js/worldInstanceMerger_v2.js?v=18"></script>
+  <script src="js/worldLodStandalone.js?v=10"></script>
   <script>if (window.WorldLodAssets) window.WorldLodAssets.fetchEnabled();</script>
   <!-- frameBudgetScheduler.js 引用移除：该文件从未存在（git 历史为空），每次加载 404 -->
   <script src="js/worldLoadingOptimizer.js?v=2"></script>
@@ -2042,62 +2005,75 @@
   <script src="js/worldReadyGate.js?v=2"></script>
   <!-- 【首屏丝滑化 Step3 + 二期B】同模板多玩家复用（解析/显存 N→1，miss 走 Worker）+ 玩家模型调度（就绪放行/视野过滤/让路） -->
   <script src="js/gltfTemplateCache.js?v=2"></script>
-  <script src="js/playerModelScheduler.js?v=4"></script>
-  <script src="js/gaussianSplatLoader.js"></script>
-  <script src="js/gaussianSplatRenderer.js"></script>
-  <script src="js/world3dgs.js?v=2"></script>
+  <script src="js/playerModelScheduler.js?v=5"></script>
+  <script src="js/gaussianSplatLoader.js?v=5"></script>
+  <script src="js/gaussianSplatRenderer.js?v=5"></script>
+  <script src="js/world3dgs.js?v=6"></script>
   <script src="js/threejsCompatibility.js"></script>
-  <script src="js/threejsCodeNormalizer.js"></script>
-  <script src="js/threejsIssueRegistry.js?v=4"></script>
-  <script src="js/threejsWorldSanitizer.js?v=185fix3"></script>
-  <script src="js/threejsCodeRunner.js?v=1"></script>
+  <script src="js/threejsCodeNormalizer.js?v=ts4"></script>
+  <script src="js/threejsIssueRegistry.js?v=5"></script>
+  <script src="js/threejsWorldSanitizer.js?v=185fix4"></script>
+  <script src="js/threejsCodeRunner.js?v=2"></script>
   <script src="js/customConfigRegistry.js?v=3"></script>
   <script src="js/modelSurface.js?v=2"></script>
   <script src="js/modelLighting.js?v=8"></script>
   <script src="js/modelHaloField.js?v=2"></script>
   <script src="js/customConfigApplier.js?v=9"></script>
+  <script src="js/worldBuilderEffects.js?v=1"></script>
   <script src="js/galleryRenderer.js?v=1"></script>
   <script src="js/debug_controls.js"></script>
   
-  <script src="js/player.js?v=32"></script><!-- v32：游客放行加后台总开关 allow_guest_teleport 门闩；v31：游客放行所有传送门（local 前端瞬移 / remote 直跳目标主页 / scene·广告位放行）；v29：前进键上拉加速（dpad.sprint ×3）；v28：修复第一人称视角拽回+双指滑屏吸收；v27：十字方向键按钮语义 -->
-  <script src="js/voice.js?v=2"></script>
-  <script src="js/websocket.js?v=11"></script>
+  <script src="js/player.js?v=40"></script><!-- v32：游客放行加后台总开关 allow_guest_teleport 门闩；v31：游客放行所有传送门（local 前端瞬移 / remote 直跳目标主页 / scene·广告位放行）；v29：前进键上拉加速（dpad.sprint ×3）；v28：修复第一人称视角拽回+双指滑屏吸收；v27：十字方向键按钮语义 -->
+  <script src="js/voice.js?v=3"></script>
+  <script src="js/websocket.js?v=16"></script>
   <script src="js/wsPresenceGuard.js?v=1"></script>
   <script src="js/agentPositionSmoother.js?v=4"></script>
-  <script src="js/ui.js?v=1"></script>
-  <script src="js/portalManager.js?v=9"></script><!-- v9：面板「传送/坐标传送」按后台 allow_guest_teleport 开关放行游客 -->
-  <script src="js/mobileControls.js?v=7"></script><!-- v7：加速线·盘外标注（「加速」字+触发线在盘外 2.0R，仅按住前进键显示，i18n 文案）；v6：盘内 ⚡ 虚线（已下线）；v4：十字按钮语义 -->
+  <script src="js/ui.js?v=2"></script>
+  <script src="js/portalManager.js?v=10"></script><!-- v9：面板「传送/坐标传送」按后台 allow_guest_teleport 开关放行游客 -->
+  <script src="js/mobileDpad.js?v=20261231b"></script>
+  <script src="js/mobileControls.js?v=20261231b"></script>
   <script src="js/buildingCopyLoader.js?v=1"></script>
-  <script src="js/buildingCollisionToggle.js?v=3"></script>
-  <script src="js/buildingManager.js?v=8"></script>
+  <script src="js/buildingCollisionToggle.js?v=5"></script>
+  <script src="js/buildingManager.js?v=11"></script>
+  <script src="js/worldMcpEntry.js?v=1"></script>
   <script src="js/adminFlyToggle.js?v=12"></script>
-  <script src="js/worldTeleportLanding.js?v=2"></script><!-- 传送落地门控：必须排在 adminFlyToggle 之后，包装在最外层 -->
-  <script src="js/adminSelectionOutline.js?v=2"></script>
+  <script src="js/worldTeleportLanding.js?v=3"></script><!-- 传送落地门控：必须排在 adminFlyToggle 之后，包装在最外层 -->
+  <script src="js/adminSelectionOutline.js?v=3"></script>
   <script src="js/adminModelLightingBus.js?v=1"></script>
   <script src="js/adminModelLightingHandles.js?v=2"></script>
   <script src="js/adminModelLightingFloat.js?v=3"></script>
   <script src="js/adminModelLightingTool.js?v=6"></script>
   <script src="js/adminModelSurfacePick.js?v=4"></script>
   <script src="js/adminModelPartDelete.js?v=1"></script>
-  <script src="js/adminModelLightingPanel.js?v=14"></script>
-  <script src="js/soundFederation.js?v=1"></script>
-  <script src="js/fedTemplateArrival.js?v=1"></script>
-  <script src="js/federationUI.js?v=7"></script><!-- v7：修复联邦面板传送落地原点（playerPosition 改读 window.player；无门传送 position 传 null 走出生点模式） -->
+  <script src="js/adminModelLightingPanel.js?v=15"></script>
+  <script src="js/soundFederation.js?v=2"></script>
+  <script src="js/fedTemplateArrival.js?v=2"></script>
+  <script src="js/federationUI.js?v=20261231b"></script><!-- v7：修复联邦面板传送落地原点（playerPosition 改读 window.player；无门传送 position 传 null 走出生点模式） -->
 
   <script src="js/audioSynth.js?v=2"></script>
-  <script src="js/soundManager.js?v=4"></script>
+  <script src="js/genesisSounds.js?v=1"></script>
+  <script src="js/foleyPlayback.js?v=1"></script>
+  <script src="js/soundManager.js?v=6"></script>
+  <script src="js/characterFoley.js?v=1"></script>
+  <script src="js/petAudio.js?v=2"></script>
   <script src="js/soundRuntime.js?v=1"></script>
-  <script src="js/soundAmbience.js?v=6"></script>
+  <script src="js/soundAmbience.js?v=7"></script>
   <script src="js/soundMusicRuntime.js?v=1"></script><!-- 进世界自动播放的背景音 -->
   <script src="js/skillManager.js"></script>
-  <script src="js/skillHUD.js?v=2"></script>
-  <script src="js/chatBubbles.js?v=4"></script>
-  <script src="js/nearbyChat.js?v=6"></script>
-  <script src="js/worldFeedPanel.js?v=1"></script><!-- 左侧半隐藏「世界动态」字幕：静止 6 行无框，悬停显形可滚 20 条 -->
-  <script src="js/worldInteractions.js?v=3"></script><!-- Phase 6: 真人玩法交互（F键互动/任务/活动/兑换；v2 与操作指南对齐） -->
-  <script src="js/worldDoors.js?v=3"></script><!-- 🚪 门的开关（按 E 开门/关门，状态持久化 + 附近玩家同步） -->
-  <script src="js/voiceChat.js?v=2"></script>
-  <script src="js/uiControlManager.js?v=4"></script>
+  <script src="js/skillHUD.js?v=20261231b"></script>
+  <script src="js/chatBubbles.js?v=5"></script>
+  <script src="js/nearbyChat.js?v=7"></script>
+  <script src="js/worldFeedPanel.js?v=2"></script><!-- 左侧半隐藏「世界动态」字幕：静止 6 行无框，悬停显形可滚 20 条 -->
+  <script src="js/worldInteractions.js?v=20261231d"></script><!-- 玩法面板、任务追踪和 F 键交互 -->
+  <script src="js/worldDoors.js?v=4"></script><!-- 🚪 门的开关（按 E 开门/关门，状态持久化 + 附近玩家同步） -->
+  <script src="js/npcStudio/people.js?v=1"></script>
+  <script src="js/npcStudio/bot.js?v=1"></script>
+  <script src="js/npcStudio/keeper.js?v=1"></script>
+  <script src="js/npcStudio/catalog.js?v=1"></script>
+  <script src="js/worldCustomNpcs.js?v=4"></script>
+  <script src="js/voiceChat.js?v=4"></script>
+  <script src="js/uiButtonTheme.js?v=20261231b"></script>
+  <script src="js/uiControlManager.js?v=20261231b"></script>
   <!-- 兜底：若 uiControlManager 没能加载或执行（脚本 404 / 报错），
        3 秒后也要解除防闪遮罩，避免整个 HUD 永久隐形 -->
   <script>
@@ -2105,14 +2081,17 @@
       if (document.body) document.body.classList.remove('ui-config-pending');
     }, 3000);
   </script>
-  <script src="js/main.js?v=13"></script><!-- v13：启动读取后台 allow_guest_teleport 开关存入 GAME_STATE； v10：federatedInventoryApiUrl 语义注释（上一跳签发世界，非家园世界）；v9：联邦角色「引用式」到达（templateRef → 回源拉取）＋联邦到达时跳过本地模板 API 覆盖；v8：force-refresh（落地坐标逻辑此前因 main.js 未部署而未生效）；v7：跨世界落地坐标（读 sessionStorage.teleportArrival 覆盖出生点）；v6：addPortal 透传目标世界；v5：触摸转向移交 mobileControls；v4：初始化改在 DOMContentLoaded -->
-  <script src="js/sceneHostOverlay.js?v=1"></script><!-- AI 场景门：主世界点门 页内覆盖进场景（退出回原位） -->
+  <script src="js/main.js?v=22"></script><!-- v13：启动读取后台 allow_guest_teleport 开关存入 GAME_STATE； v10：federatedInventoryApiUrl 语义注释（上一跳签发世界，非家园世界）；v9：联邦角色「引用式」到达（templateRef → 回源拉取）＋联邦到达时跳过本地模板 API 覆盖；v8：force-refresh（落地坐标逻辑此前因 main.js 未部署而未生效）；v7：跨世界落地坐标（读 sessionStorage.teleportArrival 覆盖出生点）；v6：addPortal 透传目标世界；v5：触摸转向移交 mobileControls；v4：初始化改在 DOMContentLoaded -->
+  <script src="js/sceneHostOverlay.js?v=2"></script><!-- AI 场景门：主世界点门 页内覆盖进场景（退出回原位） -->
   <script src="js/worldGroundSync.js"></script>
-  <script src="js/worldRealtimeObjects.js?v=1"></script><!-- 🔨 MCP 搭建：WS WORLD_OBJECTS_CHANGED 防抖重拉（旁路，不改 world.js） -->
-  <script src="js/worldPickups.js?v=1"></script><!-- 📍 主世界定时发放拾取物（光柱渲染 + 走近自动拾取；旁路，不改 world.js） -->
-  <script src="js/editorTakePoint.js?v=3"></script><!-- 🔨 MCP 搭建：管理态点地面取 (x,z) 坐标（v3：世界页管理员 role=admin 也显示） -->
-  <script src="js/worldViewBeacon.js?v=3"></script><!-- 👁 MCP 搭建：视角信标上报（v2：世界页管理员 role=admin 上报） -->
-  <script src="js/worldViewShot.js?v=3"></script><!-- 📸 MCP 搭建：截图上报（v3：Agent 主动取证 BUILDER_CAPTURE_REQUEST 自动截图） -->
+  <script src="js/worldRealtimeObjects.js?v=3"></script><!-- 🔨 MCP 搭建：WS WORLD_OBJECTS_CHANGED 防抖重拉（旁路，不改 world.js） -->
+  <script src="js/worldPickups.js?v=2"></script><!-- 📍 主世界定时发放拾取物（光柱渲染 + 走近自动拾取；旁路，不改 world.js） -->
+  <!-- MCP 搭建工具只对当前世界页已验证的管理员开放 -->
+  <script src="js/editorTakePoint.js?v=4"></script>
+  <script src="js/worldViewBeacon.js?v=4"></script>
+  <script src="js/worldViewShot.js?v=5"></script>
+  <script src="js/petCenter.js?v=9"></script><!-- 🐾 公共宠物空间：个人中心「我的宠物」+ 上传表单 + 后台微信二维码弹层（v6） -->
+  <script src="js/worldPets.js?v=19"></script><!-- 🐾 公共宠物空间：主世界宠物渲染 + 行为阶段轮播（旁路，不改 world.js；v13 模型多段动画：快走 Run / 慢走 Walk / 待机 Idle / 停下随机变体 Lounge·Lie down·Arch） -->
   
   <!-- 国际化语言初始化 -->
   <script>
@@ -2125,40 +2104,12 @@
         translatePage();
       });
 
-      // 监听 WebSocket 语言切换消息（后台管理员切换时实时同步）
-      const origWsOnMessage = window.wsClient && window.wsClient.onmessage;
-      const handleWsMessage = function(event) {
-        try {
-          const data = JSON.parse(event.data);
-          if (data.type === 'LANGUAGE_CHANGE') {
-            console.log('[i18n] 收到语言切换广播:', data.payload.language);
-            window.i18n.setLocaleLocal(data.payload.language).then(function() {
-              translatePage();
-            });
-          }
-        } catch (e) { /* ignore non-JSON messages */ }
-        // 调用原始处理
-        if (typeof origWsOnMessage === 'function') {
-          origWsOnMessage(event);
-        }
-      };
-      
-      // 延迟绑定 WebSocket 监听（wsClient 可能在后续初始化）
-      var checkWsInterval = setInterval(function() {
-        if (window.wsClient) {
-          window.wsClient.onmessage = handleWsMessage;
-          clearInterval(checkWsInterval);
-        }
-      }, 500);
-      // 10秒后停止检查
-      setTimeout(function() { clearInterval(checkWsInterval); }, 10000);
-      
-      // 语言按钮点击：在当前语言间切换
+      // 用户语言独立于站点默认值，切换成功后由 onLocaleChange 更新已打开的界面。
       document.getElementById('btn-language').onclick = async function() {
-        var newLocale = window.i18n.getCurrentLocale() === 'zh-CN' ? 'en-US' : 'zh-CN';
-        // 前端玩家只能本地切换（不影响其他用户）
-        await window.i18n.setLocaleLocal(newLocale);
-        translatePage();
+        const newLocale = window.i18n.getCurrentLocale() === 'zh-CN' ? 'en-US' : 'zh-CN';
+        if (!await window.i18n.setLocaleLocal(newLocale)) {
+          window.UI?.showNotification?.('🌐', newLocale === 'en-US' ? '英文语言包暂时不可用' : 'Chinese language pack unavailable');
+        }
       };
 
       /**

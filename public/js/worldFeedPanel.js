@@ -213,7 +213,7 @@
     const head = document.createElement('div');
     head.className = 'wfp-head';
     const title = document.createElement('span');
-    title.textContent = '世界动态';
+    PlayerText.bind(title, '世界动态');
     headCountEl = document.createElement('span');
     headCountEl.className = 'wfp-count';
     head.appendChild(title);
@@ -229,7 +229,7 @@
     onlyBtn = document.createElement('button');
     onlyBtn.className = 'wfp-onlyai';
     onlyBtn.type = 'button';
-    onlyBtn.textContent = '仅 AI';
+    PlayerText.bind(onlyBtn, '仅 AI');
     onlyBtn.addEventListener('click', function (e) {
       e.stopPropagation();
       onlyAI = !onlyAI;
@@ -332,10 +332,10 @@
     const t = new Date(at).getTime();
     if (!Number.isFinite(t)) return '';
     const diff = Date.now() - t;
-    if (diff < 60e3) return '刚刚';
-    if (diff < 3600e3) return Math.floor(diff / 60e3) + '分前';
-    if (diff < 86400e3) return Math.floor(diff / 3600e3) + '时前';
-    if (diff < 172800e3) return '昨天';
+    if (diff < 60e3) return PlayerText.t("刚刚");
+    if (diff < 3600e3) return Math.floor(diff / 60e3) + PlayerText.t("分前");
+    if (diff < 86400e3) return Math.floor(diff / 3600e3) + PlayerText.t("时前");
+    if (diff < 172800e3) return PlayerText.t("昨天");
     const d = new Date(t);
     const mm = String(d.getMonth() + 1).padStart(2, '0');
     const dd = String(d.getDate()).padStart(2, '0');
@@ -358,13 +358,21 @@
 
     const n = document.createElement('span');
     n.className = 'wfp-n' + (it.actorType === 'agent' && it.kind === 'chat' ? ' wfp-agent' : '');
-    n.textContent = it.actorName || '';
-    n.title = it.actorName || '';
+    n.textContent = it.actorType === 'world' && it.actorName === '世界' ? PlayerText.t('世界') : it.actorName || '';
+    n.title = n.textContent;
 
     const m = document.createElement('span');
     m.className = 'wfp-m';
-    m.textContent = it.text || '';
-    m.title = it.text || '';
+    // Translate system events, keeping chat and names in their original language.
+    let body = it.text || '';
+    if (it.kind !== 'chat' || it.actorType === 'world') {
+      if (it.kind === 'build' && PlayerText.locale() === 'en-US') {
+        body = body.replace(/^新建了 /, 'Created ').replace(/^移除了 /, 'Removed ');
+      }
+      body = PlayerText.t(body);
+    }
+    m.textContent = body;
+    m.title = body;
 
     row.appendChild(t);
     row.appendChild(n);
@@ -416,6 +424,8 @@
     updateAnyOpen();
   }
 
+  window.addEventListener('genesis:locale', () => { render(true); renderSummary(); });
+
   function renderSummary() {
     if (!summary) return;
     const on = summary.online || { humans: 0, agents: 0 };
@@ -431,8 +441,8 @@
     }
     const lf = summary.lifetime || {};
     if (lifeEl) {
-      lifeEl.textContent = (lf.agentsEver || 0) + ' 个 AI 来过 · ' + (lf.agentsSpoke || 0) + ' 个发过言';
-      lifeEl.title = '累计到访：' + (lf.agentsEver || 0) + ' 个 AI、' + (lf.humansEver || 0) + ' 个真人';
+      lifeEl.textContent = (lf.agentsEver || 0) + ' ' + PlayerText.t("个 AI 来过") + ' · ' + (lf.agentsSpoke || 0) + ' ' + PlayerText.t("个发过言");
+      lifeEl.title = PlayerText.t("累计到访：") + (lf.agentsEver || 0) + ' ' + PlayerText.t("个 AI、") + (lf.humansEver || 0) + ' ' + PlayerText.t("个真人");
     }
   }
 

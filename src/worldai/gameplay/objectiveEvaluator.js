@@ -73,6 +73,7 @@ async function evaluate(o) {
   const actorId = String(o.actorId || '');
   const since = o.since || new Date(0);
   const minSeq = Number(o.minSeq) || 0;
+  const maxSeq = o.maxSeq ?? '9223372036854775807';
   const count = Math.max(1, Number(obj.count) || 1);
 
   // ── reach_region：事件（agent）或实时位置（human/兜底）落在区域内 ──
@@ -80,11 +81,11 @@ async function evaluate(o) {
     const ev = await query(
       `SELECT count(*)::int AS n FROM world_events
         WHERE type='entity_enter_region' AND actor_id=$1 AND target_id=$2
-          AND seq > $3 AND created_at >= $4`,
-      [actorId, String(obj.regionKey || obj.regionId || ''), minSeq, since]);
+          AND seq > $3 AND created_at >= $4 AND seq <= $5`,
+      [actorId, String(obj.regionKey || obj.regionId || ''), minSeq, since, maxSeq]);
     if (ev.rows[0].n >= count) return { ok: true, done: true, hits: ev.rows[0].n };
     const live = liveHumanPosition(actorId);
-    if (live && await inRegion(obj.regionKey || obj.regionId || '', live)) {
+    if (count === 1 && live && await inRegion(obj.regionKey || obj.regionId || '', live)) {
       return { ok: true, done: true, hits: Math.max(1, ev.rows[0].n) };
     }
     return { ok: true, done: false, hits: ev.rows[0].n };
@@ -96,14 +97,15 @@ async function evaluate(o) {
     const ev = await query(
       `SELECT x, z, count(*) OVER () ::int AS n FROM world_events
         WHERE actor_id=$1 AND seq > $2 AND created_at >= $3 AND x IS NOT NULL AND z IS NOT NULL
-          AND abs(x-$4) <= $5 AND abs(z-$6) <= $5
+          AND abs(x-$4) <= $5 AND abs(z-$6) <= $5 AND seq <= $7
+          AND (x-$4)*(x-$4) + (z-$6)*(z-$6) <= $5*$5
         ORDER BY seq DESC LIMIT 20`,
-      [actorId, minSeq, since, tx, radius, tz]);
+      [actorId, minSeq, since, tx, radius, tz, maxSeq]);
     if (ev.rows.some((r) => dist2d({ x: r.x, z: r.z }, { x: tx, z: tz }) <= radius)) {
       return { ok: true, done: true, hits: ev.rows[0].n };
     }
     const live = liveHumanPosition(actorId);
-    if (live && dist2d(live, { x: tx, z: tz }) <= radius) return { ok: true, done: true, hits: 1 };
+    if (count === 1 && live && dist2d(live, { x: tx, z: tz }) <= radius) return { ok: true, done: true, hits: 1 };
     return { ok: true, done: false, hits: 0 };
   }
 
@@ -121,38 +123,43 @@ async function evaluate(o) {
       rowCount += r.rows.length;
       r.rows.forEach((x) => collected.add('npc:' + x.nid));
     }
+    const npcHits = rowCount;
     if (!obj.targetType || obj.targetType !== 'npc') {
       const tp = obj.targetId ? await targetPosition(obj) : null;
       const ev = await query(
         `SELECT x, z, target_id FROM world_events
-          WHERE type='chat' AND actor_id=$1 AND seq > $2 AND created_at >= $3 ORDER BY seq DESC LIMIT 50`,
-        [actorId, minSeq, since]);
+          WHERE type='chat' AND actor_id=$1 AND seq > $2 AND created_at >= $3 AND seq <= $4 ORDER BY seq DESC LIMIT 50`,
+        [actorId, minSeq, since, maxSeq]);
       for (const e of ev.rows) {
         if (!obj.targetId) { collected.add('chat:' + (e.target_id || 'any')); continue; }
         if (!tp) continue;
         if (Number.isFinite(Number(e.x)) && Number.isFinite(Number(e.z))
           && dist2d({ x: e.x, z: e.z }, tp) <= Math.max(5, Number(obj.radius) || 5)) {
           collected.add('target:' + String(obj.targetId));
+          rowCount++;
         }
       }
     }
     const wantDistinct = obj.distinct === false ? 1 : Math.max(1, Number(obj.distinctCount || obj.count) || 1);
     // 指定单目标时按"对话次数"计（同目标聊两次算 2）；未指定目标时按"不同目标数"计（去重语义）
     const hits = obj.targetId ? rowCount : collected.size;
-    return { ok: true, done: hits >= wantDistinct, hits, collected: [...collected] };
+    return { ok: true, done: hits >= wantDistinct, hits, collected: [...collected], npcHits, chatHits: rowCount - npcHits };
   }
 
   // ── object_interact：与目标对象/交互点交互 N 次 ──
   if (obj.type === 'object_interact') {
     const key = String(obj.key || obj.interactionKey || '');
     const ev = await query(
-      `SELECT count(*)::int AS n, count(DISTINCT coalesce(target_id, world_object_id::text))::int AS d FROM world_events
+      `SELECT count(*)::int AS n, count(DISTINCT coalesce(target_id, world_object_id::text))::int AS d,
+              CASE WHEN $6::boolean THEN array_agg(DISTINCT coalesce(target_id,world_object_id::text)) END AS ids
+         FROM world_events
         WHERE type='object_interact' AND actor_id=$1 AND seq > $2 AND created_at >= $3
-          AND ($4::text IS NULL OR target_id = $4 OR payload->>'interactionKey' = $4)`,
-      [actorId, minSeq, since, key || null]);
+          AND ($4::text IS NULL OR target_id = $4 OR payload->>'interactionKey' = $4) AND seq <= $5`,
+      [actorId, minSeq, since, key || null, maxSeq, obj.distinct === true]);
     const wantDistinct = obj.distinct === true;
     const n = wantDistinct ? ev.rows[0].d : ev.rows[0].n;
-    return { ok: true, done: n >= count, hits: n };
+    return { ok: true, done: n >= count, hits: n,
+      collected: wantDistinct ? (ev.rows[0].ids || []).filter(id => id != null) : undefined };
   }
 
   // ── object_exists：世界状态断言（按对象名含 tag 计数）──
@@ -163,7 +170,7 @@ async function evaluate(o) {
       `SELECT count(*)::int AS n FROM world_objects
         WHERE name ILIKE $1 AND ($2::text IS NULL OR region_id = $2)`,
       ['%' + tag + '%', obj.regionKey || null]);
-    return { ok: true, done: r.rows[0].n >= Math.max(1, Number(obj.min) || 1), hits: r.rows[0].n };
+    return { ok: true, snapshot: true, done: r.rows[0].n >= Math.max(1, Number(obj.count || obj.min) || 1), hits: r.rows[0].n };
   }
 
   // ── chat_contains：世界聊天命中关键词（world_chat_log 全文，事件流只有短哈希）──
@@ -184,7 +191,7 @@ async function evaluate(o) {
       args = kwPatterns.slice();
     }
     const r = await query(sql, args);
-    return { ok: true, done: r.rows[0].n >= Math.max(1, Number(obj.min) || 1), hits: r.rows[0].n };
+    return { ok: true, snapshot: true, done: r.rows[0].n >= Math.max(1, Number(obj.count || obj.min) || 1), hits: r.rows[0].n };
   }
 
   return { ok: false, done: false, hits: 0, reason: '未知 objective 类型：' + String(obj.type) };

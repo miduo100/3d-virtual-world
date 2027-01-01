@@ -2,7 +2,7 @@
  * 管理后台「数据统计」只读聚合接口（隔离式，不影响现有功能）
  *
  * 语义（用户拍板）：
- *   - GET  /api/admin/traffic-insights  → 只读 logs/.insights-cache.json，零计算、零实时查询
+ *   - GET  /api/admin/traffic-insights  → 只读缓存概览（/details 按同一快照筛选、分页）
  *   - POST /api/admin/traffic-insights  → 跑一次聚合，写独立缓存文件，返回新快照
  *
  * 只读：access-*.log + 只读 SQL；不写 users/orders/任何业务表。
@@ -10,9 +10,11 @@
  */
 const express = require('express');
 const fs = require('fs');
+const readline = require('readline');
 const path = require('path');
 const logger = require('../services/logger');
 const { query } = require('../database/db');
+const { paging } = require('../utils/adminPagination');
 
 const router = express.Router();
 
@@ -22,6 +24,22 @@ const OVERRIDES_FILE = path.join(LOG_DIR, '.insights-overrides.json');
 const THROTTLE_MS = 60 * 1000; // 1 分钟节流
 
 let lastRunAt = 0;
+let refreshing = false;
+const BJ_MS = 8 * 3600000;
+const DAY_MS = 86400000;
+const dayInBeijing = ms => new Date(ms + BJ_MS).toISOString().slice(0, 10);
+
+// 所有分区使用同一截止时间。日期边界显式带上 +08，数据库按存储列的时区处理。
+function periodFor(rangeDays, now) {
+  const startDate = dayInBeijing(now - (rangeDays - 1) * DAY_MS);
+  const endDate = dayInBeijing(now);
+  const generatedAt = new Date(now).toISOString();
+  return {
+    rangeDays, startDate, endDate, generatedAt,
+    bounds: [startDate + 'T00:00:00+08:00', generatedAt],
+    today: [endDate + 'T00:00:00+08:00', generatedAt]
+  };
+}
 
 // ── 真人判定口径（按 3002 access 日志真实结构：ts/kind/method/path/status/ms/ip）──
 
@@ -74,98 +92,67 @@ function looksLikeResidentVolume(dayCounts) {
 
 // ── 读访问日志 ──
 
-function listAccessFiles(rangeDays) {
-  let entries;
-  try { entries = fs.readdirSync(LOG_DIR); } catch (e) { return []; }
-  // 北京时间今天
-  const nowBj = new Date(Date.now() + 8 * 3600 * 1000);
-  const todayStr = nowBj.toISOString().slice(0, 10);
-  const startMs = nowBj.getTime() - (rangeDays - 1) * 86400000;
-  const out = [];
-  for (const name of entries) {
-    const m = /^access-(\d{4}-\d{2}-\d{2})\.log$/.exec(name);
-    if (!m) continue;
-    const dayMs = new Date(m[1] + 'T00:00:00Z').getTime();
-    if (dayMs < startMs || m[1] > todayStr) continue;
-    out.push({ name, day: m[1], file: path.join(LOG_DIR, name) });
-  }
-  return out.sort((a, b) => a.day.localeCompare(b.day));
-}
-
-/** 解析选中的 access 日志，返回逐 IP 聚合 */
-function parseAccessLogs(files) {
+// logger 以服务器本地日期轮转，统计以每条日志的时间戳按北京时间归日。
+// 多取相邻文件，兼容非东八区服务器；内部 IP 仍用近 7 天的管理员登录判断。
+async function parseAccessLogs(period) {
   const ipMap = new Map();
-  // 每个 ip: { req, interaction, discovery, days:Set, dayCounts:{}, first, last }
-  const get = (ip) => {
-    let o = ipMap.get(ip);
-    if (!o) {
-      o = { req: 0, interaction: 0, discovery: 0, days: new Set(), dayCounts: {}, first: null, last: null };
-      ipMap.set(ip, o);
+  const covered = new Set();
+  const adminIps = new Set();
+  const adminPrefixes = new Set();
+  const overrides = { self: [], resident: DEFAULT_RESIDENT_IPS, crawler: [], human: [] };
+  try {
+    const obj = JSON.parse(await fs.promises.readFile(OVERRIDES_FILE, 'utf8'));
+    for (const k of Object.keys(overrides)) {
+      if (Array.isArray(obj[k])) overrides[k] = obj[k];
     }
-    return o;
-  };
-
-  for (const f of files) {
-    let text;
-    try { text = fs.readFileSync(f.file, 'utf8'); } catch (e) { continue; }
-    for (const line of text.split('\n')) {
-      if (!line || line[0] !== '{') continue;
+  } catch (e) { /* 可选手工校正 */ }
+  const cutoff = Date.parse(period.generatedAt);
+  const adminStart = dayInBeijing(cutoff - 6 * DAY_MS);
+  const first = dayInBeijing(cutoff - Math.max(7, period.rangeDays) * DAY_MS);
+  const last = dayInBeijing(cutoff + DAY_MS);
+  for (const name of await fs.promises.readdir(LOG_DIR)) {
+    const m = /^access-(\d{4}-\d{2}-\d{2})\.log$/.exec(name);
+    if (!m || m[1] < first || m[1] > last) continue;
+    const stream = fs.createReadStream(path.join(LOG_DIR, name), { encoding: 'utf8' });
+    const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
+    for await (const line of lines) {
+      if (line[0] !== '{') continue;
       let row;
       try { row = JSON.parse(line); } catch (e) { continue; }
+      const ms = Date.parse(row.ts);
+      if (ms > cutoff) continue;
+      const day = Number.isFinite(ms) ? dayInBeijing(ms) : m[1];
+      if (day > period.endDate) continue;
+      if (day >= period.startDate) covered.add(day);
       const ip = row.ip;
-      if (!ip || ip === 'unknown') continue;
-      const p = row.path || '';
-      const o = get(ip);
+      if (typeof ip !== 'string' || !ip || ip === 'unknown') continue;
+      const p = typeof row.path === 'string' ? row.path : '';
+      if (day >= adminStart && p === '/api/admin-auth/login') {
+        adminIps.add(ip);
+        adminPrefixes.add(ipPrefix(ip));
+      }
+      if (day < period.startDate) continue;
+      let o = ipMap.get(ip);
+      if (!o) {
+        o = { req: 0, interaction: 0, discovery: 0, dayCounts: {}, first: null, last: null };
+        ipMap.set(ip, o);
+      }
       o.req++;
-      o.days.add(f.day);
-      o.dayCounts[f.day] = (o.dayCounts[f.day] || 0) + 1;
-      if (row.ts) {
-        if (!o.first || row.ts < o.first) o.first = row.ts;
-        if (!o.last || row.ts > o.last) o.last = row.ts;
+      o.dayCounts[day] = (o.dayCounts[day] || 0) + 1;
+      if (Number.isFinite(ms)) {
+        if (o.first === null || ms < o.first) o.first = ms;
+        if (o.last === null || ms > o.last) o.last = ms;
       }
       if (isDiscoveryPath(p)) o.discovery++;
       if (INTERACTION_PREFIXES.some(pre => p === pre || p.startsWith(pre + '/'))) o.interaction++;
     }
   }
-  return ipMap;
-}
-
-/** 读管理员登录 IP（自己人）+ 手动校正表 */
-function loadSelfAndOverrides() {
-  const adminIps = new Set();
-  const adminPrefixes = new Set();
-  const overrides = { self: [], resident: [], crawler: [], human: [] };
-  try {
-    // 从 access 日志抓 admin 登录来源 IP（不查业务表，符合只读日志）
-    const files = listAccessFiles(7);
-    for (const f of files) {
-      const text = fs.readFileSync(f.file, 'utf8');
-      for (const line of text.split('\n')) {
-        if (line.indexOf('/api/admin-auth/login') === -1) continue;
-        try {
-          const row = JSON.parse(line);
-          if (row.ip && row.ip !== 'unknown') {
-            adminIps.add(row.ip);
-            adminPrefixes.add(ipPrefix(row.ip, 3));
-          }
-        } catch (e) { /* ignore */ }
-      }
-    }
-  } catch (e) { /* ignore */ }
-  try {
-    if (fs.existsSync(OVERRIDES_FILE)) {
-      const obj = JSON.parse(fs.readFileSync(OVERRIDES_FILE, 'utf8'));
-      for (const k of Object.keys(overrides)) {
-        if (Array.isArray(obj[k])) overrides[k] = obj[k];
-      }
-    }
-  } catch (e) { /* ignore */ }
-  return { adminIps, adminPrefixes, overrides };
+  return { ipMap, adminIps, adminPrefixes, overrides, logDays: Array.from(covered).sort() };
 }
 
 /** 按优先级分类：自己人 → 常驻 → 爬虫/AI → 真人 */
-function classify(ipMap, selfInfo) {
-  const { adminIps, adminPrefixes, overrides } = selfInfo;
+function classify({ ipMap, adminIps, adminPrefixes, overrides, logDays }) {
+  const days = new Map(logDays.map(day => [day, { day, human: 0, machine: 0 }]));
   const manual = {
     self: new Set(overrides.self),
     resident: new Set(overrides.resident || DEFAULT_RESIDENT_IPS),
@@ -173,7 +160,7 @@ function classify(ipMap, selfInfo) {
     human: new Set(overrides.human)
   };
 
-  const categories = { human: [], resident: [], crawler: [], self: [] };
+  const composition = { human: 0, resident: 0, crawler: 0, self: 0 };
   const ipRows = [];
 
   for (const [ip, o] of ipMap.entries()) {
@@ -190,36 +177,25 @@ function classify(ipMap, selfInfo) {
       // 命中过交互接口之外、且非云段/非发现端点：归入爬虫/AI（保守，宁可少算真人）
       cat = 'crawler';
     }
-    categories[cat].push(ip);
+    composition[cat]++;
+    const seen = Object.keys(o.dayCounts);
+    // 日趋势与概览共用分类，每个 IP 每天最多落入一组，排除内部 IP。
+    if (cat !== 'self') {
+      for (const day of seen) days.get(day)[cat === 'human' ? 'human' : 'machine']++;
+    }
     ipRows.push({
-      ip,
-      category: cat,
-      req: o.req,
-      interaction: o.interaction,
-      days: o.days.size,
-      first: o.first,
-      last: o.last
+      ip, category: cat, req: o.req, interaction: o.interaction, days: seen.length,
+      first: o.first == null ? null : new Date(o.first).toISOString(),
+      last: o.last == null ? null : new Date(o.last).toISOString()
     });
   }
-
-  // IP 明细：请求数降序 Top 50
-  const topIps = ipRows.sort((a, b) => b.req - a.req).slice(0, 50);
-  return {
-    // 四拨独立 IP 数
-    composition: {
-      human: categories.human.length,
-      resident: categories.resident.length,
-      crawler: categories.crawler.length,
-      self: categories.self.length
-    },
-    humanIps: categories.human,
-    topIps
-  };
+  ipRows.sort((a, b) => b.req - a.req || a.ip.localeCompare(b.ip));
+  return { composition, ipRows, dailyTrend: Array.from(days.values()), logDays };
 }
 
 // ── 只读 SQL 聚合 ──
 
-async function queryWorldStats() {
+async function queryWorldStats(period) {
   const stats = {
     users: (await query('SELECT COUNT(*) as count FROM users')).rows[0],
     characters: (await query('SELECT COUNT(*) as count FROM characters')).rows[0],
@@ -230,189 +206,225 @@ async function queryWorldStats() {
       FROM portals WHERE portal_type = 'remote' AND target_world_url IS NOT NULL
     `)).rows[0],
     totalTeleports: (await query('SELECT COUNT(*) as count FROM portal_logs')).rows[0],
-    todayTeleports: (await query(`SELECT COUNT(*) as count FROM portal_logs WHERE DATE(used_at) = CURRENT_DATE`)).rows[0]
+    todayTeleports: (await query(
+      'SELECT COUNT(*) as count FROM portal_logs WHERE used_at BETWEEN $1::timestamptz AND $2::timestamptz',
+      period.today
+    )).rows[0]
   };
-  let online = { total: 0, guest: 0, user: 0 };
+  let online = null; // 未初始化时不能把未知人数显示为 0。
   try {
     const wsServer = require('../websocket/wsServer');
     if (typeof wsServer.getOnlineStats === 'function') online = wsServer.getOnlineStats();
   } catch (e) { /* WS 未初始化 */ }
 
-  let visitor = { today: { sessions: 0, uv: 0, guest_uv: 0, user_uv: 0 }, avg: { guest: {}, user: {} }, windowDays: 7 };
-  try {
-    const visitorStats = require('../services/visitorStats');
-    const vs = await visitorStats.getStats(7);
-    visitor = { today: vs.today, avg: vs.avg, windowDays: vs.windowDays };
-  } catch (e) { /* 访客统计不可用 */ }
-
-  return { stats, online, visitor };
-}
-
-async function queryLoginAnomalies(rangeDays) {
-  const r = await query(
-    `SELECT
-       COUNT(*)::int AS fail_count,
-       COUNT(DISTINCT username)::int AS distinct_accounts,
-       COUNT(DISTINCT ip_address)::int AS distinct_ips
-     FROM login_attempts
-     WHERE reason = 'username_not_found'
-       AND created_at >= NOW() - make_interval(days => $1::int)`,
-    [rangeDays]
+  // 不调用 visitorStats.getStats：该方法会回写超时会话，并使用滚动天数。
+  const todayVisitors = (await query(
+    `SELECT COUNT(*)::int AS sessions, COUNT(DISTINCT session_key)::int AS uv,
+       (COUNT(DISTINCT session_key) FILTER (WHERE visitor_type = 'guest'))::int AS guest_uv,
+       (COUNT(DISTINCT session_key) FILTER (WHERE visitor_type = 'user'))::int AS user_uv
+     FROM visitor_sessions WHERE entered_at BETWEEN $1::timestamptz AND $2::timestamptz`,
+    period.today
+  )).rows[0];
+  const avg = await query(
+    `SELECT visitor_type, COUNT(*)::int AS closed,
+       ROUND(AVG(duration_sec))::int AS avg_sec,
+       ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY duration_sec))::int AS median_sec
+     FROM visitor_sessions
+     WHERE entered_at BETWEEN $1::timestamptz AND $2::timestamptz
+       AND left_at <= $2::timestamptz AND duration_sec >= 10
+     GROUP BY visitor_type`,
+    period.bounds
   );
-  const accounts = await query(
-    `SELECT username, COUNT(*)::int AS cnt
-     FROM login_attempts
-     WHERE reason = 'username_not_found'
-       AND created_at >= NOW() - make_interval(days => $1::int)
-     GROUP BY username ORDER BY cnt DESC LIMIT 20`,
-    [rangeDays]
-  );
-  const ips = await query(
-    `SELECT ip_address, COUNT(*)::int AS cnt
-     FROM login_attempts
-     WHERE reason = 'username_not_found'
-       AND ip_address IS NOT NULL
-       AND created_at >= NOW() - make_interval(days => $1::int)
-     GROUP BY ip_address HAVING COUNT(*) > 1 ORDER BY cnt DESC LIMIT 20`,
-    [rangeDays]
-  );
-  return {
-    failCount: r.rows[0].fail_count,
-    distinctAccounts: r.rows[0].distinct_accounts,
-    distinctIps: r.rows[0].distinct_ips,
-    topAccounts: accounts.rows.map(x => ({ username: x.username, count: x.cnt })),
-    repeatedIps: ips.rows.map(x => ({ ip: x.ip_address, count: x.cnt }))
-  };
-}
-
-async function queryFunnel(rangeDays, humanIps) {
-  const [reg, login, orders] = await Promise.all([
-    query(`SELECT COUNT(*)::int AS cnt FROM users WHERE created_at >= NOW() - make_interval(days => $1::int)`, [rangeDays]),
-    query(`SELECT COUNT(*)::int AS cnt FROM login_attempts WHERE success = true AND target_type = 'user' AND created_at >= NOW() - make_interval(days => $1::int)`, [rangeDays]),
-    query(`SELECT COUNT(*)::int AS cnt FROM orders WHERE created_at >= NOW() - make_interval(days => $1::int)`, [rangeDays])
-  ]);
-  return {
-    humanVisitors: humanIps.length, // 真人访客（独立 IP，来自日志分类）
-    registrations: reg.rows[0].cnt,
-    successfulLogins: login.rows[0].cnt,
-    orders: orders.rows[0].cnt
-  };
-}
-
-/** 按天趋势：真人 IP 与机器 IP 两条曲线 */
-function dailyTrend(files, selfInfo) {
-  const daySet = new Map(); // day -> { human:Set, machine:Set }
-  const { adminIps, adminPrefixes, overrides } = selfInfo;
-  const resident = new Set(overrides.resident || DEFAULT_RESIDENT_IPS);
-  const crawlerManual = new Set(overrides.crawler);
-
-  for (const f of files) {
-    let text;
-    try { text = fs.readFileSync(f.file, 'utf8'); } catch (e) { continue; }
-    const bucket = { human: new Set(), machine: new Set() };
-    for (const line of text.split('\n')) {
-      if (!line || line[0] !== '{') continue;
-      let row; try { row = JSON.parse(line); } catch (e) { continue; }
-      const ip = row.ip, p = row.path || '';
-      if (!ip || ip === 'unknown') continue;
-      const isSelf = adminIps.has(ip) || adminPrefixes.has(ipPrefix(ip, 3)) || (overrides.self || []).includes(ip);
-      if (isSelf) continue;
-      const isMachine = resident.has(ip) || crawlerManual.has(ip) || isCloudIp(ip)
-        || (isDiscoveryPath(p) && !INTERACTION_PREFIXES.some(pre => p.startsWith(pre)));
-      (isMachine ? bucket.machine : bucket.human).add(ip);
-    }
-    daySet.set(f.day, { human: bucket.human.size, machine: bucket.machine.size });
+  const avgStay = { guest: {}, user: {} };
+  for (const row of avg.rows) {
+    avgStay[row.visitor_type] = { avgSec: row.avg_sec, medianSec: row.median_sec, closed: row.closed };
   }
-  return Array.from(daySet.entries())
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([day, v]) => ({ day, human: v.human, machine: v.machine }));
-}
-
-// ── 聚合入口 ──
-
-async function buildSnapshot(rangeDays) {
-  const files = listAccessFiles(rangeDays);
-  const selfInfo = loadSelfAndOverrides();
-  const ipMap = parseAccessLogs(files);
-  const cls = classify(ipMap, selfInfo);
-  const [world, anomalies, funnel] = await Promise.all([
-    queryWorldStats(),
-    queryLoginAnomalies(rangeDays),
-    queryFunnel(rangeDays, cls.humanIps)
-  ]);
   return {
-    generatedAt: new Date().toISOString(),
-    rangeDays,
-    logDaysCovered: files.length,
-    retentionDays: logger.RETENTION_DAYS.access,
-    worldStats: {
-      users: world.stats.users.count,
-      characters: world.stats.characters.count,
-      buildings: world.stats.buildings.count,
-      portals: world.stats.portals.count,
-      remoteWorlds: world.stats.remoteWorlds.count,
-      totalTeleports: world.stats.totalTeleports.count,
-      todayTeleports: world.stats.todayTeleports.count,
-      online: world.online,
-      todayVisitors: world.visitor.today,
-      avgStay: world.visitor.avg
-    },
-    composition: cls.composition,
-    anomalies,
-    funnel,
-    topIps: cls.topIps,
-    dailyTrend: dailyTrend(files, selfInfo)
+    ...Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, v.count])),
+    online, todayVisitors, avgStay
   };
 }
 
-function readCache() {
+const IN_PERIOD = 'created_at BETWEEN $1::timestamptz AND $2::timestamptz';
+
+async function queryLoginAnomalies(bounds) {
+  // 一次读取两个维度，各自的完整排行只保存在受保护的服务器快照中。
+  const { rows } = await query(
+    `SELECT username, ip_address, COUNT(*)::int AS cnt
+     FROM login_attempts WHERE reason = 'username_not_found' AND ${IN_PERIOD}
+     GROUP BY GROUPING SETS ((username), (ip_address))
+     ORDER BY cnt DESC, username, ip_address`, bounds);
+  const accounts = [], repeatedIps = [];
+  let failCount = 0, distinctIps = 0;
+  for (const row of rows) {
+    if (row.username != null) {
+      failCount += row.cnt;
+      accounts.push({ username: row.username, count: row.cnt });
+    } else if (row.ip_address != null) {
+      distinctIps++;
+      if (row.cnt > 1) repeatedIps.push({ ip: row.ip_address, count: row.cnt });
+    }
+  }
+  return {
+    accounts, repeatedIps,
+    summary: {
+      failCount, distinctAccounts: accounts.length, distinctIps,
+      topAccounts: accounts.slice(0, 20), repeatedIps: repeatedIps.slice(0, 20)
+    }
+  };
+}
+
+async function queryBusiness(bounds, humanVisitors) {
+  const [reg, login, orders] = await Promise.all([
+    query(`SELECT COUNT(*)::int AS cnt FROM users WHERE ${IN_PERIOD}`, bounds),
+    query(`SELECT COUNT(*)::int AS cnt FROM login_attempts WHERE success = true AND target_type = 'user' AND ${IN_PERIOD}`, bounds),
+    query(`SELECT COUNT(*)::int AS cnt FROM orders WHERE ${IN_PERIOD}`, bounds)
+  ]);
+  return {
+    humanVisitors, registrations: reg.rows[0].cnt,
+    successfulLogins: login.rows[0].cnt, orders: orders.rows[0].cnt
+  };
+}
+
+async function buildSnapshot(rangeDays, now) {
+  const period = periodFor(rangeDays, now);
+  const { ipRows, composition, dailyTrend, logDays } = classify(await parseAccessLogs(period));
+  const [worldStats, failures, funnel] = await Promise.all([
+    queryWorldStats(period), queryLoginAnomalies(period.bounds),
+    queryBusiness(period.bounds, composition.human)
+  ]);
+  return {
+    generatedAt: period.generatedAt, rangeDays, startDate: period.startDate, endDate: period.endDate,
+    logDays, logDaysCovered: logDays.length, retentionDays: logger.RETENTION_DAYS.access,
+    worldStats, composition, anomalies: failures.summary, funnel, dailyTrend,
+    topIps: ipRows.slice(0, 50),
+    details: { ips: ipRows, accounts: failures.accounts, repeatedIps: failures.repeatedIps }
+  };
+}
+
+// 整份快照原子替换，概览与明细不会跨批次。翻页时避免反复解析大文件。
+let cached;
+async function readCache() {
   try {
-    if (!fs.existsSync(CACHE_FILE)) return null;
-    return JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8'));
-  } catch (e) { return null; }
+    const stat = await fs.promises.stat(CACHE_FILE);
+    const key = [stat.ino, stat.mtimeMs, stat.size].join(':');
+    if (cached?.key === key) return cached.data;
+    const data = JSON.parse(await fs.promises.readFile(CACHE_FILE, 'utf8'));
+    cached = { key, data };
+    return data;
+  } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  }
 }
 
-function writeCache(data) {
+async function writeCache(data) {
   const tmp = CACHE_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmp, CACHE_FILE);
+  await fs.promises.writeFile(tmp, JSON.stringify(data), { encoding: 'utf8', mode: 0o600 });
+  await fs.promises.rename(tmp, CACHE_FILE);
+  cached = null;
 }
 
-// ── 路由（鉴权由 server.js 挂载时提供）──
+function overview(data) {
+  if (!data) return { empty: true };
+  const { details, ...summary } = data;
+  return { ...summary, empty: false, detailsAvailable: !!details };
+}
 
-// GET：只读缓存，零计算、零实时查询
-router.get('/', (req, res) => {
-  const cache = readCache();
-  if (!cache) return res.json({ empty: true });
-  res.json({ empty: false, ...cache });
+// 鉴权由 server.js 在 /api/admin/traffic-insights 统一提供，所有接口禁止共享缓存。
+router.use((req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  next();
 });
 
-// POST：跑一次完整聚合并写缓存；1 分钟节流；失败保留上次有效缓存
+router.get('/', async (req, res) => {
+  try {
+    res.json(overview(await readCache()));
+  } catch (e) {
+    res.status(500).json({ error: 'CACHE_READ_FAILED' });
+  }
+});
+
+router.get('/details', async (req, res) => {
+  const { kind, generatedAt, category = '' } = req.query;
+  if (!['ips', 'accounts', 'repeatedIps'].includes(kind) ||
+      !['', 'human', 'resident', 'crawler', 'self'].includes(category)) {
+    return res.status(400).json({ error: 'INVALID_FILTER' });
+  }
+  try {
+    const data = await readCache();
+    if (!data || data.generatedAt !== generatedAt) {
+      return res.status(409).json({ error: 'SNAPSHOT_CHANGED' });
+    }
+    // 旧版快照未保存全量明细，只能查询已有排行，不能将它当成全部结果。
+    const legacy = { ips: data.topIps, accounts: data.anomalies?.topAccounts, repeatedIps: data.anomalies?.repeatedIps };
+    const all = data.details?.[kind] || legacy[kind] || [];
+    const term = String(req.query.search || '').trim().toLowerCase().slice(0, 100);
+    const filtered = !term && !category ? all : all.filter(row =>
+      (!category || row.category === category) &&
+      (!term || String(row.ip || row.username || '').toLowerCase().includes(term))
+    );
+    const { page: requested, pageSize } = paging(req.query);
+    const total = filtered.length;
+    const page = Math.min(requested, Math.ceil(total / pageSize) || 1);
+    const offset = (page - 1) * pageSize;
+    res.json({
+      generatedAt, page, pageSize, total, partial: !data.details,
+      rows: filtered.slice(offset, offset + pageSize)
+    });
+  } catch (e) {
+    res.status(500).json({ error: 'CACHE_READ_FAILED' });
+  }
+});
+
 router.post('/', async (req, res) => {
   const now = Date.now();
-  const allowed = [1, 7, 30];
-  const rangeDays = allowed.includes(Number(req.body && req.body.rangeDays))
-    ? Number(req.body.rangeDays) : 7;
-
-  if (now - lastRunAt < THROTTLE_MS) {
-    const cache = readCache();
-    return res.json({ throttled: true, empty: !cache, ...(cache || {}) });
+  const requested = Number(req.body?.rangeDays);
+  const rangeDays = [1, 7, 30].includes(requested) ? requested : 7;
+  if (refreshing || now - lastRunAt < THROTTLE_MS) {
+    return res.status(429).json({ error: 'REFRESH_THROTTLED' });
   }
-
+  refreshing = true;
   try {
-    const snapshot = await buildSnapshot(rangeDays);
-    writeCache(snapshot);
+    const snapshot = await buildSnapshot(rangeDays, now);
+    await writeCache(snapshot);
     lastRunAt = Date.now();
-    res.json({ empty: false, throttled: false, ...snapshot });
+    res.json(overview(snapshot));
   } catch (e) {
     console.error('[adminTrafficStats] 聚合失败:', e);
-    const cache = readCache();
-    res.status(500).json({
-      error: '统计聚合失败，已保留上次结果: ' + e.message,
-      empty: !cache,
-      ...(cache || {})
-    });
+    res.status(500).json({ error: 'SNAPSHOT_FAILED' });
+  } finally {
+    refreshing = false;
   }
 });
 
 module.exports = router;
+
+// 管理 MCP 与后台共用日志分类口径。只缓存聚合数字，不返回原始 IP、不改后台快照。
+const trafficByRange = new Map();
+let readingTraffic;
+module.exports.readTraffic = async function readTraffic(days) {
+  if (![1, 7, 30].includes(days)) throw new RangeError('INVALID_RANGE');
+  const now = Date.now();
+  const latestTraffic = trafficByRange.get(days);
+  if (latestTraffic && now - Date.parse(latestTraffic.generatedAt) < THROTTLE_MS
+      && latestTraffic.endDate === dayInBeijing(now)) return latestTraffic;
+  if (readingTraffic) {
+    if (readingTraffic.days === days) return readingTraffic.promise;
+    throw Object.assign(new Error('REFRESH_THROTTLED'), { code: 'REFRESH_THROTTLED' });
+  }
+  const period = periodFor(days, now);
+  const promise = parseAccessLogs(period).then(raw => {
+    const { composition, dailyTrend, logDays, ipRows } = classify(raw);
+    const summary = {
+      generatedAt: period.generatedAt, rangeDays: days, startDate: period.startDate, endDate: period.endDate,
+      retentionDays: logger.RETENTION_DAYS.access, logDaysCovered: logDays.length, logDays,
+      requestsWithIp: ipRows.reduce((sum, row) => sum + row.req, 0),
+      composition, dailyTrend
+    };
+    trafficByRange.set(days, summary);
+    return summary;
+  });
+  readingTraffic = { days, promise };
+  try { return await promise; } finally { readingTraffic = null; }
+};

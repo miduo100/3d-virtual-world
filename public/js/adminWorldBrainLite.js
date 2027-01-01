@@ -117,72 +117,72 @@
     '#awb-lite-root .tab.wip.on{color:var(--awb-dim);border-bottom-color:var(--awb-line2)}',
     '#awb-lite-root .wip-tag{font-size:10px;color:var(--awb-dim);border:1px solid var(--awb-line2);',
     'border-radius:4px;padding:1px 5px;margin-left:5px;font-weight:400}',
-    '#page-ai-world-brain #awp-tab::after{content:" · 研发中";color:var(--awb-muted);font-size:10px}',
+    ('#page-ai-world-brain #awp-tab::after{content:" · ' + adminText("研发中", "In development") + '";color:var(--awb-muted);font-size:10px}'),
   ].join('\n');
 
   function seg(group, value, label, sub, on) {
     return '<button class="seg' + (on ? ' on' : '') + '" data-group="' + group + '" data-value="' + value + '">'
-      + esc(label) + (sub ? '<span class="s">' + esc(sub) + '</span>' : '') + '</button>';
+      + label + (sub ? '<span class="s">' + sub + '</span>' : '') + '</button>';
   }
 
   function markup() {
     return ''
-      + '<div class="hd"><div><h1 data-i18n="admin.pgAi-world-brain">AI 世界大脑</h1><div class="sub" data-i18n="admin.pgAi-world-brainSub">一句话，把世界建出来</div></div>'
-      + '<div class="status" id="awbl-status">状态加载中…</div></div>'
+      + ('<div class="hd"><div><h1 data-i18n="admin.pgAi-world-brain">' + adminText("AI 世界大脑", "AI World Brain") + '</h1><div class="sub" data-i18n="admin.pgAi-world-brainSub">' + adminText("一句话，把世界建出来", "Build a world from a prompt") + '</div></div>')
+      + ('<div class="status" id="awbl-status">' + adminLabel("状态加载中…", "Loading…") + '</div></div>')
       + '<div class="tabs">'
-      + '<button class="tab on" data-tab="region">区域建设</button>'
-      + '<button class="tab wip" data-tab="world">世界建设 <span class="wip-tag">研发中</span></button>'
-      + '<button class="tab ghost" data-tab="legacy">高级（旧界面）</button></div>'
-      + '<div class="legacy-tip">当前是旧版「设置 / 区域与建设 / 世界规划」界面，功能与数据都完整保留。'
-      + '其中「世界规划」「长期使命」仍在研发中，暂未开放。点上方「区域建设」回到简化入口。</div>'
+      + ('<button class="tab on" data-tab="region">' + adminLabel("区域建设", "Build region") + '</button>')
+      + ('<button class="tab wip" data-tab="world">' + adminLabel("世界建设", "Build world") + ' <span class="wip-tag">' + adminLabel("研发中", "In development") + '</span></button>')
+      + ('<button class="tab ghost" data-tab="legacy">' + adminLabel("高级（旧界面）", "Advanced") + '</button></div>')
+      + ('<div class="legacy-tip">' + adminLabel("当前是旧版「设置 / 区域与建设 / 世界规划」界面，功能与数据都完整保留。", "All settings, regions and planning tools remain available here."))
+      + (adminLabel("其中「世界规划」「长期使命」仍在研发中，暂未开放。点上方「区域建设」回到简化入口。", "World planning and long-term missions are in development. Select Build region for the simplified view.") + '</div>')
       + '<div class="grid"><main>'
       + '<section class="card" id="awbl-form">'
-      + '<div class="card-hd"><h2 id="awbl-title">区域建设</h2><span class="hint" id="awbl-hint">一块地，一次成型</span></div>'
-      + '<div class="lbl"><span>一句话指令</span><a id="awbl-sample">填入示例</a></div>'
-      + '<textarea class="cmd" id="awbl-cmd" placeholder="例如：建一个中世纪风格的小村庄，10 栋房，一条主街">'
-      + '建一个中世纪风格的小村庄，10 栋房，一条主街，街边种树和花</textarea>'
-      + '<div class="tip">风格直接从指令里识别，不用另选，例如「中世纪小镇」「现代街区」「工业厂房」</div>'
-      + '<div class="opt" id="awbl-row-scale"><div class="k">规模</div><div class="ctl">'
-      + seg('scale', 'small', '小', '3~5 栋') + seg('scale', 'medium', '中', '8~10 栋', true) + seg('scale', 'large', '大', '12~16 栋')
+      + ('<div class="card-hd"><h2 id="awbl-title">' + adminLabel("区域建设", "Build region") + '</h2><span class="hint" id="awbl-hint">' + adminLabel("一块地，一次成型", "Build one region at a time") + '</span></div>')
+      + ('<div class="lbl"><span>' + adminLabel("一句话指令", "Prompt") + '</span><a id="awbl-sample">' + adminLabel("填入示例", "Use example") + '</a></div>')
+      + ('<textarea class="cmd" id="awbl-cmd" placeholder="' + adminText("例如：建一个中世纪风格的小村庄，10 栋房，一条主街", "e.g. A medieval village with ten houses on one main road") + '">')
+      + (adminText("建一个中世纪风格的小村庄，10 栋房，一条主街，街边种树和花", "A medieval village with ten houses on a tree-lined road with flowers") + '</textarea>')
+      + ('<div class="tip">' + adminLabel("风格直接从指令里识别，不用另选，例如「中世纪小镇」「现代街区」「工业厂房」", "Describe the style in your prompt (medieval, modern, industrial).") + '</div>')
+      + ('<div class="opt" id="awbl-row-scale"><div class="k">' + adminLabel("规模", "Scale") + '</div><div class="ctl">')
+      + seg('scale', 'small', adminLabel("小", "Small"), adminLabel("3~5 栋", "3–5 buildings")) + seg('scale', 'medium', adminLabel("中", "Medium"), adminLabel("8~10 栋", "8–10 buildings"), true) + seg('scale', 'large', adminLabel("大", "Large"), adminLabel("12~16 栋", "12–16 buildings"))
       + '</div></div>'
-      + '<div class="opt" id="awbl-row-pos"><div class="k">位置</div><div class="ctl">'
-      + seg('position', 'auto', '自动找空地', '', true) + seg('position', 'spawn', '出生点附近') + seg('position', 'manual', '手填坐标')
+      + ('<div class="opt" id="awbl-row-pos"><div class="k">' + adminLabel("位置", "Location") + '</div><div class="ctl">')
+      + seg('position', 'auto', adminLabel("自动找空地", "Find empty land"), '', true) + seg('position', 'spawn', adminLabel("出生点附近", "Near spawn")) + seg('position', 'manual', adminLabel("手填坐标", "Enter coordinates"))
       + '</div></div>'
-      + '<div class="opt hide" id="awbl-row-manual"><div class="k">坐标</div><div class="ctl">'
+      + ('<div class="opt hide" id="awbl-row-manual"><div class="k">' + adminLabel("坐标", "Coordinates") + '</div><div class="ctl">')
       + 'x <input class="mini" id="awbl-x" type="number" value="300">'
       + 'z <input class="mini" id="awbl-z" type="number" value="300">'
-      + '<span class="tip" style="margin:0;padding-top:6px">仅限平地 ±1000m</span></div></div>'
-      + '<div class="opt hide" id="awbl-row-layout"><div class="k">布局</div><div class="ctl">'
-      + seg('layout', 'scatter', '散点村落', '', true) + seg('layout', 'cross', '十字街区') + seg('layout', 'ring', '环形围绕')
+      + ('<span class="tip" style="margin:0;padding-top:6px">' + adminLabel("仅限平地 ±1000m", "Flat land within ±1,000 m") + '</span></div></div>')
+      + ('<div class="opt hide" id="awbl-row-layout"><div class="k">' + adminLabel("布局", "Layout") + '</div><div class="ctl">')
+      + seg('layout', 'scatter', adminLabel("散点村落", "Scattered village"), '', true) + seg('layout', 'cross', adminLabel("十字街区", "Crossroads")) + seg('layout', 'ring', adminLabel("环形围绕", "Ring"))
       + '</div></div>'
-      + '<div class="opt hide" id="awbl-row-count"><div class="k">片区数</div><div class="ctl">'
-      + seg('count', '3', '3 片') + seg('count', '5', '5 片', '', true) + seg('count', '8', '8 片')
+      + ('<div class="opt hide" id="awbl-row-count"><div class="k">' + adminLabel("片区数", "Districts") + '</div><div class="ctl">')
+      + seg('count', '3', adminLabel("3 片", "3 districts")) + seg('count', '5', adminLabel("5 片", "5 districts"), '', true) + seg('count', '8', adminLabel("8 片", "8 districts"))
       + '</div></div>'
-      + '<div class="act"><button class="go" id="awbl-go">开始建</button>'
-      + '<span class="est" id="awbl-est">约 1200~1500 件 · 1 轮 LLM · 约 10 秒</span></div>'
+      + ('<div class="act"><button class="go" id="awbl-go">' + adminLabel("开始建", "Build") + '</button>')
+      + ('<span class="est" id="awbl-est">' + adminLabel("约 1200~1500 件 · 1 轮 LLM · 约 10 秒", "Approx. 1,200–1,500 items · 1 LLM call · 10 s") + '</span></div>')
       + '<div class="note" id="awbl-note"></div>'
       + '<div class="preview hide" id="awbl-preview"></div>'
       + '</section>'
       + '<section class="card hide" id="awbl-wip">'
-      + '<div class="card-hd"><h2>世界建设</h2><span class="hint" style="color:var(--awb-amber)">正在研发中</span></div>'
-      + '<div class="small" style="line-height:2">这一路要把一条指令按确定性骨架铺成 N 个互不重叠的片区，'
-      + '逐片串行建造、汇总总账、整批回滚。选址端点已经能一次给出互不重叠的空地，'
-      + '但批量执行与整批回滚尚未实现，因此暂不开放，也不产生任何 token 消耗。<br>'
-      + '当前请只使用「区域建设」。旧版「世界规划」「长期使命」同样处于研发中。</div></section>'
+      + ('<div class="card-hd"><h2>' + adminLabel("世界建设", "Build world") + '</h2><span class="hint" style="color:var(--awb-amber)">' + adminLabel("正在研发中", "In development") + '</span></div>')
+      + ('<div class="small" style="line-height:2">' + adminLabel("这一路要把一条指令按确定性骨架铺成 N 个互不重叠的片区，", "This will divide a request into non-overlapping districts, "))
+      + adminLabel("逐片串行建造、汇总总账、整批回滚。选址端点已经能一次给出互不重叠的空地，", "build sequentially and support batch rollback. Site selection is available, ")
+      + (adminLabel("但批量执行与整批回滚尚未实现，因此暂不开放，也不产生任何 token 消耗。", "but batch actions remain disabled and use no tokens.") + '<br>')
+      + (adminLabel("当前请只使用「区域建设」。旧版「世界规划」「长期使命」同样处于研发中。", "Use Build region for now. World planning and long-term missions are also in development.") + '</div></section>')
       + '<section class="card hide" id="awbl-result"></section>'
       + '</main><aside>'
-      + '<section class="card"><div class="card-hd"><h2>运行状态</h2><span class="hint">实时</span></div>'
+      + ('<section class="card"><div class="card-hd"><h2>' + adminLabel("运行状态", "Runtime") + '</h2><span class="hint">' + adminLabel("实时", "Live") + '</span></div>')
       + '<div class="metrics" id="awbl-metrics">'
-      + '<div class="metric"><div class="n">—</div><div class="t">总闸</div></div>'
-      + '<div class="metric"><div class="n">—</div><div class="t">今日调用</div></div>'
-      + '<div class="metric"><div class="n">—</div><div class="t">今日 token</div></div>'
-      + '<div class="metric"><div class="n">—</div><div class="t">区域总数</div></div>'
-      + '</div><div class="small" style="margin-top:12px">人工资产只读，AI 不会改动或覆盖。</div></section>'
-      + '<section class="card"><div class="card-hd"><h2>说明</h2></div>'
-      + '<div class="small">街道、绿化、路灯与坐标由代码生成；模型只决定风格与建筑清单。'
-      + '非建造类诉求会明确拒绝，不硬凑建筑。每批都可一键回滚。</div></section>'
+      + ('<div class="metric"><div class="n">—</div><div class="t">' + adminLabel("总闸", "Enabled") + '</div></div>')
+      + ('<div class="metric"><div class="n">—</div><div class="t">' + adminLabel("今日调用", "Calls today") + '</div></div>')
+      + ('<div class="metric"><div class="n">—</div><div class="t">' + adminLabel("今日 token", "Tokens today") + '</div></div>')
+      + ('<div class="metric"><div class="n">—</div><div class="t">' + adminLabel("区域总数", "Regions") + '</div></div>')
+      + ('</div><div class="small" style="margin-top:12px">' + adminLabel("人工资产只读，AI 不会改动或覆盖。", "Manually placed assets are read-only.") + '</div></section>')
+      + ('<section class="card"><div class="card-hd"><h2>' + adminLabel("说明", "Notes") + '</h2></div>')
+      + ('<div class="small">' + adminLabel("街道、绿化、路灯与坐标由代码生成；模型只决定风格与建筑清单。", "Code places roads, vegetation and lights. AI chooses style and buildings."))
+      + (adminLabel("非建造类诉求会明确拒绝，不硬凑建筑。每批都可一键回滚。", "Only building requests are supported. Each batch can be reverted.") + '</div></section>')
       + '</aside></div>'
-      + '<div class="foot">AI 世界大脑 · 简化入口 · 旧界面在「高级」里完整保留</div>';
+      + ('<div class="foot">' + adminLabel("AI 世界大脑 · 简化入口 · 旧界面在「高级」里完整保留", "AI World Brain · See Advanced for the original interface") + '</div>');
   }
 
   function note(text, kind) {
@@ -194,7 +194,7 @@
   function busy(on) {
     state.busy = !!on;
     var b = $('awbl-go');
-    if (b) { b.disabled = !!on; b.textContent = on ? '执行中…' : (state.tab === 'world' ? '预览建设方案' : '开始建'); }
+    if (b) { b.disabled = !!on; b.textContent = on ? adminText("执行中…", "Running…") : (state.tab === 'world' ? adminText("预览建设方案", "Preview plan") : adminText("开始建", "Build")); }
   }
 
   function setTab(tab) {
@@ -206,6 +206,8 @@
     if (tab === 'legacy') {
       if (hideStyle) hideStyle.textContent = '';
       root.classList.add('legacy-mode');
+      if (!$('page-ai-world-brain').querySelector('.sub-tab.active')) return;
+      $('page-ai-world-brain').querySelector('.sub-tab.active').click();
       return;
     }
     root.classList.remove('legacy-mode');
@@ -222,8 +224,8 @@
     $('awbl-form').classList.remove('hide');
     $('awbl-wip').classList.add('hide');
     var world = tab === 'world';
-    $('awbl-title').textContent = world ? '世界建设' : '区域建设';
-    $('awbl-hint').textContent = world ? '一句话，铺开 N 个片区' : '一块地，一次成型';
+    $('awbl-title').textContent = world ? adminText("世界建设", "Build world") : adminText("区域建设", "Build region");
+    $('awbl-hint').textContent = world ? adminText("一句话，铺开 N 个片区", "Create multiple districts") : adminText("一块地，一次成型", "Build one region at a time");
     $('awbl-row-scale').classList.toggle('hide', world);
     $('awbl-row-pos').classList.toggle('hide', world);
     $('awbl-row-manual').classList.add('hide');
@@ -231,12 +233,12 @@
     $('awbl-row-count').classList.toggle('hide', !world);
     $('awbl-preview').classList.add('hide');
     $('awbl-est').textContent = world
-      ? '先出干跑预览，不落库、不花 token'
-      : C.scaleOf(state.scale).estimate + ' · 1 轮 LLM · 约 10 秒';
+      ? adminText("先出干跑预览，不落库、不花 token", "Read-only preview, no tokens used")
+      : scaleSummary() + (' · ' + adminText("1 轮 LLM · 约 10 秒", "1 LLM call · About 10 s"));
     $('awbl-cmd').value = world
-      ? '把出生点周围做成一个中世纪小镇'
-      : '建一个中世纪风格的小村庄，10 栋房，一条主街，街边种树和花';
-    $('awbl-go').textContent = world ? '预览建设方案' : '开始建';
+      ? adminText("把出生点周围做成一个中世纪小镇", "Build a medieval town around spawn")
+      : adminText("建一个中世纪风格的小村庄，10 栋房，一条主街，街边种树和花", "A medieval village with ten houses on a tree-lined road with flowers");
+    $('awbl-go').textContent = world ? adminText("预览建设方案", "Preview plan") : adminText("开始建", "Build");
     note('');
   }
 
@@ -269,28 +271,28 @@
     var s = statsOf(r);
     var ok = s.status === 'completed' && !item.error;
     var errText = item.error || (s.error ? (s.error.code + (s.error.reason ? '：' + String(s.error.reason).slice(0, 120) : '')) : '');
-    var head = ok ? '完成' : ('未完成（' + esc(s.status) + '）');
+    var head = ok ? adminText("完成", "Complete") : (adminText("未完成（", "Incomplete (") + esc(s.status) + '）');
     var body = ''
-      + '<div class="card-hd"><h2>最近一次</h2><span class="hint" style="color:'
+      + ('<div class="card-hd"><h2>' + adminLabel("最近一次", "Latest") + '</h2><span class="hint" style="color:')
       + (ok ? 'var(--awb-green)' : 'var(--awb-amber)') + '">' + head + '</span></div>'
-      + '<div class="rowline"><span>区域</span><b>' + esc(item.region && item.region.region_key) + '</b></div>'
-      + '<div class="rowline"><span>建了</span><b>' + s.pieces + ' 件</b></div>'
-      + '<div class="rowline"><span>房屋 / 街道 / 道具</span><b>' + s.buildings + ' / ' + s.roads + ' / ' + s.props + '</b></div>'
-      + '<div class="rowline"><span>耗时 / LLM</span><b>' + (s.ms / 1000).toFixed(1) + ' 秒 / ' + s.llm + ' 轮</b></div>'
-      + '<div class="rowline"><span>契约</span><b>' + s.contract + ' token</b></div>'
-      + (errText ? '<div class="note bad">失败原因：' + esc(errText) + '</div>' : '')
+      + ('<div class="rowline"><span>' + adminLabel("区域", "Region") + '</span><b>') + esc(item.region && item.region.region_key) + '</b></div>'
+      + ('<div class="rowline"><span>' + adminLabel("建了", "Built ") + '</span><b>') + s.pieces + (' ' + adminText("件", " items") + '</b></div>')
+      + ('<div class="rowline"><span>' + adminLabel("房屋 / 街道 / 道具", "Buildings / roads / props") + '</span><b>') + s.buildings + ' / ' + s.roads + ' / ' + s.props + '</b></div>'
+      + ('<div class="rowline"><span>' + adminLabel("耗时 / LLM", "Time / LLM") + '</span><b>') + (s.ms / 1000).toFixed(1) + (' ' + adminText("秒 /", " s /") + ' ') + s.llm + (' ' + adminText("轮", " calls") + '</b></div>')
+      + ('<div class="rowline"><span>' + adminLabel("契约", "Contract") + '</span><b>') + s.contract + ' token</b></div>'
+      + (errText ? ('<div class="note bad">' + adminText("失败原因：", "Failure: ")) + esc(errText) + '</div>' : '')
       + '<div class="links">'
-      + (item.mission ? '<a id="awbl-rollback">一键回滚</a>' : '<a class="off">无可回滚委托</a>')
-      + '<a id="awbl-again">再建一处</a></div>';
+      + (item.mission ? ('<a id="awbl-rollback">' + adminLabel("一键回滚", "Roll back") + '</a>') : ('<a class="off">' + adminLabel("无可回滚委托", "Nothing to roll back") + '</a>'))
+      + ('<a id="awbl-again">' + adminLabel("再建一处", "Build another") + '</a></div>');
     box.innerHTML = body;
     var rb = $('awbl-rollback');
     if (rb) rb.onclick = function () {
-      if (!confirm('回滚本批 AI 产物？人工资产零影响。')) return;
-      note('正在回滚…');
+      if (!confirm(adminText("回滚本批 AI 产物？人工资产零影响。", "Revert this AI batch? Manual assets will remain."))) return;
+      note(adminText("正在回滚…", "Reverting…"));
       C.rollback(item.mission.id).then(function (j) {
-        note('已回滚 ' + (j.rolledBack || 0) + ' 件', 'ok');
+        note((adminText("已回滚", "Reverted") + ' ') + (j.rolledBack || 0) + (' ' + adminText("件", " items")), 'ok');
         lastResult = null; renderResult(null); loadStatus();
-      }).catch(function (e) { note('回滚失败：' + e.message, 'bad'); });
+      }).catch(function (e) { note(adminText("回滚失败：", "Rollback failed: ") + e.message, 'bad'); });
     };
     $('awbl-again').onclick = function () {
       var o = lastOpts || readOpts();
@@ -300,23 +302,23 @@
 
   function doBuild(opts) {
     if (state.busy) return;
-    if (!opts.prompt) { note('请先写一句话指令', 'bad'); return; }
+    if (!opts.prompt) { note(adminText("请先写一句话指令", "Enter a prompt"), 'bad'); return; }
     lastOpts = opts;
     busy(true);
-    note('正在选址…');
+    note(adminText("正在选址…", "Finding a site…"));
     C.buildOnce(opts, function (t) { note(t); }).then(function (item) {
       busy(false);
       lastResult = item;
       renderResult(item);
-      if (item.error) { note('失败：' + item.error + (item.mission ? '（可点「一键回滚」清理）' : ''), 'bad'); }
+      if (item.error) { note(adminText("失败：", "Failed: ") + item.error + (item.mission ? ('（' + adminText("可点「一键回滚」清理）", "select Roll back to clean up）")) : ''), 'bad'); }
       else {
         var s = statsOf(item.result);
         note(s.status === 'completed'
-          ? '完成：' + s.pieces + ' 件 / ' + s.buildings + ' 栋，' + (s.ms / 1000).toFixed(1) + ' 秒'
-          : '结束但状态 ' + s.status, s.status === 'completed' ? 'ok' : 'bad');
+          ? adminText("完成：", "Built: ") + s.pieces + (' ' + adminText("件 /", " items / ") + ' ') + s.buildings + (' ' + adminText("栋，", " buildings, ")) + (s.ms / 1000).toFixed(1) + (' ' + adminText("秒", " s"))
+          : (adminText("结束但状态", "Finished with status ") + ' ') + s.status, s.status === 'completed' ? 'ok' : 'bad');
       }
       loadStatus();
-    }).catch(function (e) { busy(false); note('失败：' + e.message, 'bad'); });
+    }).catch(function (e) { busy(false); note(adminText("失败：", "Failed: ") + e.message, 'bad'); });
   }
 
   function mapSvg(sites, spawn) {
@@ -325,9 +327,9 @@
     function pz(v) { return PAD + (v + 1000) / 2000 * (H - 2 * PAD); }
     function sx(v) { return v / 2000 * (W - 2 * PAD); }
     function sz(v) { return v / 2000 * (H - 2 * PAD); }
-    var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="片区分布示意">'
+    var s = '<svg viewBox="0 0 ' + W + ' ' + H + ('" width="100%" role="img" aria-label="' + adminText("片区分布示意", "District map") + '">')
       + '<rect x="8" y="8" width="244" height="160" rx="5" fill="none" stroke="#3b4a5d" stroke-width="1"/>'
-      + '<text x="14" y="20" fill="#64748b" font-size="9">平地范围 2000 × 2000</text>';
+      + ('<text x="14" y="20" fill="#64748b" font-size="9">' + adminText("平地范围 2000 × 2000", "Flat area 2,000 × 2,000") + '</text>');
     sites.forEach(function (p, i) {
       var x = px(p.x), z = pz(p.z), w = Math.max(4, sx(p.width)), d = Math.max(4, sz(p.depth));
       s += '<rect x="' + x.toFixed(1) + '" y="' + z.toFixed(1) + '" width="' + w.toFixed(1)
@@ -338,7 +340,7 @@
     if (spawn) {
       s += '<circle cx="' + px(spawn.x).toFixed(1) + '" cy="' + pz(spawn.z).toFixed(1)
         + '" r="3.5" fill="#57d98a"/><text x="' + (px(spawn.x) + 7).toFixed(1)
-        + '" y="' + (pz(spawn.z) + 3).toFixed(1) + '" fill="#93a2b6" font-size="9">出生点</text>';
+        + '" y="' + (pz(spawn.z) + 3).toFixed(1) + ('" fill="#93a2b6" font-size="9">' + adminText("出生点", "Spawn") + '</text>');
     }
     return s + '</svg>';
   }
@@ -346,51 +348,57 @@
   function doPreview() {
     if (!WORLD_BUILD_ENABLED || state.busy) return;
     var text = String($('awbl-cmd').value || '').trim();
-    if (!text) { note('请先写一句话指令', 'bad'); return; }
+    if (!text) { note(adminText("请先写一句话指令", "Enter a prompt"), 'bad'); return; }
     var n = Number(state.count) || 5;
-    busy(true); note('正在选址（' + n + ' 块地，纯只读、不落库）…');
+    busy(true); note(adminText("正在选址（", "Finding sites (") + n + (' ' + adminText("块地，纯只读、不落库）…", " plots, read only)…")));
     C.findSites(state.scale, 'auto', null, n).then(function (j) {
       busy(false);
       var sites = j.sites.slice(0, n);
-      if (sites.length < n) note('只找到 ' + sites.length + ' 块可用空地（请求 ' + n + ' 块）', 'bad');
-      else note('已找到 ' + sites.length + ' 块互不重叠的平地，尚未落库', 'ok');
+      if (sites.length < n) note((adminText("只找到", "Found only ") + ' ') + sites.length + (' ' + adminText("块可用空地（请求", " available plots (requested ") + ' ') + n + (' ' + adminText("块）", ")")), 'bad');
+      else note((adminText("已找到", "Found ") + ' ') + sites.length + (' ' + adminText("块互不重叠的平地，尚未落库", " distinct plots, not saved")), 'ok');
       var rows = sites.map(function (p, i) {
-        return '<div class="rowline"><span>' + (i + 1) + ' · ' + esc(state.layout === 'cross' ? '街区片区' : '建设片区')
+        return '<div class="rowline"><span>' + (i + 1) + ' · ' + esc(state.layout === 'cross' ? adminText("街区片区", "Street district") : adminText("建设片区", "Build area"))
           + '</span><b>' + p.x + ', ' + p.z + '</b></div>';
       }).join('');
       var pv = $('awbl-preview');
       pv.classList.remove('hide');
-      pv.innerHTML = '<div class="card-hd" style="margin-bottom:10px"><h2 style="font-size:13px">建设方案预览</h2>'
-        + '<span class="hint">干跑 · 尚未落库</span></div>'
+      pv.innerHTML = ('<div class="card-hd" style="margin-bottom:10px"><h2 style="font-size:13px">' + adminLabel("建设方案预览", "Plan preview") + '</h2>')
+        + ('<span class="hint">' + adminLabel("干跑 · 尚未落库", "Preview only") + '</span></div>')
         + '<div class="pv-grid"><div class="map">' + mapSvg(sites, j.spawn) + '</div>'
-        + '<div class="small">' + rows + '<div style="margin-top:8px;color:var(--awb-dim)">均为平地 · 互不重叠 · 不压人工资产</div></div></div>'
-        + '<div class="cost"><span>预计 <b>' + (sites.length * 1200) + '~' + (sites.length * 1500) + '</b> 件</span>'
-        + '<span><b>' + sites.length + '</b> 次 LLM 调用</span><span>约 <b>' + sites.length * 10 + '</b> 秒</span>'
-        + '<span>约 <b>' + sites.length * 1500 + '</b> token</span></div>'
+        + '<div class="small">' + rows + ('<div style="margin-top:8px;color:var(--awb-dim)">' + adminLabel("均为平地 · 互不重叠 · 不压人工资产", "Flat, non-overlapping areas clear of manual assets") + '</div></div></div>')
+        + ('<div class="cost"><span>' + adminLabel("预计", "Estimated ") + ' <b>') + (sites.length * 1200) + '~' + (sites.length * 1500) + ('</b> ' + adminText("件", " items") + '</span>')
+        + '<span><b>' + sites.length + ('</b> ' + adminText("次 LLM 调用", " LLM calls") + '</span><span>' + adminLabel("约", "About ") + ' <b>') + sites.length * 10 + ('</b> ' + adminText("秒", " s") + '</span>')
+        + ('<span>' + adminLabel("约", "About ") + ' <b>') + sites.length * 1500 + '</b> token</span></div>'
         + '<div class="act" style="margin-top:12px;padding-top:12px">'
-        + '<button class="go" disabled>确认执行</button>'
-        + '<span class="est">批量建造属第 2 期；当前只做只读预览，不花 token、不写库</span></div>';
-    }).catch(function (e) { busy(false); note('预览失败：' + e.message, 'bad'); });
+        + ('<button class="go" disabled>' + adminLabel("确认执行", "Confirm") + '</button>')
+        + ('<span class="est">' + adminLabel("批量建造属第 2 期；当前只做只读预览，不花 token、不写库", "Preview only. No writes or tokens until batch building is available.") + '</span></div>');
+    }).catch(function (e) { busy(false); note(adminText("预览失败：", "Preview failed: ") + e.message, 'bad'); });
   }
 
-  function loadStatus() {
-    C.reloadStatus().then(function (r) {
+  function renderStatus(r) {
       var cfg = r.config || {}, u = r.usage || {}, t = u.today || {};
-      var provider = (cfg.providerMap && (cfg.providerMap.plan || cfg.providerMap.summary)) || cfg.providerId || '跟随默认';
+      var provider = (cfg.providerMap && (cfg.providerMap.plan || cfg.providerMap.summary)) || cfg.providerId || adminText("跟随默认", "Default");
       var cells = [
-        [cfg.enabled ? '开启' : '关闭', '总闸'],
-        [t.calls != null ? t.calls : '—', '今日调用'],
-        [t.tokens != null ? Number(t.tokens).toLocaleString('zh-CN') : '—', '今日 token'],
-        ['—', '区域总数'],
+        [cfg.enabled ? adminText("开启", "On") : adminText("关闭", "Off"), adminText("总闸", "Enabled")],
+        [t.calls != null ? t.calls : '—', adminText("今日调用", "Calls today")],
+        [t.tokens != null ? Number(t.tokens).toLocaleString(window.i18n?.getCurrentLocale?.() || 'zh-CN') : '—', adminText("今日 token", "Tokens today")],
+        ['—', adminText("区域总数", "Regions")],
       ];
-      $('awbl-status').innerHTML = '<span><i class="dot' + (cfg.enabled ? ' on' : '') + '"></i>总闸 <b>'
-        + esc(cfg.enabled ? '开启' : '关闭') + '</b></span><i class="sep"></i><span>Provider <b>'
-        + esc(provider) + '</b></span><i class="sep"></i><span>今日 <b>'
-        + (t.calls != null ? t.calls : '—') + '</b> 次 / <b>'
-        + (t.tokens != null ? Number(t.tokens).toLocaleString('zh-CN') : '—') + '</b> token</span>';
+      $('awbl-status').innerHTML = '<span><i class="dot' + (cfg.enabled ? ' on' : '') + ('"></i>' + adminText("总闸", "Enabled") + ' <b>')
+        + esc(cfg.enabled ? adminText("开启", "On") : adminText("关闭", "Off")) + '</b></span><i class="sep"></i><span>Provider <b>'
+        + esc(provider) + ('</b></span><i class="sep"></i><span>' + adminLabel("今日", "Today ") + ' <b>')
+        + (t.calls != null ? t.calls : '—') + ('</b> ' + adminText("次 /", " calls /") + ' <b>')
+        + (t.tokens != null ? Number(t.tokens).toLocaleString(window.i18n?.getCurrentLocale?.() || 'zh-CN') : '—') + '</b> token</span>';
       $('awbl-metrics').innerHTML = cells.map(function (c) {
         return '<div class="metric"><div class="n">' + esc(c[0]) + '</div><div class="t">' + esc(c[1]) + '</div></div>';
       }).join('');
+  }
+
+  let statusSnapshot;
+  function loadStatus() {
+    C.reloadStatus().then(function (r) {
+      statusSnapshot = r;
+      renderStatus(r);
       return C.jreq('GET', '/api/world-ai/regions');
     }).then(function (j) {
       var box = $('awbl-metrics');
@@ -399,9 +407,36 @@
         if (last) last.textContent = j.regions.length;
       }
     }).catch(function (e) {
-      $('awbl-status').textContent = '状态读取失败：' + e.message;
+      $('awbl-status').textContent = adminText("状态读取失败：", "Status failed: ") + e.message;
     });
   }
+
+  function scaleSummary() {
+    return adminText(C.scaleOf(state.scale).estimate, {
+      small: 'About 400–600 items', medium: 'About 1,200–1,500 items',
+      large: 'About 2,000–2,800 items (estimate)'
+    }[state.scale]);
+  }
+
+  window.addEventListener('genesis:locale', function () {
+    if (!root || !$('awbl-cmd')) return;
+    if (statusSnapshot) {
+      const count = $('awbl-metrics').querySelector('.metric:last-child .n')?.textContent;
+      renderStatus(statusSnapshot);
+      if (count) $('awbl-metrics').querySelector('.metric:last-child .n').textContent = count;
+    }
+    const command = $('awbl-cmd');
+    command.placeholder = adminText('例如：建一个中世纪风格的小村庄，10 栋房，一条主街', 'e.g. A medieval village with ten houses on one main road');
+    if (command.value === command.defaultValue && state.tab === 'region') {
+      command.defaultValue = command.value = adminText('建一个中世纪风格的小村庄，10 栋房，一条主街，街边种树和花', 'A medieval village with ten houses on a tree-lined road with flowers');
+    }
+    if (state.tab === 'region') {
+      $('awbl-title').textContent = adminText('区域建设', 'Build region');
+      $('awbl-hint').textContent = adminText('一块地，一次成型', 'Build one region at a time');
+      $('awbl-est').textContent = scaleSummary() + adminText(' · 1 轮 LLM · 约 10 秒', ' · 1 LLM call · About 10 s');
+      if (!state.busy) $('awbl-go').textContent = adminText('开始建', 'Build');
+    }
+  });
 
   function bind() {
     [].forEach.call(root.querySelectorAll('.tab'), function (t) {
@@ -415,7 +450,7 @@
       b.classList.add('on');
       state[g] = b.getAttribute('data-value');
       if (g === 'scale') {
-        $('awbl-est').textContent = C.scaleOf(state.scale).estimate + ' · 1 轮 LLM · 约 10 秒';
+        $('awbl-est').textContent = scaleSummary() + (' · ' + adminText("1 轮 LLM · 约 10 秒", "1 LLM call · About 10 s"));
       }
       if (g === 'position') {
         $('awbl-row-manual').classList.toggle('hide', state.position !== 'manual');
@@ -423,8 +458,8 @@
     });
     $('awbl-sample').onclick = function () {
       $('awbl-cmd').value = state.tab === 'world'
-        ? '把出生点周围做成一个中世纪小镇，五片居住区，街边种树和花'
-        : '建一个现代街区，8 栋房，中间一条街，街边种树';
+        ? adminText("把出生点周围做成一个中世纪小镇，五片居住区，街边种树和花", "Build five medieval neighborhoods near spawn with trees and flowers.")
+        : adminText("建一个现代街区，8 栋房，中间一条街，街边种树", "Build a modern street with eight buildings and trees.");
       $('awbl-cmd').focus();
     };
     $('awbl-go').onclick = function () {
@@ -451,7 +486,7 @@
       }
     } catch (e) { /* ignore */ }
     bind();
-    loadStatus();
+    if (page.classList.contains('active')) loadStatus();
   }
 
   function boot() {
@@ -468,5 +503,5 @@
   }, 250);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
-  window.adminWorldBrainLite = { boot: boot, setTab: setTab };
+  window.adminWorldBrainLite = { boot: boot, setTab: setTab, loadStatus: loadStatus };
 })();

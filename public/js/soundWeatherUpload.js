@@ -28,7 +28,7 @@
    */
   function upload(file) {
     return new Promise(function (resolve, reject) {
-      if (!file) { reject(new Error('没有选到文件')); return; }
+      if (!file) { reject(new Error(adminText('没有选到文件', 'No file selected'))); return; }
 
       var fd = new FormData();
       fd.append('sound_file', file);

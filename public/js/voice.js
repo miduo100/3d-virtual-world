@@ -22,7 +22,10 @@ class VoiceManager {
     this.recognition = new SpeechRecognition();
     this.recognition.continuous = true;
     this.recognition.interimResults = true;
-    this.recognition.lang = 'zh-CN';
+    this.recognition.lang = PlayerText.locale();
+    window.addEventListener('genesis:locale', () => {
+      if (this.recognition) this.recognition.lang = PlayerText.locale();
+    });
 
     this.recognition.onstart = () => {
       this.isListening = true;
@@ -52,9 +55,9 @@ class VoiceManager {
       console.error('Voice recognition error:', event.error);
       // 错误反馈到聊天框（不再静默失败）
       if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-        UI.addChatMessage('系统', '麦克风权限被拒绝，语音识别不可用');
+        UI.addChatMessage(PlayerText.t("系统"), PlayerText.t("麦克风权限被拒绝，语音识别不可用"));
       } else if (event.error === 'network') {
-        UI.addChatMessage('系统', '语音识别服务网络异常（浏览器内置识别依赖外网服务）');
+        UI.addChatMessage(PlayerText.t("系统"), PlayerText.t("语音识别服务网络异常（浏览器内置识别依赖外网服务）"));
       }
     };
 

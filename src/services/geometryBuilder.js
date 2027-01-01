@@ -869,8 +869,8 @@ class GeometryBuilder {
   createOfficeWindows(scale) {
     const windows = [];
     
-    for (let floor = 0; floor < 5; floor++) {
-      const y = (floor * 3 + 5) * scale;
+    for (let floor = 0; floor < 4; floor++) {
+      const y = (4 + (floor + 0.5) * (15 - 4) / 4) * scale;
       
       for (let col = 0; col < 4; col++) {
         const x = (col - 1.5) * 2.2 * scale;
@@ -1213,7 +1213,7 @@ class GeometryBuilder {
           position: { x: 0, y: 0.05 * scale, z: 0 }
         },
         // 树木
-        ...this.createForestTrees(scale)
+        ...this.createForestTrees(scale, options.seed == null ? Math.random : this.seededRandom(options.seed))
       ]
     };
   }
@@ -1221,14 +1221,14 @@ class GeometryBuilder {
   /**
    * 创建森林树木
    */
-  createForestTrees(scale) {
+  createForestTrees(scale, random = Math.random) {
     const trees = [];
     const treeCount = 15;
     
     for (let i = 0; i < treeCount; i++) {
-      const x = (Math.random() - 0.5) * 18 * scale;
-      const z = (Math.random() - 0.5) * 18 * scale;
-      const height = 3 + Math.random() * 2;
+      const x = (random() - 0.5) * 18 * scale;
+      const z = (random() - 0.5) * 18 * scale;
+      const height = 3 + random() * 2;
       
       // 树干
       trees.push({

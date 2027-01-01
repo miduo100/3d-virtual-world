@@ -5,7 +5,9 @@
 const express = require('express');
 const router = express.Router();
 const { v4: uuidv4 } = require('uuid');
-const { query } = require('../database/db');
+const { query, pool } = require('../database/db');
+const { authenticateToken } = require('../middleware/auth');
+const { authenticateAdminToken } = require('../middleware/adminAuth');
 
 // ============================================================
 // 奖励池管理
@@ -19,6 +21,7 @@ router.get('/pools', async (req, res) => {
         COUNT(rc.id)                                         AS total_codes,
         COUNT(CASE WHEN rc.is_claimed = FALSE
                     AND (rc.expires_at IS NULL OR rc.expires_at > NOW())
+                    AND NOT EXISTS (SELECT 1 FROM world_drops d WHERE d.code_id=rc.id AND NOT d.is_picked AND d.expires_at > NOW())
                THEN 1 END)                                   AS available_codes,
         COUNT(CASE WHEN rc.is_claimed = TRUE THEN 1 END)     AS claimed_codes
       FROM reward_pools rp
@@ -52,12 +55,28 @@ router.post('/pools', async (req, res) => {
 
 // DELETE /api/inventory/pools/:id  删除奖励池
 router.delete('/pools/:id', async (req, res) => {
+  let client;
   try {
-    await query('DELETE FROM reward_pools WHERE id=$1', [req.params.id]);
+    // 奖励池删除会级联删除券码和背包记录。与玩法保存时的 FOR KEY SHARE 配对。
+    client = await pool.connect();
+    await client.query('BEGIN');
+    await client.query('SELECT id FROM reward_pools WHERE id=$1 FOR UPDATE', [req.params.id]);
+    const bound = await client.query(
+      `SELECT 1 FROM world_tasks WHERE source_template=$1 AND reward->>'poolId'=$2::uuid::text LIMIT 1`,
+      [require('../worldai/gameplay/playerTasks').TEMPLATE, req.params.id]);
+    if (bound.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: '玩法任务正在使用该奖励池，无法删除' });
+    }
+    await client.query('DELETE FROM reward_pools WHERE id=$1', [req.params.id]);
+    await client.query('COMMIT');
     res.json({ message: '奖励池已删除' });
   } catch (e) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
     console.error('[pools delete]', e);
     res.status(500).json({ error: '删除奖励池失败' });
+  } finally {
+    client?.release();
   }
 });
 
@@ -104,7 +123,8 @@ router.post('/pools/:id/import', async (req, res) => {
 });
 
 // GET /api/inventory/pools/:id/codes  查看某奖励池的码列表
-router.get('/pools/:id/codes', async (req, res) => {
+router.get('/pools/:id/codes', authenticateAdminToken, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   try {
     const result = await query(
       `SELECT rc.*, u.username AS claimed_by_name
@@ -134,6 +154,7 @@ router.get('/drops', async (req, res) => {
       FROM world_drops wd
       JOIN reward_codes rc ON rc.id = wd.code_id
       WHERE wd.is_picked = FALSE AND wd.expires_at > NOW()
+        AND NOT rc.is_claimed AND (rc.expires_at IS NULL OR rc.expires_at > NOW())
       ORDER BY wd.dropped_at DESC
     `);
     res.json({ drops: result.rows });
@@ -143,98 +164,45 @@ router.get('/drops', async (req, res) => {
   }
 });
 
-// POST /api/inventory/drops/:dropId/pick  拾取掉落物
-// body: { userId }
-router.post('/drops/:dropId/pick', async (req, res) => {
-  try {
-    const { dropId } = req.params;
-    const { userId: bodyUserId } = req.body;
-    // 安全修复 D2：身份只从 token 派生（此前可传任意 userId 盗领他人掉落；
-    // 上下文无身份时保持修复前行为，保证 SECURITY_GUARD_OFF=1 保险丝可完整回退）
-    const userId = (req.user && req.user.userId) || bodyUserId;
-    if (!userId) return res.status(400).json({ error: 'userId 必填' });
-
-    // 查询掉落物
-    const dropRes = await query(
-      `SELECT wd.*, rc.reward_name, rc.reward_desc, rc.code, rc.platform_url
-       FROM world_drops wd
-       JOIN reward_codes rc ON rc.id = wd.code_id
-       WHERE wd.id = $1`,
-      [dropId]
-    );
-    if (!dropRes.rows.length) return res.status(404).json({ error: '掉落物不存在' });
-
-    // Phase 6：原子拾取（事务化合并进 rewardService.pickDrop，修 §H.8-6 并发双领）
-    const picked = await require('../worldai/gameplay/rewardService').pickDrop(dropId, userId, { writeInventory: true });
-    if (!picked.ok) {
-      const map = { DROP_NOT_FOUND: [404, '掉落物不存在'], ALREADY_PICKED: [400, '该物品已被拾取'], EXPIRED: [400, '掉落物已过期消失'] };
-      const m = map[picked.code] || [500, picked.reason || '拾取失败'];
-      return res.status(m[0]).json({ error: m[1] });
-    }
-    const drop = picked.drop;
-
-    // Phase 4 埋点：交互事件（拾取；失败绝不阻断拾取）
-    try { require('../worldai/perception/eventLog').log({ type: 'object_interact', actorType: 'human', actorId: String(userId || ''), targetId: String(dropId), payload: { action: 'pick', rewardName: String(drop.reward_name || '').slice(0, 40) } }); } catch (e) { /* 静默 */ }
-    res.json({
-      message: '拾取成功',
-      item: {
-        id: picked.inventoryId,
-        rewardName: drop.reward_name,
-        rewardDesc: drop.reward_desc,
-        code: drop.code,
-        platformUrl: drop.platform_url,
+// 本地 pick 写背包；跨世界 mark-picked 返回已预留的兑换码，仍由原有 remote-add 回传。
+function pickup(writeInventory) {
+  return async (req, res) => {
+    try {
+      const { dropId } = req.params;
+      // 正常请求仅使用令牌身份。保留 SECURITY_GUARD_OFF 时的兼容行为。
+      const userId = req.user?.userId || req.body?.userId;
+      if (!userId) return res.status(400).json({ error: 'userId 必填' });
+      const picked = await require('../worldai/gameplay/rewardService').pickDrop(dropId, userId, { writeInventory });
+      if (!picked.ok) {
+        const status = { DROP_NOT_FOUND: 404, ALREADY_PICKED: 400, EXPIRED: 400, LIMIT_REACHED: 409, CODE_UNAVAILABLE: 409 };
+        return res.status(status[picked.code] || 500).json({ error: picked.reason, code: picked.code });
       }
-    });
-  } catch (e) {
-    console.error('[pick drop]', e);
-    res.status(500).json({ error: '拾取失败' });
-  }
-});
-
-// POST /api/inventory/drops/:dropId/mark-picked  只标记掉落物已拾取（不写背包，供家园世界模式使用）
-// body: { userId }
-router.post('/drops/:dropId/mark-picked', async (req, res) => {
-  try {
-    const { dropId } = req.params;
-    const { userId: bodyUserId } = req.body;
-    // 安全修复 D2：身份只从 token 派生（上下文无身份时保持修复前行为，便于保险丝回退）
-    const userId = (req.user && req.user.userId) || bodyUserId;
-    if (!userId) return res.status(400).json({ error: 'userId 必填' });
-
-    // 查询掉落物
-    const dropRes = await query(
-      `SELECT wd.*, rc.reward_name, rc.reward_desc, rc.code, rc.platform_url, rc.id AS code_id_val
-       FROM world_drops wd
-       JOIN reward_codes rc ON rc.id = wd.code_id
-       WHERE wd.id = $1`,
-      [dropId]
-    );
-    if (!dropRes.rows.length) return res.status(404).json({ error: '掉落物不存在' });
-
-    // Phase 6：原子拾取（只标记不进背包，供家园世界模式使用；合并进 rewardService.pickDrop）
-    const picked = await require('../worldai/gameplay/rewardService').pickDrop(dropId, userId, { writeInventory: false });
-    if (!picked.ok) {
-      const map = { DROP_NOT_FOUND: [404, '掉落物不存在'], ALREADY_PICKED: [400, '该物品已被拾取'], EXPIRED: [400, '掉落物已过期消失'] };
-      const m = map[picked.code] || [500, picked.reason || '标记失败'];
-      return res.status(m[0]).json({ error: m[1] });
-    }
-    const drop = picked.drop;
-
-    res.json({
-      message: '标记成功',
-      item: {
-        rewardName:  drop.reward_name,
-        rewardDesc:  drop.reward_desc,
-        code:        drop.code,
-        platformUrl: drop.platform_url,
-        codeId:      drop.code_id,
+      const drop = picked.drop;
+      if (writeInventory) {
+        try {
+          require('../worldai/perception/eventLog').log({
+            type: 'object_interact', actorType: 'human', actorId: String(userId), targetId: String(dropId),
+            payload: { action: 'pick', rewardName: String(drop.reward_name || '').slice(0, 40) }
+          });
+        } catch (e) { /* 埋点失败不影响已提交的领取 */ }
       }
-    });
-  } catch (e) {
-    console.error('[mark-picked]', e);
-    res.status(500).json({ error: '标记失败' });
-  }
-});
+      res.json({
+        message: writeInventory ? '拾取成功' : '标记成功',
+        item: {
+          ...(writeInventory ? { id: picked.inventoryId } : { codeId: drop.code_id }),
+          rewardName: drop.reward_name, rewardDesc: drop.reward_desc,
+          code: drop.code, platformUrl: drop.platform_url
+        }
+      });
+    } catch (e) {
+      console.error('[pick drop]', e.code);
+      res.status(500).json({ error: writeInventory ? '拾取失败' : '标记失败' });
+    }
+  };
+}
+
+router.post('/drops/:dropId/pick', pickup(true));
+router.post('/drops/:dropId/mark-picked', pickup(false));
 
 // POST /api/inventory/remote-add  跨世界远程写入背包（家园世界模式：奖励从外部世界回传到家园世界）
 // body: { homeUserId, rewardName, rewardDesc, code, platformUrl, sourceWorldUrl }
@@ -323,7 +291,11 @@ router.post('/remote-add', async (req, res) => {
 // ============================================================
 
 // GET /api/inventory/bag/:userId  获取玩家背包
-router.get('/bag/:userId', async (req, res) => {
+router.get('/bag/:userId', authenticateToken, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (!req.user?.userId || String(req.user.userId).toLowerCase() !== req.params.userId.toLowerCase()) {
+    return res.status(403).json({ error: '只能查看自己的背包' });
+  }
   try {
     const result = await query(
       `SELECT pi.id, pi.acquired_at, pi.is_used, pi.used_at,
@@ -332,7 +304,7 @@ router.get('/bag/:userId', async (req, res) => {
        JOIN reward_codes rc ON rc.id = pi.code_id
        WHERE pi.user_id = $1
        ORDER BY pi.acquired_at DESC`,
-      [req.params.userId]
+      [req.user.userId]
     );
     res.json({ items: result.rows });
   } catch (e) {
@@ -366,7 +338,8 @@ router.post('/bag/:itemId/use', async (req, res) => {
 // ============================================================
 
 // GET /api/inventory/admin/issued  管理后台查看所有发放记录
-router.get('/admin/issued', async (req, res) => {
+router.get('/admin/issued', authenticateAdminToken, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   try {
     const result = await query(`
       SELECT pi.id, pi.acquired_at, pi.is_used, pi.used_at,

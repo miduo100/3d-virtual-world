@@ -12,7 +12,7 @@
  */
 'use strict';
 
-const { query, pool } = require('../database/db');
+const { query } = require('./draftDb');
 const { getWorldId } = require('../worldai/config');
 const terrainGround = require('../worldai/assembly/terrainGround');
 
@@ -22,6 +22,18 @@ const WORLD_HALF_EXTENT = 1000;
 const SPAWN_PROTECT_RADIUS = 5;
 /** 默认返回附近对象半径（米） */
 const NEARBY_RADIUS = 10;
+
+// MCP 对外统一用度；world_objects 与 Three.js 的 Euler 分量均为弧度。
+function degrees(rad) { return Number(rad) * 180 / Math.PI; }
+function radians(deg) {
+  const angle = Number(deg) * (Math.PI / 180);
+  if (!Number.isFinite(angle)) throw Object.assign(new Error('旋转角度必须是有限数值'), { code: 'ARG_INVALID' });
+  return angle;
+}
+
+function footprintRadius(unitRadius, sx = 1, sz = 1) {
+  return (Number(unitRadius) > 0 ? Number(unitRadius) : 1) * Math.max(Math.abs(Number(sx)) || 1, Math.abs(Number(sz)) || 1);
+}
 
 // ==================== 读 ====================
 
@@ -78,7 +90,7 @@ function dto(row) {
     name: row.name || null,
     model_path: row.model_path || null,
     position: { x: Number(row.position_x), y: Number(row.position_y), z: Number(row.position_z) },
-    rotation: { x: Number(row.rotation_x), y: Number(row.rotation_y), z: Number(row.rotation_z) },
+    rotation: { x: degrees(row.rotation_x), y: degrees(row.rotation_y), z: degrees(row.rotation_z) },
     scale: { x: Number(row.scale_x), y: Number(row.scale_y), z: Number(row.scale_z) },
     has_desc: !!(row.agent_description && String(row.agent_description).trim()),
   };
@@ -93,9 +105,13 @@ async function listObjects({ limit = 20, offset = 0, type, region, x, z, radius 
   let i = 1;
   if (type) { params.push(type); conds.push(`type = $${i++}`); }
   if (region) { params.push(region); conds.push(`region_id = $${i++}`); }
-  if (x != null && z != null && radius != null) {
+  if (x != null || z != null || radius != null) {
+    if ([x, z, radius].some(v => v == null || !Number.isFinite(Number(v))) || Number(radius) <= 0) {
+      throw Object.assign(new Error('半径筛选需要 x、z 和正数 radius'), { code: 'POSITION_INVALID' });
+    }
     params.push(Number(x), Number(z), Number(radius));
-    conds.push(`(position_x - $${i++})^2 + (position_z - $${i + 1})^2 <= $${i + 2}^2`); i += 2;
+    conds.push(`(position_x - $${i})^2 + (position_z - $${i + 1})^2 <= $${i + 2}::float8^2`);
+    i += 3;
   }
   const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
   params.push(lim, off);
@@ -115,12 +131,12 @@ async function listObjects({ limit = 20, offset = 0, type, region, x, z, radius 
 }
 
 /** 单对象全字段（含描述、半径、锚点、归属；threejs_code 只回长度） */
-async function getObject(id) {
+async function getObject(id, lock = false) {
   const r = await query(
     `SELECT o.*, b.unit_radius
        FROM world_objects o
        LEFT JOIN model_bounds b ON b.path = o.model_path
-      WHERE o.id = $1::int LIMIT 1`,
+      WHERE o.id = $1::int LIMIT 1` + (lock ? ' FOR UPDATE OF o' : ''),
     [id]
   );
   if (!r.rows.length) {
@@ -133,6 +149,8 @@ async function getObject(id) {
   d.description = row.agent_description || null;
   d.unit_radius = row.unit_radius != null ? Number(row.unit_radius) : null;
   d.is_locked = !!row.is_locked;
+  d.cast_shadow = !!row.cast_shadow;
+  d.receive_shadow = !!row.receive_shadow;
   d.has_collision = !!row.has_collision;
   d.visible = row.visible !== false;
   d.origin = row.origin || 'human';
@@ -193,8 +211,10 @@ async function guardPlacement(x, z) {
   try {
     const sp = await query("SELECT config_value FROM system_config WHERE config_key = 'world_spawn_point' LIMIT 1");
     if (sp.rows.length && sp.rows[0].config_value) {
-      const p = JSON.parse(sp.rows[0].config_value);
-      const px = Number(p.position && p.position.x), pz = Number(p.position && p.position.z);
+      const raw = sp.rows[0].config_value;
+      const p = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const pos = p.position || p;
+      const px = Number(pos.x), pz = Number(pos.z);
       if (Number.isFinite(px) && Number.isFinite(pz)) {
         const d = Math.hypot(fx - px, fz - pz);
         if (d < SPAWN_PROTECT_RADIUS) {
@@ -205,8 +225,7 @@ async function guardPlacement(x, z) {
       }
     }
   } catch (e) {
-    if (e.code === 'SPAWN_PROTECTED') throw e;
-    /* 出生点读不到不阻断 */
+    if (!(e instanceof SyntaxError)) throw e;
   }
   return { ok: true };
 }
@@ -221,13 +240,15 @@ async function radiusOf(modelPath) {
 
 /** 解析摆放坐标（绝对 或 相对 relativeTo+relation+distance）。preview 与真实执行共用同一份公式。
  *  返回 {x, z}；relativeTo 指向的对象不存在时抛 OBJECT_NOT_FOUND（供 preview 识别"相对目标未落地"）。 */
-async function resolvePlacementArgs(a) {
+async function resolvePlacementArgs(a, lookup = getObject, fallbackDistance) {
   let x = Number(a.x), z = Number(a.z);
   if (a.relativeTo != null) {
-    const rel = await getObject(a.relativeTo);
-    const d = Number(a.distance) || ((rel.unit_radius || 1) + await radiusOf(a.model_path));
+    const rel = await lookup(a.relativeTo);
+    const d = a.distance != null ? Number(a.distance) : fallbackDistance != null ? fallbackDistance :
+      footprintRadius(rel.unit_radius, rel.scale.x, rel.scale.z) +
+      footprintRadius(await radiusOf(a.model_path), a.scale_x, a.scale_z);
     const ry = (rel.rotation && rel.rotation.y) || 0;
-    const rad = ry * Math.PI / 180;
+    const rad = radians(ry);
     // three.js 局部 -Z 为「前方」：front=(-sin ry, -cos ry)
     const dirs = {
       center: { x: 0, z: 0 },
@@ -236,7 +257,11 @@ async function resolvePlacementArgs(a) {
       right: { x: Math.cos(rad), z: -Math.sin(rad) },
       left: { x: -Math.cos(rad), z: Math.sin(rad) },
     };
-    const dir = dirs[a.relation] || dirs.center;
+    const relation = a.relation || 'center';
+    if (!Object.prototype.hasOwnProperty.call(dirs, relation) || !Number.isFinite(d) || d < 0) {
+      throw Object.assign(new Error('相对方向需为 center/front/back/left/right，距离需为非负数'), { code: 'ARG_INVALID' });
+    }
+    const dir = dirs[relation];
     x = rel.position.x + dir.x * d;
     z = rel.position.z + dir.z * d;
   }
@@ -244,7 +269,7 @@ async function resolvePlacementArgs(a) {
 }
 
 /** 放一个对象（真正落库）。返回 { id, nearby }。 */
-async function placeObject(args) {
+async function placeObject(args, groundAt = terrainGround.groundAt) {
   const a = args || {};
   const modelPath = String(a.model_path || '').trim();
   if (!modelPath) {
@@ -258,14 +283,17 @@ async function placeObject(args) {
   let y = Number(a.y);
   if (a.snap !== 'none') {
     // 默认贴地：AI 不给 y 时服务端算（历史坑：y 必须服务端权威，不抄客户端公式）
-    try { y = await terrainGround.groundAt(x, z); } catch (e) { y = 0; }
+    y = (await groundAt(x, z)) ?? 0;
   } else if (!Number.isFinite(y)) {
     y = 0;
   }
 
   const name = String(a.name || '').slice(0, 255);
   const scaleX = Number(a.scale_x) || 1, scaleY = Number(a.scale_y) || 1, scaleZ = Number(a.scale_z) || 1;
-  const rotY = Number(a.rotation_y) || 0;
+  const rotY = radians(a.rotation_y ?? 0);
+  if (![scaleX, scaleY, scaleZ].every(Number.isFinite)) {
+    throw Object.assign(new Error('缩放必须是有限数值'), { code: 'ARG_INVALID' });
+  }
   const desc = String(a.description || '').slice(0, 500) || null;
 
   const r = await query(
@@ -280,7 +308,7 @@ async function placeObject(args) {
       a.has_collision === true, desc, String(a.createdBy || 'builder')]
   );
   const id = r.rows[0].id;
-  const newRadius = await radiusOf(modelPath) * Math.max(scaleX, scaleZ);
+  const newRadius = footprintRadius(await radiusOf(modelPath), scaleX, scaleZ);
   const nearby = await nearbyOf(x, z, NEARBY_RADIUS, String(id), newRadius);
   return { id: String(id), position: { x, y, z }, nearby };
 }
@@ -371,30 +399,34 @@ async function describeMissing({ limit = 20 } = {}) {
 
 // ==================== 小工具 ====================
 
-/** 附近对象清单（给 AI 避让/相对摆放参考）；newRadius>0 时附 AABB 冲突标记（P1 重叠检测） */
-async function nearbyOf(x, z, radius, excludeId, newRadius) {
+/** 按水平包围圆预警，优先返回冲突，避免密集区域前 20 件把冲突挤掉。 */
+async function nearbyOf(x, z, radius, excludeId, newRadius, ignoredIds = []) {
+  const nr = Number(newRadius) || 0;
   const r = await query(
     `SELECT o.id, o.type, o.name, o.position_x, o.position_y, o.position_z, o.rotation_y, o.agent_description,
             o.scale_x, o.scale_z, b.unit_radius
        FROM world_objects o
        LEFT JOIN model_bounds b ON b.path = o.model_path
-      WHERE (o.position_x - $1)^2 + (o.position_z - $2)^2 <= $3^2
+      WHERE (o.position_x - $1)^2 + (o.position_z - $2)^2 <= $3::float8^2
         AND o.id <> $4::int
-      ORDER BY (o.position_x - $1)^2 + (o.position_z - $2)^2 ASC
+        AND NOT (o.id = ANY($5::int[]))
+      ORDER BY ($6::float8 > 0 AND (o.position_x - $1)^2 + (o.position_z - $2)^2 <
+        ($6 + (CASE WHEN b.unit_radius > 0 THEN b.unit_radius ELSE 1 END)
+          * GREATEST(COALESCE(NULLIF(abs(o.scale_x), 0), 1), COALESCE(NULLIF(abs(o.scale_z), 0), 1)))^2) DESC,
+        (o.position_x - $1)^2 + (o.position_z - $2)^2 ASC
       LIMIT 20`,
-    [Number(x), Number(z), Number(radius) || NEARBY_RADIUS, Number(excludeId) || -1]
+    [Number(x), Number(z), Number(radius) || NEARBY_RADIUS, Number(excludeId) || -1, ignoredIds, nr]
   );
-  const nr = Number(newRadius) || 0;
   return r.rows.map((o) => {
     const dist = Math.hypot(o.position_x - x, o.position_z - z);
-    const oRadius = (Number(o.unit_radius) > 0 ? Number(o.unit_radius) : 1) * Math.max(Math.abs(Number(o.scale_x)) || 1, Math.abs(Number(o.scale_z)) || 1);
+    const oRadius = footprintRadius(o.unit_radius, o.scale_x, o.scale_z);
     const conflict = nr > 0 && dist < (nr + oRadius);
     return {
       id: String(o.id),
       type: o.type,
       name: o.name || null,
       distance: Number(dist.toFixed(1)),
-      direction_y: Number(o.rotation_y),
+      direction_y: degrees(o.rotation_y),
       description: o.agent_description || null,
       ...(conflict ? { conflict: true, note: `与附近对象 [${o.id}] ${o.name || '(无名)'} 距离 ${dist.toFixed(1)}m，可能重叠（半径 ${oRadius.toFixed(1)}m）` } : {}),
     };
@@ -405,6 +437,7 @@ module.exports = {
   WORLD_HALF_EXTENT,
   SPAWN_PROTECT_RADIUS,
   NEARBY_RADIUS,
+  degrees, radians, radiusOf, footprintRadius,
   worldInfo,
   assetSources,
   isSourceEnabled,

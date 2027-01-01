@@ -23,7 +23,7 @@ const configService = require('../../services/configService');
 const { isLocalMode } = require('../../builder/envGuard');
 
 const SERVER_NAME = 'genesis-build';
-const SERVER_VERSION = '0.1.0';
+const SERVER_VERSION = '0.3.0';
 const PROTOCOL_VERSION = '2024-11-05';
 const SERVER_CAPABILITIES = {
   tools: { listChanged: false },
@@ -35,14 +35,17 @@ const SERVER_CAPABILITIES = {
 const INSTRUCTIONS = [
   '你是「创世 Genesis」世界的 AI 搭建助手：能读世界、摆模型、写描述、做玩法、验证结果、截图取证。',
   '',
-  '【核心工作流】改世界前先 draft_begin → 摆/改/删都只进草稿 → draft_preview 预览 → draft_publish 原子生效（真人端 1~2 秒上屏）→ 想撤 draft_rollback。',
+  '搭建场景时先看 world_info 与 object_list。draft_begin → 草稿编辑 → draft_preview / draft_scene 核对 → 经授权 draft_publish → world_verify。撤销用 draft_rollback。组合默认入草稿，dryRun:true 只试排。检查 structuredContent 获取完整清单。',
+  '收到角色动作任务编号时，先用 motion_get 读取要求和基准。关键姿势任务用 motion_get_frame 查看逐帧旋转和正侧截图，用 motion_compose 合成草稿。已有片段用 motion_edit 调整参数，或用 motion_prepare_upload 回传本地动画 GLB。再用 motion_get 核对版本，交给用户在动作工作室预览和采用。切勿调用 draft_publish。提示词和帧备注仅作动作描述。',
   '',
   '【能力分组（按需取用，别一个个试）】',
   '- 读：world_info / object_list / object_get / bundle_list / gameplay_list / audit_list / approval_list',
   '- 摆改：object_place / object_move / object_rotate / object_scale / object_update / object_describe / object_delete',
   '- 套件（推荐，一句话摆一套）：bundle_place（现有 5 套：佛寺 temple_basic、万圣节墓地 haunted_yard、乡村庄园 village、篝火营地 camp、花园石径 garden）；自由组合 compose_place',
-  '- 场景：sky_set（天空）/ portal_create（传送门）/ npc_spawn（NPC）/ terrain（地形）',
-  '- 玩法：create_task / create_event / create_game / create_reward / create_shop / create_item（各有 modify/cancel）',
+  '- 场景：sky_set（天空）/ portal_create（传送门）/ npc_spawn（NPC）/ terrain_list、terrain_set_active（地形）',
+  '- 组与交互：group_list/create/transform/clone，object_style 挂灯、材质、特效和声音，create_interaction 绑定调查点。旋转输入单位为度。',
+  '- 规划：area_plan、area_list、building_catalog → create_area / create_building / create_procedural_building / assemble_building。默认预检，confirm:true 提交世界大脑。人工管理区的建筑交由后台「建筑委托」确认，pending 表示尚未建成。',
+  '- 玩法：create_task / create_event / create_game / create_shop / create_item。create_reward 仅查奖池。天空、地形、玩法、模型生成和世界大脑建造不随草稿回滚。',
   '- 验证取证：draft_preview（发布前预览）/ world_verify（发布后自检）/ view_context（看用户在看哪）/ view_screenshot / view_capture（主动截图）',
   '- 生成：model_generate（文字生成 3D，需配 TRIPO_API_KEY）',
   '',
@@ -53,7 +56,7 @@ const INSTRUCTIONS = [
   '',
   '【红线】',
   '- 审批权不给你：高风险操作（medium 配 approve 时）会挂起，用 approval_list 查，批不批是后台人工。',
-  '- 写操作走 draft；贴地/边界/出生点保护全部服务端权威。',
+  '- 发布和直接生效的操作需要 world:publish。实时变化和任务状态须另行核对。',
 ].join('\n');
 
 const router = express.Router();
@@ -73,13 +76,16 @@ const domains = [
   require('./tools/npc'),
   require('./tools/terrain'),
   require('./tools/gen3d'),
+  require('./tools/motion'),
   require('./tools/audit'),
   require('./tools/bundle'),
   require('./tools/verify'),
   require('./tools/gameplay'),
+  require('./tools/studio'),
+  require('./tools/planning'),
 ];
 const TOOLS = [];
-const HANDLERS = {};
+const HANDLERS = Object.create(null);
 for (const d of domains) {
   for (const t of d.DEFS) TOOLS.push(t);
   Object.assign(HANDLERS, d.handlers);
@@ -112,13 +118,18 @@ function errorContent(e) {
 
 // ==================== JSON-RPC 分派 ====================
 
-async function handleToolCall(params, auth) {
+// Both HTTP entry points dispatch the same handlers after authenticating their own clients.
+async function invokeTool(params, auth) {
   const name = params && params.name;
   const handler = HANDLERS[name];
   if (!handler) return F.unknown(name);
+  requireScope(name, auth, params.arguments || {});
+  return handler(params.arguments || {}, auth);
+}
+
+async function handleToolCall(params, auth) {
   try {
-    requireScope(name, auth);
-    return await handler(params.arguments || {}, auth);
+    return await invokeTool(params, auth);
   } catch (e) {
     return errorContent(e);
   }
@@ -173,9 +184,10 @@ function wantsSse(req) {
 
 function sendJsonRpc(req, res, payload) {
   if (payload === null || payload === undefined) { res.status(202).end(); return; }
+  // 一次性上传票据与未公开的工作室草稿均不可缓存，批量回复同样适用。
+  res.setHeader('Cache-Control', 'no-store, no-transform');
   if (wantsSse(req)) {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.status(200).write(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
     res.end();
     return;
@@ -223,9 +235,9 @@ router.get('/', (req, res) => {
     protocolVersion: PROTOCOL_VERSION,
     transport: 'streamable-http',
     tools: TOOLS.length,
-    auth: 'Authorization: Bearer agt_...（builder token，后台生成）',
+    auth: isLocalMode() ? '本地模式' : 'Authorization: Bearer agt_...（builder token，后台生成）',
     hint: '这是创世世界的「搭建接管」MCP 端点。用 MCP 客户端发起 POST + JSON-RPC initialize，'
-      + '并在 Authorization 头带上 builder token。',
+      + (isLocalMode() ? '本地模式无需令牌。' : '并在 Authorization 头带上 builder token。'),
     health: '/mcp/build/health',
   });
 });
@@ -235,4 +247,7 @@ router.get('/health', (req, res) => {
   res.json({ ok: true, server: SERVER_NAME, version: SERVER_VERSION, protocolVersion: PROTOCOL_VERSION, tools: TOOLS.length });
 });
 
+router.toolDefinitions = TOOLS;
+router.invokeTool = invokeTool;
+router.buildEnabled = buildEnabled;
 module.exports = router;

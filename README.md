@@ -3,7 +3,7 @@
 > 🌐 English | [简体中文](./README_CN.md)
 
 [![License](https://img.shields.io/badge/License-Subscription-blue.svg)](./LICENSE)
-[![Node.js](https://img.shields.io/badge/Node.js-≥18-green.svg)](https://nodejs.org)
+[![Node.js](https://img.shields.io/badge/Node.js-22.12%2B-green.svg)](https://nodejs.org)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-≥17-blue.svg)](https://www.postgresql.org)
 [![Three.js](https://img.shields.io/badge/Three.js-0.185-black.svg)](https://threejs.org)
 [![MCP](https://img.shields.io/badge/MCP-%2Fmcp%20%2B%20%2Fmcp%2Fbuild-7F77DD.svg)](./docs/MCP%E8%83%BD%E5%81%9A%E4%BB%80%E4%B9%88.md)
@@ -187,11 +187,17 @@ Have you noticed that the current internet is bound by layers of constraints? Af
 
 | Software | Minimum Version | Recommended Version |
 |------|---------|---------|
-| Node.js | 18.x | 20.x |
+| Node.js | 22.12 | 24.x |
 | PostgreSQL | 17 | 18.1 |
 | Port | 3002 (app + WebSocket shared) | - |
 
-> **Full deployment process** (environment setup / .env details / database import / Nginx / PM2 / federation system) please refer to standalone deployment docs:
+**First installation**. Create an empty UTF-8 database and restrict access to the installer to administrators.
+
+1. Make a separate runtime copy of the source. In that new directory only, move out the sample `.env` tracked by the repository and run `npm ci --omit=dev`. The full ZIP for Linux x64 with glibc already includes dependencies, so you can skip this step.
+2. Run `node src/server.js` and open `http://127.0.0.1:3002/install` locally. Test the database connection, enter your world name, URL and administrator credentials, and click **Start installation**. The wizard creates the tables automatically.
+3. When setup exits, start the server again if it does not restart automatically. Keep the generated `.env` private and out of Git. Configure your own API keys in the admin panel before using third-party AI or cloud services.
+
+**Existing worlds**. Back up your site and database, then follow the incremental update guide in the update ZIP. Never reimport the fresh-install template or run setup again.
 
 | Document | Description |
 |------|------|
@@ -208,10 +214,9 @@ Have you noticed that the current internet is bound by layers of constraints? Af
 | 3D Main World | `http://localhost:3002/world` | Always the main world, regardless of the home setting |
 | Hosted Work (direct) | `http://localhost:3002/play/<slug>` | Any enabled AI work (slug shown in Admin → AI Content Import) |
 | Admin Console | `http://localhost:3002/admin.html` | Includes "AI Content Import" and "MCP Build" |
-| Admin Login Page | `http://localhost:3002/admin_login.html` | |
+| Admin Login Page | `http://localhost:3002/admin_login.html` | Use the credentials you chose during setup |
 | MCP Endpoints | `http://localhost:3002/mcp` / `http://localhost:3002/mcp/build` | Visitor AI explores the world / owner AI builds the world; see [What MCP can do](./docs/MCP%E8%83%BD%E5%81%9A%E4%BB%80%E4%B9%88.md) |
 | Agent Discovery Page | `http://localhost:3002/agents/` | Landing page written for AI agents |
-| Default Admin Account | `admin / admin123456` | **Please change immediately!** |
 
 ---
 
@@ -270,7 +275,7 @@ Have you noticed that the current internet is bound by layers of constraints? Af
 ├── database/                         # SQL migration scripts
 ├── docs/                             # Design docs: work integration spec, MCP capabilities, development plans
 ├── examples/mcp-server/              # Source of the agent-virtual-world npm package (standalone MCP stdio client)
-├── db_export.sql                     # Complete database export
+├── db_export.sql                     # Fresh install template, identical to database/00_init_all.sql
 ├── Dockerfile                        # Docker build config
 ├── docker-compose.yml                # Docker Compose orchestration
 ├── package.json                      # Project dependencies
@@ -710,7 +715,7 @@ Database password is incorrect, check if `DB_PASSWORD` in `.env` matches the act
 
 ### Startup Error: `column "xxx" does not exist`
 
-Database is missing fields, execute migration scripts or re-import `db_export.sql`.
+Verify the database connection and startup logs. Back up the site and check for missing migrations or insufficient privileges. Never reimport the full template. See [Database setup and upgrades](./Database_Import.md).
 
 ### Frontend Error: `Failed to fetch`
 

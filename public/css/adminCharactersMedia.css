@@ -1,0 +1,119 @@
+/* 动作、音效分区在角色编辑器右栏内独立排版。 */
+#templateModal :is(#tmpl-sub-anims, #tmpl-sub-sounds) {
+  --rcm-key: var(--rc-accent, #73e4b6);
+  --rcm-dim: var(--rc-muted, #a1b0be);
+  --rcm-line: var(--rc-border, #303c4b);
+  --rcm-soft: rgba(128, 159, 188, .085);
+  container-type: inline-size;
+  min-width: 0;
+}
+#templateModal :is(#tmpl-sub-anims, #tmpl-sub-sounds) .rcm-choices {
+  display: flex;
+  flex-wrap: wrap;
+  padding: 4px;
+  gap: 4px;
+  border-radius: 8px;
+  background: var(--rcm-soft);
+}
+#templateModal :is(#tmpl-sub-anims, #tmpl-sub-sounds) :is(.rcm-btn, .rcm-file) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 9px;
+  min-height: 30px;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--rcm-line);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  margin: 0;
+  white-space: nowrap;
+}
+#templateModal :is(#tmpl-sub-anims, #tmpl-sub-sounds) .rcm-choices .rcm-btn {
+  flex: 1 0 auto;
+  border-color: transparent;
+  padding-inline: 5px;
+}
+#templateModal :is(#tmpl-sub-anims, #tmpl-sub-sounds) .rcm-choices .rcm-btn[aria-pressed=true] {
+  background: rgba(100, 224, 180, .12);
+  border-color: rgba(100, 224, 180, .25);
+  color: var(--rcm-key);
+  font-weight: 600;
+}
+#templateModal :is(#tmpl-sub-anims, #tmpl-sub-sounds) .rcm-file {
+  position: relative;
+  overflow: hidden;
+  color: var(--rcm-key);
+}
+#templateModal :is(#tmpl-sub-anims, #tmpl-sub-sounds) .rcm-file input[type=file] {
+  display: block;
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  cursor: pointer;
+}
+#templateModal :is(#tmpl-sub-anims, #tmpl-sub-sounds) :is(.rcm-btn, .rcm-file):is(:hover, :focus-within) {
+  border-color: var(--rcm-key);
+  color: var(--rcm-key);
+}
+#templateModal :is(#tmpl-sub-anims, #tmpl-sub-sounds) .rcm-remove:hover {
+  border-color: #ff9986;
+  color: #ff9986;
+}
+#templateModal .rcm-hint {
+  margin: 0;
+  color: var(--rcm-dim);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+#templateModal :is(.rcm-toolbar, .rcm-row, .rcm-tools) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#templateModal .rcm-tools {
+  flex-wrap: wrap;
+  gap: 5px;
+  justify-content: flex-end;
+}
+#templateModal .rcm-toolbar select {
+  min-width: 0;
+  flex: 1;
+}
+#templateModal .rcm-row {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--rcm-line);
+}
+#templateModal .rcm-row:first-child { padding-top: 0; }
+#templateModal .rcm-info { min-width: 0; flex: 1 0 94px; }
+#templateModal .rcm-info strong { font-size: 13px; font-weight: 600; }
+#templateModal .rcm-info small {
+  display: block;
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--rcm-dim);
+  font-size: 11px;
+}
+#templateModal .rcm-pending small { color: #ffbe7a; }
+#templateModal #tmpl-sub-sounds .rcm-info select {
+  width: 100%;
+  padding: 3px;
+  min-width: 0;
+  margin: 5px 0 0;
+  font-size: 12px;
+}
+@container (max-width: 384px) {
+  #templateModal .rcm-row { flex-direction: column; align-items: stretch; }
+  #templateModal .rcm-info { flex: none; }
+  #templateModal .rcm-tools { justify-content: flex-start; }
+}

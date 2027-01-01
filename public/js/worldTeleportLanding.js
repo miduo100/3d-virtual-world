@@ -192,7 +192,7 @@
 
       console.warn('[TeleportLanding] 落点 ' + Math.round(waited) + 'ms 内没有加载出地面，已退回传送前位置');
       if (typeof UI !== 'undefined' && UI.addChatMessage) {
-        UI.addChatMessage('系统', '⚠️ 目标位置加载超时，已退回原地');
+        UI.addChatMessage(PlayerText.t("系统"), '⚠️ ' + PlayerText.t("目标位置加载超时，已退回原地"));
       }
     }
     return true;

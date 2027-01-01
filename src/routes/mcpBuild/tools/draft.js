@@ -69,7 +69,7 @@ async function draft_begin(args, ctx) {
     '接下来：object_place / object_describe / object_delete 都带这个 draftId；',
     '最后 draft_publish 一次性生效，或 draft_rollback 全部撤回。',
   ];
-  return F.ok(lines.join('\n'));
+  return F.ok(lines.join('\n'), { draftId:d.id, expiresAt:d.expires_at });
 }
 
 async function draft_status(args, ctx) {
@@ -90,7 +90,7 @@ async function draft_status(args, ctx) {
   }
   lines.push('');
   lines.push('下一步：draft_publish 生效 / draft_rollback 撤回 / 继续追加操作。');
-  return F.ok(lines.join('\n'));
+  return F.ok(lines.join('\n'), { draftId:d.id,status:d.status,steps:ops.map(o=>({seq:o.seq,tool:o.tool,ids:o.undo?.ids||[o.undo?.id].filter(Boolean),groupId:o.undo?.groupId})) });
 }
 
 async function draft_publish(args, ctx) {
@@ -98,27 +98,30 @@ async function draft_publish(args, ctx) {
   const lines = [
     `已发布：${r.published} 步操作全部生效。`,
     `- 受影响对象：${(r.ids || []).length} 个（${r.ids.join(', ') || '无'}）`,
-    `- 已广播 WORLD_OBJECTS_CHANGED（rev=${r.rev}），真人端 1~2 秒内可见。`,
+    r.warning || `- 已广播 WORLD_OBJECTS_CHANGED（rev=${r.rev}）。`,
     '',
     '下一步：object_list 确认结果；想撤回用 draft_rollback。',
   ];
-  return F.ok(lines.join('\n'));
+  return F.ok(lines.join('\n'), r);
 }
 
 async function draft_rollback(args, ctx) {
   const r = await draft.rollback({ draftId: args.draftId, worldId: ctx.worldId, tokenId: ctx.tokenId, tokenPrefix: ctx.prefix });
   const lines = [
     `已回滚：${r.undone} 步操作已反向恢复。`,
-    `- 已广播 WORLD_OBJECTS_CHANGED（rev=${r.rev}）。`,
+    r.warning || `- 已广播 WORLD_OBJECTS_CHANGED（rev=${r.rev}）。`,
     '',
     '下一步：object_list 确认已恢复。',
   ];
-  return F.ok(lines.join('\n'));
+  return F.ok(lines.join('\n'), r);
 }
 
 async function draft_preview(args, ctx) {
   try {
-    const { draft: d, rows, summary } = await draft.previewOps(args.draftId, ctx.worldId);
+    const d = await draft.getActiveDraft(args.draftId, ctx.worldId);
+    const { rows, summary } = d.status === 'open'
+      ? await draft.previewOps(args.draftId, ctx.worldId)
+      : await require('../../../builder/draftScene').describe(args.draftId, ctx.worldId);
     const statusName = { open: '进行中', published: '已发布', rolledback: '已回滚', expired: '已过期' }[d.status] || d.status;
     const lines = [
       `草稿 ${d.id}（状态：${statusName}，${rows.length} 步操作）预览：`,
@@ -134,7 +137,7 @@ async function draft_preview(args, ctx) {
     lines.push(`汇总：新建 ${summary.create} / 改 ${summary.modify} / 删 ${summary.del}`);
     lines.push('');
     lines.push('下一步：确认无误后 draft_publish；有问题继续 draft_rollback 或补操作。');
-    return F.ok(lines.join('\n'));
+    return F.ok(lines.join('\n'), {draftId:d.id, status:d.status, summary, rows:rows.map(({seq,tool,kind,before,after,warnings,point})=>({seq,tool,kind,before,after,warnings,point}))});
   } catch (e) {
     return F.err(e.code || 'PREVIEW_FAILED', e.message);
   }

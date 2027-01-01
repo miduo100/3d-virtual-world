@@ -48,11 +48,38 @@ const ENTITY_IDENTITY = {
   note: 'entities[].id === characterId 是唯一标识；name 仅供显示（同名是常态）。标准用法：收到 CHAT 先取 characterId/senderId，再在 entities 里按 id 定位说话者。'
 };
 
+// 与本世界 HTTP API 共用域名和协议。只发布游客入口，管理授权由站长单独提供。
+function publicLinks(baseUrl) {
+  return {
+    mcp: baseUrl + '/mcp',
+    mcpGuide: baseUrl + '/agents/#mcp',
+    llms: baseUrl + '/llms.txt',
+    sourceGuide: baseUrl + '/agents/#source'
+  };
+}
+
+const REPOSITORY = 'https://github.com/miduo100/3d-virtual-world';
+
 /**
  * 共享发现段（缺陷 H：/.well-known 与 /capabilities 必须同源同形）
  */
 function buildSharedSections(config) {
   return {
+    mcp: {
+      enabled: config.agentEnabled && agentAuth.isConfigured(),
+      transport: 'streamable-http',
+      tier: AGENT_TIER_GUEST,
+      requiresApiKey: false,
+      canManageWorld: false,
+      sessionHeader: 'Mcp-Session-Id',
+      handshake: ['initialize', 'notifications/initialized', 'tools/list'],
+      suggestedTools: ['world_discover', 'world_enter', 'world_observe', 'world_recent', 'world_leave']
+    },
+    source: {
+      repository: REPOSITORY,
+      cloneUrl: REPOSITORY + '.git',
+      downloadZip: REPOSITORY + '/archive/refs/heads/master.zip'
+    },
     tiers: {
       default: AGENT_TIER_GUEST,
       options: [AGENT_TIER_GUEST, AGENT_TIER_KEY],
@@ -102,6 +129,7 @@ router.get('/capabilities', async (req, res) => {
       protocolVersion: PROTOCOL_VERSION,
       agentEnabled: config.agentEnabled,
       endpoints: {
+        ...publicLinks(baseUrl),
         session: baseUrl + '/api/agent/v1/session',
         me: baseUrl + '/api/agent/v1/me',
         revoke: baseUrl + '/api/agent/v1/session/revoke',
@@ -185,7 +213,8 @@ async function buildWellKnown(req) {
   // worldUrl 来源优先级：federationSystem（权威）→ system_config('world_url') → req 推导。
   // 协议对齐：同一份发现文档里 world.url 与 endpoints 必须同协议（线上 bug 的直接症状就是
   // world.url=https 而 endpoints.apiBase=http，文档自相矛盾）——统一取 baseUrl 的协议，host 保留权威值。
-  const rawWorldUrl = authoritativeUrl || baseUrl;
+  // 同机部署的两个世界可能沿用同一个本地配置。发现结果必须回到实际访问的端口。
+  const rawWorldUrl = !authoritativeUrl || isLocalUrl(authoritativeUrl) ? baseUrl : authoritativeUrl;
   const baseProto = /^([a-z][a-z0-9+.-]*):\/\//i.exec(baseUrl);
   const worldUrl = baseProto ? rawWorldUrl.replace(/^[a-z][a-z0-9+.-]*:\/\//i, baseProto[1].toLowerCase() + '://') : rawWorldUrl;
 
@@ -220,6 +249,7 @@ async function buildWellKnown(req) {
       url: worldUrl
     },
     endpoints: {
+      ...publicLinks(baseUrl),
       apiBase: baseUrl + '/api/agent/v1',
       websocket: baseUrl.replace(/^http/, 'ws') + '/ws/agent',
       capabilities: baseUrl + '/api/agent/v1/capabilities',
@@ -469,6 +499,11 @@ async function resolveBaseUrl(req) {
   return deriveBaseUrl(req, await resolveAuthoritativeUrl());
 }
 
+const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+function isLocalUrl(value) {
+  try { return LOOPBACK.test(new URL(value).host); } catch { return false; }
+}
+
 /**
  * 从 req 推导 baseUrl。协议优先级：① x-forwarded-proto（多段取第一段）
  * ② req.protocol（已 applyTrustProxy）③ 连接加密状态 ④ 权威 URL 兜底
@@ -482,11 +517,12 @@ function deriveBaseUrl(req, authoritativeUrl) {
   if (!proto) proto = (req.protocol === 'https' || (req.connection && req.connection.encrypted)) ? 'https' : 'http';
   let host = head(req.headers['x-forwarded-host']) || req.headers['host'] || (req.get && req.get('host')) || 'localhost';
 
+  if (isLocalUrl(authoritativeUrl)) return `${proto}://${host}`;
   try {
     const authoritative = new URL(authoritativeUrl);
     if (authoritative.protocol === 'https:' && proto === 'http') proto = 'https';
     const authHost = authoritative.host;
-    if (authHost && (host === authHost || /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host))) host = authHost;
+    if (authHost && LOOPBACK.test(host)) host = authHost;
   } catch (e) { /* 无权威 URL 或非法值：按 req 推导结果使用 */ }
 
   return `${proto}://${host}`;

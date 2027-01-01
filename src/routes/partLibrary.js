@@ -18,6 +18,7 @@
  */
 const express = require('express');
 const { pool } = require('../database/db');
+const { paging } = require('../utils/adminPagination');
 const { authenticateAdminToken } = require('../middleware/adminAuth');
 const partLibraryDeleter = require('../services/partLibraryDeleter');
 const partLibraryTrash = require('../services/partLibraryTrash');
@@ -235,7 +236,10 @@ router.delete('/libraries/:id/purge', async (req, res) => {
 router.get('/search', async (req, res) => {
   try {
     const q = req.query || {};
-    const limit = Math.min(parseInt(q.limit, 10) || 60, 200);
+    // Preserve the old limit-only search contract for library integrations.
+    const paged = q.page !== undefined || q.pageSize !== undefined;
+    const { page, pageSize: limit, offset } = paged ? paging(q)
+      : { page: 1, pageSize: Math.max(1, Math.min(parseInt(q.limit, 10) || 60, 200)), offset: 0 };
     const where = ["i.library_id IS NOT NULL"];
     const params = [];
     // ⚠️ 参数与占位符必须成对登记：params 只装**值**，where 只装 SQL 片段。
@@ -273,7 +277,11 @@ router.get('/search', async (req, res) => {
     const orderBy = filtered
       ? 'l.display_name, i.part_role, i.part_key'
       : `${roleRank}, l.display_name, i.part_key`;
-    params.push(limit);
+    const from = `FROM part_library_items i
+         JOIN part_libraries l ON l.id = i.library_id
+         JOIN uploaded_models u ON u.id = i.model_id
+        WHERE ${where.join(' AND ')}`;
+    const pagingArgs = [...params, limit, offset];
     const r = await pool.query(
       `SELECT i.id, i.library_id, i.model_id, i.part_key, i.part_role, i.part_subtype,
               i.grid_w, i.grid_h, i.grid_d, i.collidable, i.repeat_allowed,
@@ -283,18 +291,18 @@ router.get('/search', async (req, res) => {
               l.pack_key, l.display_name AS library_name, l.style_family,
               l.status AS library_status, u.file_name, u.path AS model_path,
               COUNT(*) OVER() AS total          -- ★真实命中总数（不受 limit 影响）
-         FROM part_library_items i
-         JOIN part_libraries l ON l.id = i.library_id
-         JOIN uploaded_models u ON u.id = i.model_id
-        WHERE ${where.join(' AND ')}
-        ORDER BY ${orderBy}
-        LIMIT $${params.length}`,
-      params
+        ${from}
+        ORDER BY ${orderBy}, i.id
+        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      pagingArgs
     );
     // ⚠ count = 本次返回条数（被 limit 截断）；total = 真实命中数。
     //   此前把 count 当"命中数"报给前端，空条件时页面显示「命中 120 个」，实际有 2,143 件。
-    const total = r.rows.length ? Number(r.rows[0].total) : 0;
-    res.json({ success: true, count: r.rows.length, total, limit, truncated: total > r.rows.length, items: r.rows });
+    let total = r.rows.length ? Number(r.rows[0].total) : 0;
+    if (!r.rows.length && offset) {
+      total = (await pool.query(`SELECT COUNT(*)::int AS total ${from}`, params)).rows[0].total;
+    }
+    res.json({ success: true, count: r.rows.length, total, page, pageSize: limit, limit, truncated: total > offset + r.rows.length, items: r.rows });
   } catch (error) {
     console.error('❌ 零件检索失败:', error);
     res.status(500).json({ success: false, error: String(error.message || error).slice(0, 200) });

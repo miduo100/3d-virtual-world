@@ -92,7 +92,17 @@
 
     var collect = function (dict, target) {
       Object.keys(dict || {}).forEach(function (k) {
-        var u = pickUrl(dict[k], base);
+        // 默认包按目标世界本地清单解析，不随令牌携带旧文件或整池变体。
+        if (k === 'idle') return;
+        var val = dict[k];
+        if (val && (val.muted || val.volume === 0)) {
+          target[k] = { muted: true };
+          return;
+        }
+        var one = typeof val === 'string' ? {urls:[val]} : val;
+        if (window.GenesisSounds?.defaults(target === out.animSounds ? 'anim' : 'weapon', k, one)?.length &&
+            typeof val === 'string') return;
+        var u = pickUrl(val, base);
         if (u) target[k] = u;
       });
     };

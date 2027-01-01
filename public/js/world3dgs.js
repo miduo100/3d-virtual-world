@@ -5,7 +5,7 @@
  * 世界主场景 - 3DGS 高斯场景对象真实渲染接入
  *
  * 加载流程:
- *   1) addGaussianSplat(modelData) 从 model_path 取 PLY URL（形如 /scenes/3dgs/xxx.ply）
+ *   1) addGaussianSplat(modelData) 从 model_path 取 PLY 或 SPZ URL
  *   2) 加载期间保留紫色线框占位 + 名称标签 + Sprite 进度（下载/解析/上屏百分比）
  *   3) 加载完成 → 移除占位视觉 → GaussianSplatRenderer.createSplatNode 创建真实节点
  *      （沿用 _addModelToScene 注册进 generatedBuildings，支持选中/删除）
@@ -19,9 +19,8 @@
 (function () {
     'use strict';
 
-    // 每个 gaussian_splat 对象的运行记录
-    // { id, group, label, progressSprite, splat, data, disposed, lastPct }
-    var splatRecords = new Map();
+    // 世界重建时，旧场景的记录不能阻止相同 ID 在新场景中加载。
+    var worldRecords = new WeakMap();
 
     /* ---------------- 内部工具 ---------------- */
 
@@ -38,7 +37,8 @@
         if (obj.children && obj.children.length) {
             for (var i = obj.children.length - 1; i >= 0; i--) disposeObject(obj.children[i]);
         }
-        if (obj.geometry && obj.geometry.dispose) {
+        // Sprite 的四边形几何由 Three 共享，仅释放该实例的贴图、材质。
+        if (!obj.isSprite && obj.geometry && obj.geometry.dispose) {
             try { obj.geometry.dispose(); } catch (e) {}
         }
         if (obj.material) {
@@ -108,54 +108,51 @@
         }
     }
 
-    // 点云对齐 + 尺寸适配：中心平移到组原点；scale_x/scale_y 解释为"目标显示跨度(米)"，
-    // 点云按真实包围球半径归一化到该跨度（scale_z 跟随宽度，与编辑器面板/保存逻辑一致）。
-    // 修复：场景级大点云（如荷花 157 万点/半径几十米）若把 scale 当整体倍率会放大到
-    // 数百米、笼罩全场景导致"所有模型都压住荷花"。
+    // 与编辑器相同，根节点保存可编辑的三轴尺寸。归一化和贴地都在子节点完成，
+    // 避免主世界中调整位置时，将点云内部倍率写回存档。
     function fitSplatToGroup(record, data) {
-        var group = record.group;
-        var splat = record.splat;
-        if (!group || !splat || !splat.object3D) return;
-        var md = record.data || {};
-        var bs = data && data.boundingSphere;
-        var radius = bs ? bs.radius : 0;
-        if (radius > 0.01) {
-            // scale_x = 编辑器面板宽度 w = 目标显示跨度(米)；未设置默认跨度 20
-            var userW = parseFloat(md.scale_x);
-            var userH = parseFloat(md.scale_y);
-            var spanW = (isFinite(userW) && userW > 0) ? userW : 20;
-            var spanH = (isFinite(userH) && userH > 0) ? userH : spanW;
-            group.scale.set(
-                spanW / (2 * radius),
-                spanH / (2 * radius),
-                spanW / (2 * radius)
-            );
-        }
-        // 底部贴地: loader 已把点云中心化(center=[0,0,0])并输出 minY
-        // (中心化后最低点相对中心的偏移, 负数)。抬高 -minY 使点云最低点落在
-        // 放置点, 与 GLB 模型底贴地语义一致, 修复 3DGS 半埋地下被地面切掉。
-        // 必须在 group 缩放之后设置: position 随 group.scale 同步缩放,
-        // minY 与点云同坐标系, 缩放比例一致, 故任意 scale 下底部严格贴地。
-        var minY = (data && typeof data.minY === 'number') ? data.minY : 0;
-        splat.object3D.position.set(0, -minY, 0);
+        var radius = data.boundingSphere && data.boundingSphere.radius;
+        var factor = radius > 0.01 ? 1 / (2 * radius) : 1;
+        var points = record.splat.object3D;
+        points.scale.setScalar(factor);
+        points.position.y = -(data.minY || 0) * factor;
+        // 同级精灵以前跟着根节点归一化，保持原有大小与位置。
+        [record.label, record.progressSprite].forEach(function (sprite) {
+            if (!sprite) return;
+            sprite.scale.multiplyScalar(factor);
+            sprite.position.multiplyScalar(factor);
+        });
     }
-
     /* ---------------- 渲染驱动（monkey-patch renderer.render） ---------------- */
 
-    function ensureRenderPatch(world) {
+    // 世界视距裁剪会临时 scene.remove，走近后依赖 generatedBuildings 将原节点加回。
+    function released(world, rec) {
+        return world.generatedBuildings?.get(rec.id)?.model !== rec.group ||
+            (!rec.group.parent && !rec.group.userData.__culledByDist);
+    }
+
+    function ensureRenderPatch(world, splatRecords) {
         var renderer = world && world.renderer;
         if (!renderer || typeof renderer.render !== 'function') return;
         if (renderer.render.__gsWrapped) return;
         var origRender = renderer.render.bind(renderer);
         var wrapped = function (scene, camera) {
-            if (camera) {
+            if (camera && scene === world.scene) {
                 splatRecords.forEach(function (rec) {
-                    if (!rec.disposed && rec.splat && rec.splat.update) {
-                        try { rec.splat.update(camera, renderer); } catch (e) {}
+                    // 世界重建和编辑删除也可能直接 scene.remove，绕过卸载钩子。
+                    if (released(world, rec)) return disposeSplat(world, rec.id);
+                    if (!rec.group.parent || !rec.group.visible || !rec.splat || rec.renderFailed) return;
+                    try {
+                        rec.splat.update(camera, renderer);
+                    } catch (err) {
+                        // 单个资源异常不应打断整个世界的 render，且只报告一次。
+                        rec.renderFailed = true;
+                        rec.splat.object3D.visible = false;
+                        console.error('3DGS 更新失败:', rec.id, err);
                     }
                 });
             }
-            return origRender(scene, camera);
+            return origRender.apply(null, arguments);
         };
         wrapped.__gsWrapped = true;
         renderer.render = wrapped;
@@ -164,17 +161,21 @@
     /* ---------------- 卸载/删除钩子（monkey-patch World.prototype） ---------------- */
 
     function disposeSplat(world, id) {
-        var rec = splatRecords.get(id);
+        var splatRecords = worldRecords.get(world);
+        var rec = splatRecords && splatRecords.get(id);
         if (!rec) return;
         splatRecords.delete(id);
         rec.disposed = true;
+        window.PlaceholderField?.cancelReveal?.(rec.group);
         if (rec.group && rec.group.parent) {
             rec.group.parent.remove(rec.group);
         }
         if (rec.splat && rec.splat.dispose) {
+            rec.group.remove(rec.splat.object3D);
             try { rec.splat.dispose(); } catch (e) {}
         }
         disposeObject(rec.group);
+        rec.progressSprite = null;
         if (world && world.generatedBuildings) {
             var entry = world.generatedBuildings.get(id);
             if (entry && entry.model === rec.group) world.generatedBuildings.delete(id);
@@ -218,14 +219,21 @@
     function addGaussianSplat(modelData) {
         var world = this;
         var id = modelData.id;
-        var name = modelData.name || '3DGS场景';
+        var name = modelData.name || PlayerText.t("3DGS场景");
         var modelPath = modelData.model_path || '';
+        var splatRecords = worldRecords.get(world);
+        if (!splatRecords) {
+            splatRecords = new Map();
+            worldRecords.set(world, splatRecords);
+        }
 
         // 已加载 / 加载中检查
         // 注意：world.js "两阶段加载"会为所有有 model_path 的对象预先放置占位符
         // （generatedBuildings entry 形如 {model, isPlaceholder:true}），因此这里的
         // 检查必须容忍占位符 entry：仅当存在真实 splat 节点（已完成）或 splatRecords
         // 有加载中记录时才跳过，否则占位符会把真实 3DGS 加载永久拦截。
+        var previous = splatRecords.get(id);
+        if (previous && released(world, previous)) disposeSplat(world, id);
         if (splatRecords.has(id)) {
             console.log('3DGS 正在加载，跳过:', id);
             return;
@@ -246,7 +254,7 @@
             return;
         }
 
-        ensureRenderPatch(world);
+        ensureRenderPatch(world, splatRecords);
         installUnloadHooks();
 
         // ---- 阶段1: 紫色占位 + 名称标签 + 进度 Sprite ----
@@ -255,20 +263,22 @@
             modelData.position_x || 0, modelData.position_y || 0, modelData.position_z || 0);
         group.rotation.set(
             modelData.rotation_x || 0, modelData.rotation_y || 0, modelData.rotation_z || 0);
-        group.scale.set(
-            modelData.scale_x || 1, modelData.scale_y || 1, modelData.scale_z || 1);
+        var width = Number(modelData.scale_x) || 20;
+        group.scale.set(width, Number(modelData.scale_y) || width, Number(modelData.scale_z) || width);
 
         var box = new THREE.Mesh(
-            new THREE.BoxGeometry(3, 3, 3),
+            new THREE.BoxGeometry(1, 1, 1),
             new THREE.MeshBasicMaterial({ color: 0xa78bfa, wireframe: true })
         );
+        box.position.y = 0.5;
         box.userData.gsPlaceholder = true;
         group.add(box);
 
         var dot = new THREE.Mesh(
-            new THREE.SphereGeometry(0.2, 12, 12),
+            new THREE.SphereGeometry(0.06, 12, 12),
             new THREE.MeshBasicMaterial({ color: 0xa78bfa })
         );
+        dot.position.y = 0.5;
         dot.userData.gsPlaceholder = true;
         group.add(dot);
 
@@ -281,7 +291,7 @@
             }
         }
 
-        var progressSprite = makeProgressSprite('下载 0%');
+        var progressSprite = makeProgressSprite(PlayerText.t("下载") + ' 0%');
         progressSprite.position.y = -3;
         progressSprite.userData.gsPlaceholder = true;
         progressSprite.userData.isProgress = true;
@@ -306,27 +316,29 @@
         splatRecords.set(id, record);
 
         // ---- 阶段2: 流式下载 + 解析（真实进度） ----
-        // 性能: 大场景全量渲染(如荷花 157 万点)会卡成幻灯片, 按重要度抽稀到 5 万点,
-        // 配合渲染器距离 LOD 与视锥剔除, 远处/屏外几乎零开销。
+        // 同文件共享抽稀结果，每个放置实例独立选择可见点数。
         var lastShown = -1;
         window.GaussianSplatLoader.loadPLY(url, {
             maxPoints: 50000,
             onDownload: function (p) {
+                if (record.disposed) return;
                 var pct = Math.round(p * 100);
                 if (pct !== lastShown) {
                     lastShown = pct;
-                    setProgressText(record, '下载 ' + pct + '%');
+                    setProgressText(record, PlayerText.t("下载") + ' ' + pct + '%');
                 }
             },
             onParse: function (p) {
+                if (record.disposed) return;
                 var pct = Math.round(p * 100);
                 if (pct !== lastShown) {
                     lastShown = pct;
-                    setProgressText(record, '解析 ' + pct + '%');
+                    setProgressText(record, PlayerText.t("解析") + ' ' + pct + '%');
                 }
             }
         }).then(function (data) {
             if (record.disposed) return; // 加载期间被卸载，丢弃结果
+            if (released(world, record)) return disposeSplat(world, id);
             try {
                 // 移除占位视觉（盒/点），保留进度 Sprite 显示"上屏 X%"
                 removePlaceholderVisuals(record);
@@ -342,8 +354,9 @@
                         record.lastPct = p;
                         if (record.progressSprite) {
                             if (p < 100) {
-                                setProgressText(record, '上屏 ' + p + '%');
+                                setProgressText(record, PlayerText.t("上屏") + ' ' + p + '%');
                             } else {
+                                splat.setProgressCallback(null);
                                 group.remove(record.progressSprite);
                                 disposeObject(record.progressSprite);
                                 record.progressSprite = null;
@@ -364,11 +377,12 @@
                 console.log('3DGS 真实渲染已接入:', id, name, '点数=' + data.count, '半径=' + radius);
             } catch (e) {
                 console.error('3DGS 创建渲染节点失败:', id, e);
-                setProgressText(record, '渲染失败');
+                setProgressText(record, PlayerText.t("渲染失败"));
             }
         }).catch(function (err) {
+            if (record.disposed) return;
             console.error('3DGS 加载失败:', id, url, err && err.message);
-            setProgressText(record, '加载失败');
+            setProgressText(record, PlayerText.t("加载失败"));
         });
     }
 

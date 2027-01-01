@@ -91,6 +91,7 @@ class UIControlManager {
    * 初始化并加载配置
    */
   async init() {
+    this.setupGuestBannerInset();
     // 兜底：无论配置是否成功（网络失败、接口报错），最多 3 秒后解除首屏防闪遮罩，
     // 避免 HUD 永久隐形
     this._bootGuardTimer = setTimeout(() => this.releaseBootGuard(), 3000);
@@ -106,6 +107,37 @@ class UIControlManager {
     } finally {
       this.releaseBootGuard();
     }
+  }
+
+  // 游客条由 main.js 在进入主世界后创建，遮罩、换行和切换语言都会改变它的高度。
+  // 只改视口内的临时偏移，不写入 config，也不修改控件原有的 top / bottom。
+  setupGuestBannerInset() {
+    if (!window.MutationObserver) return;
+    let banner = null;
+    const sync = () => {
+      const height = banner?.isConnected ? banner.offsetHeight : 0;
+      if (height) document.body.style.setProperty('--guest-hud-inset', height + 'px');
+      else document.body.style.removeProperty('--guest-hud-inset');
+      this.scheduleTouchLayout();
+    };
+    const size = window.ResizeObserver ? new ResizeObserver(sync) : null;
+    if (!size) window.addEventListener('resize', sync);
+    const watch = () => {
+      size?.disconnect();
+      banner = document.getElementById('guestBanner');
+      if (banner) size?.observe(banner);
+      sync();
+    };
+    // 只监听 body 直接子节点的提示条增删，避免观察场景及消息列表内部刷新。
+    new MutationObserver(records => {
+      if (banner && !banner.isConnected) return watch();
+      for (const record of records) {
+        for (const el of record.addedNodes) {
+          if (el.id === 'guestBanner') return watch();
+        }
+      }
+    }).observe(document.body, { childList: true });
+    watch();
   }
 
   /**
@@ -253,6 +285,7 @@ class UIControlManager {
    */
   applyStyles(element, config) {
     if (!element || !config) return;
+    element.toggleAttribute('data-hud-bottom', config.v_align === 'bottom');
 
     // 首次接管时记下元素自身的 display（flex/grid/block…），供恢复显示时还原
     if (!this._originalDisplay.has(element)) {
@@ -330,7 +363,7 @@ class UIControlManager {
     }
 
     // 层级
-    if (config.z_index) styles.zIndex = config.z_index;
+    if (config.z_index != null) styles.zIndex = config.z_index;
 
     // 可见性
     // 注意：恢复显示时必须还原元素原本的 display（如 flex），
@@ -358,11 +391,28 @@ class UIControlManager {
         const customStyles = typeof config.style_config === 'string'
           ? JSON.parse(config.style_config)
           : config.style_config;
-        Object.assign(element.style, customStyles);
+        // buttonTheme 保存结构化的外观选项，其余仍为兼容旧配置的内联属性。
+        if (customStyles && typeof customStyles === 'object') {
+          const { buttonTheme, ...legacyStyles } = customStyles;
+          Object.assign(element.style, legacyStyles);
+        }
       } catch (e) {
         console.warn('[UIControlManager] 解析样式配置失败:', e);
       }
     }
+    window.UIButtonTheme?.apply(element, config);
+    this.scheduleTouchLayout();
+  }
+
+  scheduleTouchLayout() {
+    if(this._touchFrame || !window.UIButtonTheme) return;
+    this._touchFrame = requestAnimationFrame(() => {
+      this._touchFrame = null;
+      const top = document.getElementById('guestBanner')?.offsetHeight || 0;
+      window.UIButtonTheme.protectTouchTargets(id => this.findElementByControlId(id), {
+        left:0, top, width:window.innerWidth, right:window.innerWidth, bottom:window.innerHeight
+      });
+    });
   }
 
   /**
@@ -421,6 +471,7 @@ class UIControlManager {
   setupResizeListener() {
     let resizeTimer;
     const handleChange = () => {
+      this.scheduleTouchLayout();
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         const newPlatform = this.detectPlatform();

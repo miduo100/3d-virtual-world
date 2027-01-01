@@ -165,6 +165,12 @@ async function initializeDatabase() {
     'migrations/add_nearby_chat_control.sql',
     // ★ 2026-12-24 场景奖励规则：场景总上限 total_cap
     'migrations/add_scene_reward_total_cap.sql',
+    // ★ 2026-12-26 公共宠物空间一期：pet_profiles + custom_npcs.click_action
+    'migrations/20261226_pets.sql',
+    'migrations/20261230_pet_sound_profile.sql',
+    'migrations/add_localization.sql', // 管理 MCP 可以先于网页访问译文库
+    'migrations/add_mcp_admin.sql',
+    'migrations/add_monster_management.sql', // 主世界怪物活动时段、重生计划、巡逻和击杀计数
   ];
   for (const migFile of migrations) {
     const migrationPath = path.join(__dirname, '..', '..', 'database', migFile);

@@ -67,7 +67,7 @@ router.get('/anim-library', async (req, res) => {
       params.push(platform);
     }
     
-    sql += ' ORDER BY platform, anim_key, sort_order, created_at DESC';
+    sql += ' ORDER BY platform, anim_key, sort_order, created_at DESC, id';
     
     const result = await query(sql, params);
     res.json({ animations: result.rows });
@@ -462,7 +462,8 @@ router.post('/anim-library/attach-platform', async (req, res) => {
     
     // 获取该平台的所有动作
     const animsResult = await query(
-      'SELECT * FROM animation_library WHERE platform = $1 AND is_active = TRUE',
+      `SELECT anim_key, glb_url FROM animation_library WHERE platform = $1 AND is_active = TRUE
+       ORDER BY anim_key, sort_order, created_at DESC, id`,
       [platform]
     );
     
@@ -486,35 +487,36 @@ router.post('/anim-library/attach-platform', async (req, res) => {
     const values = [template_id];
     let idx = 2;
     
+    // 同一动作多版本时取列表首条，避免一次 UPDATE 重复给同一列赋值。
+    const assigned = new Set();
     animations.forEach(anim => {
-      if (!VALID_ANIM_COLUMNS.includes(anim.anim_key)) {
+      const key = anim.anim_key === 'combo_2' ? 'attack2' : anim.anim_key === 'combo_3' ? 'attack3' : anim.anim_key;
+      if (!VALID_ANIM_COLUMNS.includes(key)) {
         console.log(`[attach-platform] 跳过不支持的 anim_key: ${anim.anim_key}`);
         return;
       }
-      const field = `anim_${anim.anim_key}_url`;
+      if (assigned.has(key)) return;
+      assigned.add(key);
+      const field = `anim_${key}_url`;
       updates.push(`${field} = $${idx}`);
       values.push(anim.glb_url);
       idx++;
     });
     
-    if (updates.length === 0) {
-      // 仅更新平台信息，不关联动作
-      await query(
-        `UPDATE character_templates SET selected_anim_platform = $2, anim_mode = 'platform' WHERE id = $1`,
-        [template_id, platform]
-      );
-    } else {
-      await query(
-        `UPDATE character_templates SET ${updates.join(', ')}, selected_anim_platform = $${idx}, anim_mode = 'platform' WHERE id = $1`,
-        [...values, platform]
-      );
-    }
+    const attachedCount = updates.length;
+    updates.push(`selected_anim_platform = $${idx}`, "anim_mode = 'platform'", 'updated_at = CURRENT_TIMESTAMP');
+    const result = await query(
+      `UPDATE character_templates SET ${updates.join(', ')} WHERE id = $1 RETURNING *`,
+      [...values, platform]
+    );
+    if (!result.rows.length) return res.status(404).json({ error: '模板不存在' });
     
     res.json({
       success: true,
-      attached_count: updates.length,
+      template: result.rows[0],
+      attached_count: attachedCount,
       platform: platform,
-      message: `已关联 ${updates.length} 个动作 (${platform})`
+      message: `已关联 ${attachedCount} 个动作 (${platform})`
     });
   } catch (e) {
     console.error('[anim-library attach-platform POST]', e.message);

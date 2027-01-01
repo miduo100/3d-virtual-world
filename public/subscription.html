@@ -446,7 +446,7 @@
         </div>
       </div>
       <div class="status-right">
-        <button class="btn" onclick="showHistory()" id="btnHistory">支付记录</button>
+        <button class="btn" onclick="showHistory()" id="btnHistory" data-i18n="btnHistory">支付记录</button>
         <button class="btn btn-close" onclick="window.close()" title="关闭">×</button>
       </div>
     </div>
@@ -477,7 +477,7 @@
       <div class="proof-upload">
         <label id="proofLabel">上传支付凭证截图（必须）</label>
         <div class="file-input-wrapper">
-          <button type="button" class="file-choose-btn" id="proofFileBtn">选择文件</button>
+          <button type="button" class="file-choose-btn" id="proofFileBtn" data-i18n="chooseFile">选择文件</button>
           <span class="file-name-display" id="proofFileName">未选择任何文件</span>
           <input type="file" id="proofFile" accept="image/*" style="display:none">
         </div>
@@ -493,7 +493,7 @@
         </div>
       </div>
       <textarea class="note-input" id="noteInput" placeholder="备注：其他补充信息（选填）"></textarea>
-      <button class="btn btn-primary btn-submit" onclick="submitBuy()" id="btnSubmit">确认支付</button>
+      <button class="btn btn-primary btn-submit" onclick="submitBuy()" id="btnSubmit" data-i18n="btnSubmit">确认支付</button>
     </div>
 
     <!-- 截图演示 -->
@@ -532,15 +532,15 @@
       <h3 id="historyModalTitle">支付记录</h3>
       <div class="history-top-bar">
         <span style="font-size:12px;color:var(--muted)" id="historyTotalCount"></span>
-        <button class="btn-export" onclick="exportHistoryCSV()" id="btnExportCSV">导出CSV</button>
+        <button class="btn-export" onclick="exportHistoryCSV()" id="btnExportCSV" data-i18n="btnExport">导出CSV</button>
       </div>
       <div id="historyModalList"></div>
       <div class="history-pagination" id="historyPagination">
-        <button class="btn-page" id="btnPrevPage" disabled>上一页</button>
+        <button class="btn-page" id="btnPrevPage" data-i18n="historyPrev" disabled>上一页</button>
         <span class="page-info" id="pageInfo">第 1/1 页</span>
-        <button class="btn-page" id="btnNextPage" disabled>下一页</button>
+        <button class="btn-page" id="btnNextPage" data-i18n="historyNext" disabled>下一页</button>
       </div>
-      <button class="btn-close-modal" id="btnCloseHistory">关闭</button>
+      <button class="btn-close-modal" id="btnCloseHistory" data-i18n="historyClose">关闭</button>
     </div>
   </div>
 
@@ -569,7 +569,7 @@
       </div>
       <p id="qrHint">请使用微信扫描二维码支付</p>
       <p class="pay-amount" id="qrAmount">¥60.00</p>
-      <button class="btn" onclick="closeQR()" id="qrClose">关闭</button>
+      <button class="btn" onclick="closeQR()" id="qrClose" data-i18n="qrClose">关闭</button>
     </div>
   </div>
 
@@ -608,8 +608,8 @@
           <span class="terms-check-label" id="termsCheckLabel">我已仔细阅读并同意以上全部条款</span>
         </div>
         <div class="terms-actions">
-          <button class="btn btn-terms-cancel" onclick="closeTerms()" id="btnTermsCancel">取消</button>
-          <button class="btn btn-terms-agree" onclick="confirmTermsAgree()" id="btnTermsAgree" disabled>同意并继续支付</button>
+          <button class="btn btn-terms-cancel" onclick="closeTerms()" id="btnTermsCancel" data-i18n="btnTermsCancel">取消</button>
+          <button class="btn btn-terms-agree" onclick="confirmTermsAgree()" id="btnTermsAgree" data-i18n="btnTermsAgree" disabled>同意并继续支付</button>
         </div>
       </div>
     </div>
@@ -621,7 +621,7 @@
       <div class="success-icon">✅</div>
       <h3 id="successTitle">支付已提交</h3>
       <p class="success-msg" id="successMsg">您的支付凭证已成功提交，我们将在核实后为您延长订阅期限。</p>
-      <button class="btn btn-success-confirm" onclick="closeSuccessConfirm()" id="btnSuccessConfirm">确定</button>
+      <button class="btn btn-success-confirm" onclick="closeSuccessConfirm()" id="btnSuccessConfirm" data-i18n="successConfirm">确定</button>
     </div>
   </div>
 
@@ -667,6 +667,7 @@
     })();
   </script>
   <script src="/js/subscriptionPricing.js"></script>
-  <script src="/js/subscription.js"></script>
+  <script src="/i18n/i18n.js?v=3"></script>
+  <script src="/js/subscription.js?v=2"></script>
 </body>
 </html>

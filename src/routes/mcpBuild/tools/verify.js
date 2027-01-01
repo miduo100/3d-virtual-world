@@ -21,7 +21,8 @@ const DEFS = [
         objectId: { type: 'number', description: '对象 id（与 x/z 二选一）' },
         x: { type: 'number', description: '坐标 X（与 objectId 二选一）' },
         z: { type: 'number', description: '坐标 Z' },
-        radius: { type: 'number', description: '区域半径（默认 30）' },
+        radius: { type: 'number', exclusiveMinimum: 0, description: '搜索附近对象的半径（米，默认 30）' },
+        objectRadius: { type: 'number', exclusiveMinimum: 0, description: '坐标模式下拟放物体的水平包围半径（米，默认 1），用于估算重叠' },
         camera: { type: 'object', description: '{x,y,z,yaw,pitch,fov}（可选）' },
       },
       required: [], additionalProperties: false,
@@ -50,13 +51,13 @@ async function world_verify(args, ctx) {
       lines.push(_render('', r));
       lines.push('');
       lines.push('下一步：贴地异常用 object_move(snap:ground) 修；重叠用 object_move 挪开；视野外可切视角或用 view_context 看。');
-      return F.ok(lines.join('\n'));
+      return F.ok(lines.join('\n'),r);
     }
     if (args.x != null && args.z != null) {
-      const r = await verify.checkArea(Number(args.x), Number(args.z), args.radius, args.camera);
+      const r = await verify.checkArea(Number(args.x), Number(args.z), args.radius, args.camera, args.objectRadius);
       const lines = [`坐标 (${args.x}, ${args.z}) 自检：`];
       lines.push(_render('', r));
-      return F.ok(lines.join('\n'));
+      return F.ok(lines.join('\n'),r);
     }
     return F.err('ARG_MISSING', 'objectId 或 (x,z) 二选一必填');
   } catch (e) {

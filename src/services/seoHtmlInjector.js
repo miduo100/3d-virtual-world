@@ -32,7 +32,8 @@ const path = require('path');
 const { query } = require('../database/db');
 
 const INDEX_HTML = path.join(__dirname, '../../public/index.html');
-const SEO_KEYS = ['seo_title', 'seo_description', 'seo_keywords'];
+const { FILING_KEYS, normalizeFilings } = require('./siteFilings');
+const SEO_KEYS = ['seo_title', 'seo_description', 'seo_keywords', ...FILING_KEYS];
 const SEO_CACHE_TTL_MS = 10 * 1000;
 
 /**
@@ -93,6 +94,7 @@ async function loadSeo() {
     if (map.seo_title) seo.title = map.seo_title;
     if (map.seo_description) seo.description = map.seo_description;
     if (map.seo_keywords) seo.keywords = map.seo_keywords;
+    seo.filings = normalizeFilings(map);
   } catch (e) {
     // DB 不可用时用默认值，绝不让首页挂掉
     console.error('[SEO注入] 读取 SEO 配置失败，使用默认值:', e.message);
@@ -114,88 +116,34 @@ function loadTemplate() {
 
 // ==================== 正文摘要区块（body 注入） ====================
 
-/**
- * 首页正文里的「AI 访客摘要」区块。
- *
- * 【为什么需要它】
- *   head 里的 meta description 只在爬虫解析元数据时被用；而**页面正文**才是
- *   搜索引擎与 LLM 判断"这个站讲什么"的主要依据。原首页正文只有 canvas + HUD
- *   键位说明，无 JS 时近乎空壳 —— 于是 AI 访客能学会"怎么接入"，却始终说不出
- *   "世界里有什么"。把 SEO 描述同时渲染进正文，这条才真正闭合。
- *
- * 【数据源】与 head 完全同源（seo_title / seo_description / seo_keywords），
- *   后台改一次 → head 的 meta 与正文区块同时变（10s TTL 内生效）。
- *
- * 【位置】首屏「🎮 操作指南」弹窗（#controls-hint）内的最后一个分组，
- *   点「开始体验」后随弹窗一起消失（UI.hideControlsHint()）。
- *   为什么选这里：该弹窗本来就是首屏可见的 —— 对真人只是顺带看一眼的介绍，
- *   对爬虫则是货真价实的静态正文，而且**不是隐藏文本**（初始可见，
- *   用户点「开始体验」才收起，等同于常见的欢迎遮罩）。
- *
- * 【为什么不做成"完全不可见"】display:none、或挪到滚不到的页面底部
- *   （body 是 overflow:hidden 的全屏页面）都会让内容对真人不可见 → 被判隐藏文本（SEO 作弊）。
- *   公开可见 + 用户主动关闭，才是"不影响体验"与"合规"的交叉点。
- *
- * 【只替换不新增】public/index.html 里已预置同构的兜底区块（section#world-intro），
- *   与 head 的兜底策略一致：模板里存在则整段替换；模板里没有就**不插入**
- *   （位置在弹窗内部，乱插会破坏布局），只打日志提醒。
- */
-
-/** 固定的正文入口链接（均已实测 200）：AI 进来之后该往哪走 */
-const INTRO_LINKS_HTML =
-  '入口：<a href="/agents/">AI 接入说明</a>' +
-  ' · <a href="/llms.txt">llms.txt</a>' +
-  ' · <a href="/.well-known/virtual-world-agent.json">发现文档</a>' +
-  ' · <a href="https://github.com/miduo100/3d-virtual-world">GitHub 仓库</a>';
-
-/**
- * 结构里的 class 名（wi-block / wi-title / wi-desc / wi-meta）与 #controls-hint 内的样式
- * 全部定义在 public/index.html 的 <head> 里 —— 样式不进注入片段，注入版与兜底版
- * 因此天然同构，改造型只需改那一处 CSS。
- */
-
-/** 把后台 keywords（中英文逗号/分号分隔）转成去重后的"主题"展示串 */
-function formatKeywords(keywords) {
-  const seen = new Set();
-  return String(keywords || '')
-    .split(/[,，;；]/)
-    .map(s => s.trim())
-    .filter(Boolean)
-    .filter(s => {
-      const k = s.toLowerCase();
-      if (seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    })
-    .join(' · ');
-}
-
-/** 生成「AI 访客摘要」区块 HTML（配置值一律转义后再落地） */
+// 关键词保留在 head。正文只展示站长设置的标题和描述，接入与源码链接由静态模板统一维护。
 function buildIntroSection(seo) {
-  const title = escapeText(seo.title);
-  const desc = escapeText(seo.description);
-  const kw = escapeText(formatKeywords(seo.keywords));
-
   return '<section class="wi-block" id="world-intro" aria-label="关于这个世界">' +
-    `<h1 class="wi-title">🌍 ${title}</h1>` +
-    `<p class="wi-desc">${desc}</p>` +
-    (kw ? `<p class="wi-meta">主题：${kw}</p>` : '') +
-    `<p class="wi-meta">${INTRO_LINKS_HTML}</p>` +
+    `<h1 class="wi-title">${escapeText(seo.title)}</h1>` +
+    `<p class="wi-desc">${escapeText(seo.description)}</p>` +
     '</section>';
 }
 
-/**
- * 把区块写进模板：替换 public/index.html 里预置的兜底区块（在「操作指南」弹窗内部）。
- * 模板里找不到就**不插入** —— 这个区块的位置有语义（弹窗内的最后一个分组），
- * 盲目追加到 body 开头会变成一坨无样式的裸文本，反而破坏首页。
- */
+// 单项未填写号码时不生成任何标签。没有可用链接的号码以纯文本展示。
+function buildFilings(filings = {}) {
+  const items = ['icp', 'police'].map(type => {
+    const number = filings[type + '_number'];
+    if (!number) return '';
+    const url = filings[type + '_url'];
+    return url
+      ? `<a href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer">${escapeText(number)}</a>`
+      : `<span>${escapeText(number)}</span>`;
+  }).join('');
+  return items ? `<div class="guide-filings">${items}</div>` : '';
+}
+
 function injectBody(html, sectionHtml) {
   const re = /<section[^>]*\bid=["']world-intro["'][^>]*>[\s\S]*?<\/section>/i;
   if (!re.test(html)) {
     console.warn('[SEO注入] 模板里没有 #world-intro 兜底区块，跳过正文摘要注入');
     return html;
   }
-  return html.replace(re, sectionHtml);
+  return html.replace(re, () => sectionHtml);
 }
 
 // ==================== 注入 ====================
@@ -206,7 +154,7 @@ function replaceMeta(html, attr, key, newContent) {
     `(<meta\\s+${attr}=["']${escapeRe(key)}["']\\s+content=["'])[^"']*(["'])`,
     'i'
   );
-  return html.replace(re, `$1${newContent}$2`);
+  return html.replace(re, (_, start, end) => start + newContent + end);
 }
 
 /**
@@ -224,7 +172,7 @@ function inject(html, seo, baseUrl) {
 
   // <title>
   if (seo.title) {
-    out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${titleText}</title>`);
+    out = out.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${titleText}</title>`);
   }
 
   // 基础 meta
@@ -241,6 +189,7 @@ function inject(html, seo, baseUrl) {
   // 正文区块：把同一份 SEO 描述渲染进 body —— 爬虫抓到的"页面正文"里
   // 从此也有"这个世界是什么 / 世界里有什么 / AI 怎么进来"。
   out = injectBody(out, buildIntroSection(seo));
+  out = out.replace('<!-- SITE_FILINGS -->', () => buildFilings(seo.filings));
 
   return out;
 }

@@ -30,6 +30,19 @@ const PortalManager = {
    * 初始化传送门管理器
    */
   init() {
+    window.addEventListener('genesis:locale', () => {
+      window.gameWorld?.refreshPortalLabels?.();
+      const nearby = window.player?.nearPortal;
+      if (nearby && document.getElementById('portal-hint')) {
+        window.player.showPortalHint(PortalLocale.field(nearby), 0, nearby.id, nearby);
+      }
+      if (document.getElementById('guest-portal-hint')) window.player?.showGuestPortalHint?.();
+      if (document.getElementById('portal-manager')?.style.display === 'block') {
+        this.loadPortalsList(this.portals);
+        this.loadScenesList(this.scenes);
+        if (document.getElementById('coord-input')?.value) this.updateCoordPreview();
+      }
+    });
     // 打开传送门管理器按钮（个人资料页面中的按钮）
     const openBtn = document.getElementById('portal-manager-btn');
     if (openBtn) {
@@ -103,7 +116,7 @@ const PortalManager = {
    */
   useCurrentPosition() {
     if (!player) {
-      UI.addChatMessage('系统', '无法获取玩家位置');
+      PortalLocale.system(PortalLocale.t('无法获取玩家位置', 'Player position unavailable.'));
       return;
     }
 
@@ -112,25 +125,26 @@ const PortalManager = {
     document.getElementById('portal-source-y').value = Math.round(pos.y * 10) / 10;
     document.getElementById('portal-source-z').value = Math.round(pos.z * 10) / 10;
 
-    UI.addChatMessage('系统', '✅ 已使用当前位置');
+    PortalLocale.system(PortalLocale.t('✅ 已使用当前位置', '✅ Using your current position.'));
   },
 
   /**
    * 加载传送门列表
    */
-  async loadPortalsList() {
+  async loadPortalsList(cached) {
     const listContainer = document.getElementById('portals-list');
     if (!listContainer) return;
 
     try {
-      listContainer.innerHTML = '<div style="text-align: center; padding: 10px; color: #888;">加载中...</div>';
+      listContainer.innerHTML = '<div style="text-align: center; padding: 10px; color: #888;">' + PortalLocale.t('加载中...', 'Loading…') + '</div>';
 
-      const portals = await API.get('/portal');
+      const portals = cached || await API.get('/portal');
+      this.portals = portals;
       
       const visiblePortals = portals.filter((p) => p.show_in_list !== false);
 
       if (visiblePortals.length === 0) {
-        listContainer.innerHTML = '<div style="text-align: center; padding: 10px; color: #888;">暂无传送门</div>';
+        listContainer.innerHTML = '<div style="text-align: center; padding: 10px; color: #888;">' + PortalLocale.t('暂无传送门', 'No portals yet') + '</div>';
         return;
       }
 
@@ -138,7 +152,8 @@ const PortalManager = {
       visiblePortals.forEach((portal) => {
         const isRemote = portal.portal_type === 'remote';
         const typeColor = isRemote ? '#ff00ff' : '#00ffff';
-        const typeText = isRemote ? '跨服' : '本地';
+        const isScene = portal.portal_type === 'scene';
+        const typeText = isScene ? PortalLocale.t('场景', 'Scene') : isRemote ? PortalLocale.t('跨服', 'Cross-world') : PortalLocale.t('本地', 'Local');
         const sx = Math.round(portal.source_position.x);
         const sy = Math.round(portal.source_position.y);
         const sz = Math.round(portal.source_position.z);
@@ -147,15 +162,15 @@ const PortalManager = {
         const tx = tp ? Math.round(tp.x) : null;
         const ty = tp ? Math.round(tp.y) : null;
         const tz = tp ? Math.round(tp.z) : null;
-        const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
-          { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
-        ));
+        const esc = PortalLocale.escape;
+        const name = esc(PortalLocale.field(portal));
+        const description = esc(PortalLocale.field(portal, 'description'));
         // 跨服门不显示坐标，显示目标世界名 + 落点方式；跨服门恒为单向
-        const targetText = isRemote
-          ? `${esc(portal.target_world_name || portal.target_world_url || '远程世界')}${tp ? ` @ (${tx},${ty},${tz})` : '（出生点）'}`
+        const targetText = isScene ? esc(portal.target_scene_slug || '—') : isRemote
+          ? `${esc(portal.target_world_name || portal.target_world_url || PortalLocale.t('远程世界', 'Remote world'))}${tp ? ` @ (${tx},${ty},${tz})` : PortalLocale.t('（出生点）', ' (spawn)')}`
           : `(${tx},${ty},${tz})`;
         const tags = [
-          isRemote ? '➡️单向' : (portal.is_bidirectional ? '🔄双向' : '➡️单向'),
+          !isRemote && !isScene && portal.is_bidirectional ? PortalLocale.t('🔄双向', '🔄 Two-way') : PortalLocale.t('➡️单向', '➡️ One-way'),
           portal.cooldown_seconds > 0 ? `⏱️${portal.cooldown_seconds}s` : '',
           portal.required_level > 1 ? `Lv.${portal.required_level}` : ''
         ].filter(Boolean).join(' ');
@@ -170,11 +185,11 @@ const PortalManager = {
             font-family: 'Courier New', monospace;
           ">
             <!-- 第1行：名称 + 信息 + 状态 + 传送按钮 -->
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-              <div style="display: flex; align-items: center; gap: 10px; min-width: 0; overflow: hidden; flex: 1;">
-                <span style="font-weight: bold; color: ${typeColor}; white-space: nowrap;">🌀 ${portal.name}</span>
-                <span style="color: #888; font-size: 11px; white-space: nowrap;">${typeText} | ${portal.creator_name || '系统'}</span>
-                ${portal.description ? `<span style="color: #aaa; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; display: inline-block; vertical-align: middle;" title="${portal.description}">${portal.description}</span>` : ''}
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
+              <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: min(145px,100%); flex: 1; overflow-wrap:anywhere;">
+                <span style="font-weight: bold; color: ${typeColor};">🌀 ${name}</span>
+                <span style="color: #aaa; font-size: 11px;">${typeText} | ${esc(portal.creator_name || PortalLocale.t('系统', 'System'))}</span>
+                ${description ? `<span style="color:#bbb;font-size:12px;flex-basis:100%;">${description}</span>` : ''}
               </div>
               <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
                 <span style="
@@ -184,7 +199,7 @@ const PortalManager = {
                   border-radius: 10px;
                   font-size: 10px;
                   font-weight: bold;
-                ">${portal.is_active ? '✅激活' : '❌禁用'}</span>
+                ">${portal.is_active ? PortalLocale.t('✅激活', '✅ Active') : PortalLocale.t('❌禁用', '❌ Disabled')}</span>
                 <button onclick="PortalManager.teleportToPortal('${portal.id}')" style="
                   padding: 5px 14px;
                   background: #006666;
@@ -195,15 +210,15 @@ const PortalManager = {
                   font-size: 12px;
                   font-weight: bold;
                   white-space: nowrap;
-                ">📍 传送</button>
+                ">${PortalLocale.t('📍 传送', '📍 Teleport')}</button>
               </div>
             </div>
             <!-- 第2行：源位置 → 目标位置 + 属性标签 -->
             <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
               <div style="color: #ccc; font-size: 12px;">
-                <span style="color: #888;">源</span> <span style="color: #00ff00;">(${sx},${sy},${sz})</span>
+                <span style="color: #888;">${PortalLocale.t('源', 'From')}</span> <span style="color: #00ff00;">(${sx},${sy},${sz})</span>
                 <span style="color: #555; margin: 0 6px;">→</span>
-                <span style="color: #888;">目标</span> <span style="color: #00ffff;">${targetText}</span>
+                <span style="color: #888;">${PortalLocale.t('目标', 'To')}</span> <span style="color: #00ffff;">${targetText}</span>
               </div>
               <div style="color: #888; font-size: 11px; white-space: nowrap;">
                 ${tags}
@@ -219,25 +234,25 @@ const PortalManager = {
       listContainer.innerHTML = html;
     } catch (error) {
       console.error('❌ 加载传送门列表失败:', error);
-      listContainer.innerHTML = '<div style="text-align: center; padding: 10px; color: #ff0000;">加载失败</div>';
+      listContainer.innerHTML = '<div style="text-align: center; padding: 10px; color: #ff0000;">' + PortalLocale.t('加载失败', 'Could not load') + '</div>';
     }
   },
 
   /**
    * 加载已上传作品（AI 作品接入）列表：点「传送」直接跳到 /play/<slug>
    */
-  async loadScenesList() {
+  async loadScenesList(cached) {
     const box = document.getElementById('scenes-portal-list');
     if (!box) return;
     const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
       { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
     ));
     try {
-      box.innerHTML = '<div style="text-align: center; padding: 10px; color: #888;">加载中...</div>';
-      const res = await fetch('/api/scene/list').then((r) => r.json());
-      const scenes = (res && res.scenes) || [];
+      box.innerHTML = '<div style="text-align: center; padding: 10px; color: #888;">' + PortalLocale.t('加载中...', 'Loading…') + '</div>';
+      const scenes = cached || (await fetch('/api/scene/list').then((r) => r.json())).scenes || [];
+      this.scenes = scenes;
       if (!scenes.length) {
-        box.innerHTML = '<div style="text-align: center; padding: 10px; color: #888;">暂无已上传的作品</div>';
+        box.innerHTML = '<div style="text-align: center; padding: 10px; color: #888;">' + PortalLocale.t('暂无已上传的作品', 'No creations yet') + '</div>';
         return;
       }
       let html = '';
@@ -251,10 +266,10 @@ const PortalManager = {
             font-size: 12px;
             font-family: 'Courier New', monospace;
           ">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-              <div style="display: flex; align-items: center; gap: 10px; min-width: 0; overflow: hidden; flex: 1;">
-                <span style="font-weight: bold; color: #00ffff; white-space: nowrap;">🎮 ${esc(sc.name)}</span>
-                <span style="color: #888; font-size: 11px; white-space: nowrap;">作品 | AI 接入</span>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
+              <div style="display:flex;align-items:center;gap:4px 10px;min-width:min(145px,100%);flex:1;flex-wrap:wrap;overflow-wrap:anywhere;">
+                <span style="font-weight:bold;color:#00ffff;">🎮 ${esc(PortalLocale.scene(sc.name))}</span>
+                <span style="color:#aaa;font-size:11px;">${PortalLocale.t('作品 | AI 接入', 'AI creation')}</span>
               </div>
               <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
                 <span style="
@@ -264,7 +279,7 @@ const PortalManager = {
                   border-radius: 10px;
                   font-size: 10px;
                   font-weight: bold;
-                ">✅可进入</span>
+                ">${PortalLocale.t('✅可进入', '✅ Open')}</span>
                 <button onclick="PortalManager.teleportToScene('${esc(sc.slug)}')" style="
                   padding: 5px 14px;
                   background: #006666;
@@ -275,11 +290,11 @@ const PortalManager = {
                   font-size: 12px;
                   font-weight: bold;
                   white-space: nowrap;
-                ">📍 传送</button>
+                ">${PortalLocale.t('📍 传送', '📍 Teleport')}</button>
               </div>
             </div>
             <div style="color: #ccc; font-size: 12px;">
-              <span style="color: #888;">地址</span> <span style="color: #00ffff;">/play/${esc(sc.slug)}</span>
+              <span style="color: #888;">${PortalLocale.t('地址', 'Address')}</span> <span style="color: #00ffff;">/play/${esc(sc.slug)}</span>
             </div>
           </div>
         `;
@@ -290,7 +305,7 @@ const PortalManager = {
       box.innerHTML = html;
     } catch (e) {
       console.error('[PortalManager] 加载已上传作品失败:', e);
-      box.innerHTML = '<div style="text-align: center; padding: 10px; color: #ff0000;">加载失败</div>';
+      box.innerHTML = '<div style="text-align: center; padding: 10px; color: #ff0000;">' + PortalLocale.t('加载失败', 'Could not load') + '</div>';
     }
   },
 
@@ -331,7 +346,7 @@ const PortalManager = {
       const response = await API.post('/portal/create', portalData);
 
       if (response.portal) {
-        UI.addChatMessage('系统', `✨ 传送门创建成功: ${response.portal.name}`);
+        PortalLocale.system(`✨ ${PortalLocale.t('传送门创建成功: ', 'Portal created: ')}${PortalLocale.field(response.portal)}`);
         
         // 在3D世界中添加传送门
         if (gameWorld) {
@@ -340,7 +355,8 @@ const PortalManager = {
             response.portal.name,
             response.portal.source_position,
             response.portal.target_position,
-            response.portal.portal_type
+            response.portal.portal_type, response.portal.target_world_url, response.portal.target_world_name,
+            response.portal.target_scene_slug, response.portal.translations
           );
         }
 
@@ -366,8 +382,8 @@ const PortalManager = {
       }
     } catch (error) {
       console.error('❌ 创建传送门失败:', error);
-      UI.addChatMessage('系统', `创建传送门失败: ${error.message}`);
-      alert(`创建传送门失败: ${error.message}`);
+      PortalLocale.system(`${PortalLocale.t('创建传送门失败: ', 'Could not create portal: ')}${PortalLocale.error(error.message)}`);
+      alert(`${PortalLocale.t('创建传送门失败: ', 'Could not create portal: ')}${PortalLocale.error(error.message)}`);
     }
   },
 
@@ -382,13 +398,13 @@ const PortalManager = {
       // 检查是否为游客
       if (GAME_STATE && GAME_STATE.isGuest) {
         if (!GAME_STATE.allowGuestTeleport) {
-          UI.addChatMessage('系统', '⚠️ 游客模式无法使用传送功能，请注册后使用');
-          alert('⚠️ 游客模式无法使用传送功能\n\n请注册账号后使用传送门');
+          PortalLocale.system(PortalLocale.t('⚠️ 游客模式无法使用传送功能，请注册后使用', '⚠️ Register or sign in to use portals.'));
+          alert(PortalLocale.t('⚠️ 游客模式无法使用传送功能\n\n请注册账号后使用传送门', '⚠️ Register or sign in to use portals.'));
           return;
         }
         // 【2026-12-26】后台已开启「允许游客传送」：按门类型分流，不碰需登录的 /portal/use 与联邦令牌
         if (!player) {
-          UI.addChatMessage('系统', '无法获取玩家对象');
+          PortalLocale.system(PortalLocale.t('无法获取玩家对象', 'Player unavailable.'));
           return;
         }
         let portalInfo = null;
@@ -399,17 +415,17 @@ const PortalManager = {
         }
         if (portalInfo && portalInfo.portal_type === 'remote') {
           if (portalInfo.target_world_url) {
-            UI.addChatMessage('系统', `🌍 正在进入：${portalInfo.target_world_name || portalInfo.target_world_url}`);
+            PortalLocale.system(`🌍 ${PortalLocale.t('正在进入：', 'Entering ')}${portalInfo.target_world_name || portalInfo.target_world_url}`);
             window.location.href = portalInfo.target_world_url;
           } else {
-            UI.addChatMessage('系统', '⚠️ 目标世界未配置');
+            PortalLocale.system(PortalLocale.t('⚠️ 目标世界未配置', '⚠️ No destination world is set.'));
           }
           this.hide();
           return;
         }
         if (portalInfo && portalInfo.portal_type === 'scene') {
           if (!portalInfo.target_scene_slug) {
-            UI.addChatMessage('系统', '⚠️ 这个场景门还没绑定作品');
+            PortalLocale.system(PortalLocale.t('⚠️ 这个场景门还没绑定作品', '⚠️ No scene is linked to this portal.'));
             return;
           }
           return this.teleportToScene(portalInfo.target_scene_slug);
@@ -422,26 +438,26 @@ const PortalManager = {
         if (targetPos && [targetPos.x, targetPos.y, targetPos.z].every((v) => Number.isFinite(Number(v)))) {
           player.position.set(Number(targetPos.x), Number(targetPos.y), Number(targetPos.z));
           if (gameWorld) gameWorld.createTeleportEffect(player.position);
-          UI.addChatMessage('系统', '✨ 传送成功！');
+          PortalLocale.system(PortalLocale.t('✨ 传送成功！', '✨ Teleport complete!'));
           this.hide();
         } else {
-          UI.addChatMessage('系统', '传送失败：没有目标位置');
-          alert('传送失败：没有目标位置');
+          PortalLocale.system(PortalLocale.t('传送失败：没有目标位置', 'Teleport failed. No destination is set.'));
+          alert(PortalLocale.t('传送失败：没有目标位置', 'Teleport failed. No destination is set.'));
         }
         return;
       }
       
       if (!player) {
         console.error('❌ 玩家对象不存在');
-        UI.addChatMessage('系统', '无法获取玩家对象');
-        alert('无法获取玩家对象');
+        PortalLocale.system(PortalLocale.t('无法获取玩家对象', 'Player unavailable.'));
+        alert(PortalLocale.t('无法获取玩家对象', 'Player unavailable.'));
         return;
       }
 
       if (!GAME_STATE.characterId) {
         console.error('❌ 角色ID不存在');
-        UI.addChatMessage('系统', '角色ID不存在，请重新登录');
-        alert('角色ID不存在，请重新登录');
+        PortalLocale.system(PortalLocale.t('角色ID不存在，请重新登录', 'Character unavailable. Please sign in again.'));
+        alert(PortalLocale.t('角色ID不存在，请重新登录', 'Character unavailable. Please sign in again.'));
         return;
       }
 
@@ -460,8 +476,8 @@ const PortalManager = {
       }
       if (portalInfo && portalInfo.portal_type === 'scene') {
         if (!portalInfo.target_scene_slug) {
-          UI.addChatMessage('系统', '⚠️ 这个场景门还没绑定作品');
-          alert('⚠️ 这个场景门还没绑定作品');
+          PortalLocale.system(PortalLocale.t('⚠️ 这个场景门还没绑定作品', '⚠️ No scene is linked to this portal.'));
+          alert(PortalLocale.t('⚠️ 这个场景门还没绑定作品', '⚠️ No scene is linked to this portal.'));
           return;
         }
         return this.teleportToScene(portalInfo.target_scene_slug);
@@ -491,18 +507,18 @@ const PortalManager = {
           gameWorld.createTeleportEffect(player.position);
         }
 
-        UI.addChatMessage('系统', '✨ 传送成功！');
+        PortalLocale.system(PortalLocale.t('✨ 传送成功！', '✨ Teleport complete!'));
         this.hide();
       } else {
         console.error('❌ 响应中没有目标位置');
-        UI.addChatMessage('系统', '传送失败：没有目标位置');
-        alert('传送失败：没有目标位置');
+        PortalLocale.system(PortalLocale.t('传送失败：没有目标位置', 'Teleport failed. No destination is set.'));
+        alert(PortalLocale.t('传送失败：没有目标位置', 'Teleport failed. No destination is set.'));
       }
     } catch (error) {
       console.error('❌ 传送失败，详细错误:', error);
       const errorMsg = error.message || error.toString();
-      UI.addChatMessage('系统', `传送失败: ${errorMsg}`);
-      alert(`传送失败: ${errorMsg}\n\n请检查控制台查看详细信息`);
+      PortalLocale.system(`${PortalLocale.t('传送失败: ', 'Teleport failed: ')}${PortalLocale.error(errorMsg)}`);
+      alert(`${PortalLocale.t('传送失败: ', 'Teleport failed: ')}${PortalLocale.error(errorMsg)}`);
     }
   },
 
@@ -511,8 +527,8 @@ const PortalManager = {
    * 坐标 / 等级 / 冷却全部由服务端按 portalId 从库里取，前端不参与。
    */
   async teleportToRemotePortal(portalId, portalInfo) {
-    const targetName = portalInfo.target_world_name || portalInfo.target_world_url || '远程世界';
-    UI.addChatMessage('系统', `正在传送到 ${targetName}…`);
+    const targetName = portalInfo.target_world_name || portalInfo.target_world_url || PortalLocale.t('远程世界', 'Remote world');
+    PortalLocale.system(`${PortalLocale.t('正在传送到 ', 'Teleporting to ')}${targetName}…`);
     let fed = null;
     try {
       fed = await API.post('/federation/teleport/generate', {
@@ -522,24 +538,24 @@ const PortalManager = {
           : undefined
       });
     } catch (err) {
-      const msg = err && err.message ? err.message : '无法生成传送凭证';
-      UI.addChatMessage('系统', `⚠️ ${msg}`);
-      alert(`⚠️ ${msg}`);
+      const msg = err && err.message ? err.message : PortalLocale.t('无法生成传送凭证', 'Unable to create a teleport pass.');
+      PortalLocale.system(`⚠️ ${PortalLocale.error(msg)}`);
+      alert(`⚠️ ${PortalLocale.error(msg)}`);
       return;
     }
     if (!fed || !fed.success || !fed.teleportToken || !fed.targetUrl) {
-      UI.addChatMessage('系统', '⚠️ 传送凭证生成失败，请稍后再试');
+      PortalLocale.system(PortalLocale.t('⚠️ 传送凭证生成失败，请稍后再试', '⚠️ Unable to create a teleport pass. Try again later.'));
       return;
     }
     try {
       const u = new URL(fed.targetUrl);
       u.searchParams.set('teleport', 'true');
       u.searchParams.set('token', fed.teleportToken);
-      UI.addChatMessage('系统', `🌍 正在进入：${fed.targetWorldName || targetName}`);
+      PortalLocale.system(`🌍 ${PortalLocale.t('正在进入：', 'Entering ')}${fed.targetWorldName || targetName}`);
       window.location.href = u.toString();
     } catch (e) {
       console.error('[Portal] 目标地址非法:', fed.targetUrl, e);
-      UI.addChatMessage('系统', `⚠️ 目标世界地址无效：${fed.targetUrl}`);
+      PortalLocale.system(`⚠️ ${PortalLocale.t('目标世界地址无效：', 'Invalid world address: ')}${fed.targetUrl}`);
     }
   },
 
@@ -549,11 +565,11 @@ const PortalManager = {
   async togglePortal(portalId, isActive) {
     try {
       await API.put(`/portal/${portalId}`, { is_active: isActive });
-      UI.addChatMessage('系统', `传送门已${isActive ? '启用' : '禁用'}`);
+      PortalLocale.system(isActive ? PortalLocale.t('传送门已启用', 'Portal enabled') : PortalLocale.t('传送门已禁用', 'Portal disabled'));
       this.loadPortalsList();
     } catch (error) {
       console.error('❌ 切换传送门状态失败:', error);
-      alert(`操作失败: ${error.message}`);
+      alert(`${PortalLocale.t('操作失败: ', 'Action failed: ')}${PortalLocale.error(error.message)}`);
     }
   },
 
@@ -561,7 +577,7 @@ const PortalManager = {
    * 删除传送门
    */
   async deletePortal(portalId) {
-    if (!confirm('确定要删除这个传送门吗？此操作不可恢复。')) {
+    if (!confirm(PortalLocale.t('确定要删除这个传送门吗？此操作不可恢复。', 'Delete this portal? This cannot be undone.'))) {
       return;
     }
 
@@ -573,11 +589,11 @@ const PortalManager = {
         gameWorld.removePortal(portalId);
       }
 
-      UI.addChatMessage('系统', '✅ 传送门已删除');
+      PortalLocale.system(PortalLocale.t('✅ 传送门已删除', '✅ Portal deleted.'));
       this.loadPortalsList();
     } catch (error) {
       console.error('❌ 删除传送门失败:', error);
-      alert(`删除失败: ${error.message}`);
+      alert(`${PortalLocale.t('删除失败: ', 'Could not delete portal: ')}${PortalLocale.error(error.message)}`);
     }
   },
 
@@ -645,12 +661,12 @@ const PortalManager = {
       if (zInput) zInput.value = coord.z;
 
       preview.style.display = 'block';
-      preview.innerHTML = '✅ 已填入右侧: X=' + coord.x + ' Y=' + coord.y + ' Z=' + coord.z;
+      preview.textContent = PortalLocale.t('✅ 已填入右侧: X=', '✅ Filled in X=') + coord.x + ' Y=' + coord.y + ' Z=' + coord.z;
       preview.style.borderColor = '#00ff00';
       preview.style.background = 'rgba(0, 255, 0, 0.1)';
     } else if (input.value.trim()) {
       preview.style.display = 'block';
-      preview.innerHTML = '⚠️ 无法解析坐标，请检查格式';
+      preview.textContent = PortalLocale.t('⚠️ 无法解析坐标，请检查格式', '⚠️ Check the coordinate format.');
       preview.style.borderColor = '#ffaa00';
       preview.style.background = 'rgba(255, 170, 0, 0.1)';
     } else {
@@ -682,7 +698,7 @@ const PortalManager = {
    */
   useCurrentPosForCoord() {
     if (!player) {
-      UI.addChatMessage('系统', '无法获取玩家位置');
+      PortalLocale.system(PortalLocale.t('无法获取玩家位置', 'Player position unavailable.'));
       return;
     }
 
@@ -694,7 +710,7 @@ const PortalManager = {
     // 粘贴框里的旧文本会和三框显示不一致，一并清掉
     this.clearPasteInput();
 
-    UI.addChatMessage('系统', '✅ 已填入当前位置');
+    PortalLocale.system(PortalLocale.t('✅ 已填入当前位置', '✅ Current position filled in.'));
   },
 
   /**
@@ -703,8 +719,8 @@ const PortalManager = {
   teleportToCoord() {
     // 检查是否为游客
     if (GAME_STATE && GAME_STATE.isGuest && !GAME_STATE.allowGuestTeleport) {
-      UI.addChatMessage('系统', '⚠️ 游客模式无法使用坐标传送功能，请注册后使用');
-      alert('⚠️ 游客模式无法使用坐标传送功能\n\n请注册账号后使用传送功能');
+      PortalLocale.system(PortalLocale.t('⚠️ 游客模式无法使用坐标传送功能，请注册后使用', '⚠️ Register or sign in to teleport to coordinates.'));
+      alert(PortalLocale.t('⚠️ 游客模式无法使用坐标传送功能\n\n请注册账号后使用传送功能', '⚠️ Register or sign in to teleport to coordinates.'));
       return;
     }
     
@@ -717,16 +733,16 @@ const PortalManager = {
         return !el || String(el.value).trim() === '';
       });
       UI.addChatMessage(
-        '系统',
+        PortalLocale.t('系统', 'System'),
         empty
-          ? '⚠️ 请填完整的 X / Y / Z（也可在上方粘贴整段坐标自动填入）'
-          : '⚠️ 坐标格式不正确，请检查 X / Y / Z'
+          ? PortalLocale.t('⚠️ 请填完整的 X / Y / Z（也可在上方粘贴整段坐标自动填入）', '⚠️ Enter X, Y and Z or paste the full coordinates above.')
+          : PortalLocale.t('⚠️ 坐标格式不正确，请检查 X / Y / Z', '⚠️ Check that X, Y and Z are numbers.')
       );
       return;
     }
 
     if (!player) {
-      UI.addChatMessage('系统', '无法获取玩家对象');
+      PortalLocale.system(PortalLocale.t('无法获取玩家对象', 'Player unavailable.'));
       return;
     }
 
@@ -738,7 +754,7 @@ const PortalManager = {
       gameWorld.createTeleportEffect(player.position);
     }
 
-    UI.addChatMessage('系统', '✨ 已传送到 X=' + coord.x + ' Y=' + coord.y + ' Z=' + coord.z);
+    PortalLocale.system(PortalLocale.t('✨ 已传送到 X=', '✨ Teleported to X=') + coord.x + ' Y=' + coord.y + ' Z=' + coord.z);
     this.hide();
   },
 };

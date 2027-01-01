@@ -55,36 +55,34 @@
     var box = $('sm-host');
     if (!box) return;
     var c = S.cfg;
-    var opts = ['<option value="">— 不播背景音 —</option>'].concat(S.sounds.map(function (s) {
+    var opts = ['<option value="" data-admin-zh="— 不播背景音 —" data-admin-en="— No background audio —">' + adminText('— 不播背景音 —', '— No background audio —') + '</option>'].concat(S.sounds.map(function (s) {
       var sel = (c.url && c.url.indexOf(s.name) >= 0) ? ' selected' : '';
       return '<option value="' + esc(s.url) + '"' + sel + '>' + esc(s.name) + '</option>';
     })).join('');
 
     box.innerHTML = '<div class="sm-card">' +
-      '<div class="sm-hd"><span class="sm-tt">🎵 场景背景音</span>' +
-        '<label class="sm-on"><input type="checkbox" id="sm-enabled"' + (c.enabled ? ' checked' : '') + '> 启用</label>' +
+      '<div class="sm-hd"><span class="sm-tt">' + adminLabel('🎵 场景背景音', '🎵 Scene background audio') + '</span>' +
+        '<label class="sm-on"><input type="checkbox" id="sm-enabled"' + (c.enabled ? ' checked' : '') + '> ' + adminLabel('启用', 'Enable') + '</label>' +
       '</div>' +
-      '<div class="sm-fld"><label>声音</label><select id="sm-url">' + opts + '</select></div>' +
-      '<div class="sm-fld"><label>或填 URL</label><input id="sm-url2" type="text" value="' + esc(c.url || '') + '" placeholder="/uploads/character-templates/sounds/xxx.wav"></div>' +
+      '<div class="sm-fld"><label>' + adminLabel('声音', 'Sound') + '</label><select id="sm-url">' + opts + '</select></div>' +
+      '<div class="sm-fld"><label>' + adminLabel('或填 URL', 'Or enter a URL') + '</label><input id="sm-url2" type="text" value="' + esc(c.url || '') + '" placeholder="/uploads/character-templates/sounds/xxx.wav"></div>' +
       '<div class="sm-r2">' +
-        '<div class="sm-fld"><label>播放方式</label><select id="sm-mode">' +
-          '<option value="loop"' + (c.mode !== 'once' ? ' selected' : '') + '>循环播放（BGM）</option>' +
-          '<option value="once"' + (c.mode === 'once' ? ' selected' : '') + '>进场景播一次（开场音）</option>' +
+        '<div class="sm-fld"><label>' + adminLabel('播放方式', 'Playback mode') + '</label><select id="sm-mode">' +
+          '<option value="loop"' + (c.mode !== 'once' ? ' selected' : '') + ' data-admin-zh="循环播放（BGM）" data-admin-en="Loop (background music)">' + adminText('循环播放（BGM）', 'Loop (background music)') + '</option>' +
+          '<option value="once"' + (c.mode === 'once' ? ' selected' : '') + ' data-admin-zh="进场景播一次（开场音）" data-admin-en="Play once on entry">' + adminText('进场景播一次（开场音）', 'Play once on entry') + '</option>' +
         '</select></div>' +
-        '<div class="sm-fld"><label>音量 0~1</label><input id="sm-vol" type="number" min="0" max="1" step="0.05" value="' + c.volume + '"></div>' +
-        '<div class="sm-fld"><label>淡入秒数</label><input id="sm-fade" type="number" min="0" max="10" step="0.5" value="' + c.fadeIn + '"></div>' +
+        '<div class="sm-fld"><label>' + adminLabel('音量 0~1', 'Volume (0–1)') + '</label><input id="sm-vol" type="number" min="0" max="1" step="0.05" value="' + c.volume + '"></div>' +
+        '<div class="sm-fld"><label>' + adminLabel('淡入秒数', 'Fade-in (s)') + '</label><input id="sm-fade" type="number" min="0" max="10" step="0.5" value="' + c.fadeIn + '"></div>' +
       '</div>' +
       '<div class="sm-acts">' +
-        '<button class="btn btn-secondary btn-sm" id="sm-upload">⬆ 上传音频文件</button>' +
+        '<button class="btn btn-secondary btn-sm" id="sm-upload">' + adminLabel('⬆ 上传音频文件', '⬆ Upload audio file') + '</button>' +
         '<input type="file" id="sm-file" accept=".mp3,.ogg,.wav,.aac,.m4a" style="display:none">' +
-        '<button class="btn btn-secondary btn-sm" id="sm-play">试听</button>' +
-        '<button class="btn btn-sm" id="sm-save">保存背景音</button>' +
+        '<button class="btn btn-secondary btn-sm" id="sm-play">' + adminLabel('试听', 'Preview') + '</button>' +
+        '<button class="btn btn-sm" id="sm-save">' + adminLabel('保存背景音', 'Save background audio') + '</button>' +
         '<span style="font-size:11px;color:var(--muted)" id="sm-hint"></span>' +
       '</div>' +
-      '<div class="sm-note">进世界后自动播放，玩家不需要点任何东西（浏览器要求先有一次点击才能出声，' +
-        '所以第一次点进世界的那个操作就算）。<br>' +
-        '「播一次」适合开场白、公告；「循环」适合氛围 BGM。上传的文件直接进素材库，' +
-        '也能在「③ 声音资产」里裁切处理。</div>' +
+      '<div class="sm-note">' + adminLabel('进世界后自动播放，玩家不需要点任何东西（浏览器要求先有一次点击才能出声，所以第一次点进世界的那个操作就算）。', 'Playback starts automatically on entry. Clicking to enter the world satisfies the browser’s interaction requirement.') + '<br>' +
+        adminLabel('「播一次」适合开场白、公告；「循环」适合氛围 BGM。上传的文件直接进素材库，也能在「③ 声音资产」里裁切处理。', 'Play once for greetings or announcements, or loop for ambience. Uploaded files go to the library and can be trimmed under “③ Sound assets”.') + '</div>' +
       '</div>';
 
     $('sm-url').addEventListener('change', function () { if (this.value) $('sm-url2').value = this.value; });
@@ -110,7 +108,7 @@
     var el = $('sm-hint');
     if (!el) return;
     var url = ($('sm-url2').value || '').trim() || $('sm-url').value;
-    el.textContent = url ? baseName(url) : '还没选声音';
+    el.innerHTML = url ? esc(baseName(url)) : adminLabel('还没选声音', 'No sound selected');
   }
 
   /** 上传音频文件：走现有的声音上传接口，落盘后直接设为当前使用 */
@@ -118,7 +116,7 @@
     var f = e.target.files && e.target.files[0];
     if (!f) return;
     var hint = $('sm-hint');
-    if (hint) hint.textContent = '上传中…';
+    if (hint) hint.innerHTML = adminLabel('上传中…', 'Uploading…');
     try {
       var fd = new FormData();
       fd.append('sound_file', f);
@@ -135,10 +133,10 @@
       S.cfg.enabled = true;
       render();
       var h = $('sm-hint');
-      if (h) h.textContent = '已上传并选中：' + d.filename + '（' + (d.size / 1024).toFixed(0) + ' KB），点「保存背景音」生效';
+      if (h) h.innerHTML = adminLabel('已上传并选中：', 'Uploaded and selected: ') + esc(d.filename) + adminLabel('（', ' (') + (d.size / 1024).toFixed(0) + adminLabel(' KB），点「保存背景音」生效', ' KB). Click “Save background audio” to apply.');
     } catch (err) {
       if (hint) hint.textContent = '';
-      alert('上传失败：' + err.message);
+      alert(adminText('上传失败：', 'Upload failed: ') + err.message);
     } finally {
       e.target.value = '';
     }
@@ -147,7 +145,7 @@
   function preview() {
     stopAll();
     var c = collect();
-    if (!c.url) { alert('先选一段声音'); return; }
+    if (!c.url) { alert(adminText('先选一段声音', 'Select a sound first.')); return; }
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) { try { new Audio(c.url).play(); } catch (e) {} return; }
     if (!S.ctx) S.ctx = new AC();
@@ -167,7 +165,7 @@
       src.start();
       S.playing = src;
       if (!src.loop) src.onended = function () { S.playing = null; };
-    }).catch(function (e) { alert('试听失败：' + e.message); });
+    }).catch(function (e) { alert(adminText('试听失败：', 'Preview failed: ') + e.message); });
   }
 
   function stopAll() {
@@ -177,24 +175,24 @@
 
   async function save() {
     var c = collect();
-    if (c.enabled && !c.url) { alert('启用了但没有选声音'); return; }
+    if (c.enabled && !c.url) { alert(adminText('启用了但没有选声音', 'Select a sound before enabling background audio.')); return; }
     try {
       var d = await api('/api/sound-scenes/music', { method: 'PUT', body: JSON.stringify({ music: c }) });
       S.cfg = d.music || c;
       render();
       setSummary();
       if (window.SoundWeatherPanel) window.SoundWeatherPanel.closeModal('music');   // 存完就收
-      toast('背景音已保存，进世界就生效');
-    } catch (e) { alert('保存失败：' + e.message); }
+      toast(adminText('背景音已保存，进世界就生效', 'Background audio saved. It will play on the next entry.'));
+    } catch (e) { alert(adminText('保存失败：', 'Save failed: ') + e.message); }
   }
 
   /** 摘要行：「🎵 场景背景音　env-city.wav（循环）」 */
   function setSummary() {
     if (!window.SoundWeatherPanel || !S.cfg) return;
     var c = S.cfg;
-    if (!c.url) { window.SoundWeatherPanel.setMusicSummary('<b>未设置</b>'); return; }
-    var txt = '<i>' + esc(baseName(c.url)) + '</i>（' + (c.mode === 'once' ? '播一次' : '循环') + '）';
-    if (!c.enabled) txt = '<b>（已停用）</b>' + esc(baseName(c.url));
+    if (!c.url) { window.SoundWeatherPanel.setMusicSummary('<b>' + adminLabel('未设置', 'Not set') + '</b>'); return; }
+    var txt = '<i>' + esc(baseName(c.url)) + '</i> (' + (c.mode === 'once' ? adminLabel('播一次', 'Play once') : adminLabel('循环', 'Loop')) + ')';
+    if (!c.enabled) txt = '<b>' + adminLabel('（已停用）', '(Disabled) ') + '</b>' + esc(baseName(c.url));
     window.SoundWeatherPanel.setMusicSummary(txt);
   }
 
@@ -216,7 +214,7 @@
       S.mounted = true;
     }
     container.setAttribute('data-mounted', '1');
-    container.innerHTML = '<div style="padding:16px;color:var(--muted)">加载中…</div>';
+    container.innerHTML = '<div style="padding:16px;color:var(--muted)">' + adminLabel('加载中…', 'Loading…') + '</div>';
     if (S.loaded) { render(); return; }
     init().then(function () { if (S.loaded) render(); });
   }

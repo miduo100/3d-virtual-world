@@ -86,7 +86,7 @@
 
     var f = document.createElement('iframe');
     f.id = OVERLAY_ID;
-    f.title = (opts && opts.name) ? String(opts.name) : ('AI 场景: ' + slug);
+    f.title = (opts && opts.name) ? PlayerText.content('scene', String(opts.name)) : (PlayerText.locale() === 'en-US' ? 'AI scene: ' : 'AI 场景: ') + slug;
     f.setAttribute('allow', 'fullscreen; pointer-lock; autoplay');
     f.setAttribute('referrerpolicy', 'no-referrer');
     f.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;z-index:2147483000;background:#0b0e14;display:block;';
@@ -101,7 +101,11 @@
     _onMessage = function (ev) {
       if (!_frame || ev.source !== _frame.contentWindow) return;
       var d = ev.data;
-      if (!d || typeof d !== 'object' || d.__genesisHost !== 1 || d.kind !== 'exit') return;
+      if (!d || typeof d !== 'object' || d.__genesisHost !== 1) return;
+      if (d.kind === 'locale' && ev.origin === location.origin && d.locale !== PlayerText.locale()) {
+        window.i18n.setLocaleLocal(d.locale, { persist: false });
+      }
+      if (d.kind !== 'exit') return;
       closeSceneOverlay(false);
     };
     window.addEventListener('message', _onMessage);

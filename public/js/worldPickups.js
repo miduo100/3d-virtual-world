@@ -12,6 +12,9 @@
  */
 (function () {
   'use strict';
+  const PlayerText = window.PlayerText || {
+    t: key => key, content: (_, text) => text, message: value => value
+  };
   if (window.WorldPickups) return;
 
   const POLL_MS = 4000;
@@ -80,7 +83,7 @@
       const canvas = document.createElement('canvas');
       canvas.width = 512; canvas.height = 128;
       const ctx = canvas.getContext('2d');
-      const label = String(text || '奖励').slice(0, 16);
+      const label = String(PlayerText.content('reward', text) || PlayerText.t('奖励')).slice(0, 80);
       ctx.font = 'bold 44px "Microsoft YaHei", sans-serif';
       const tw = Math.min(470, ctx.measureText(label).width + 64);
       const x0 = (512 - tw) / 2;
@@ -94,7 +97,7 @@
       ctx.fillStyle = '#ffe9a8';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, 256, 66);
+      ctx.fillText(label, 256, 66, 430);
       const tex = new THREE.CanvasTexture(canvas);
       tex.minFilter = THREE.LinearFilter;
       const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
@@ -238,7 +241,7 @@
     if (!t) {
       if (!state.guestHinted.has(id)) {
         state.guestHinted.add(id);
-        toast('🔒 提示', '登录后可以拾取奖励', 3200);
+        toast('🔒 ' + PlayerText.t("提示"), PlayerText.t("登录后可以拾取奖励"), 3200);
       }
       return;
     }
@@ -258,21 +261,21 @@
         const item = j.item || {};
         removePickup(id);
         state.pickedCount += 1;
-        const nm = item.rewardName || p.rewardName || '奖励';
-        toast('🎁 获得奖励', nm + ' 已加入背包' + (item.code ? '（' + item.code + '）' : ''), 5200);
+        const nm = PlayerText.content('reward', item.rewardName || p.rewardName) || PlayerText.t('奖励');
+        toast('🎁 ' + PlayerText.t("获得奖励"), nm + ' ' + PlayerText.t("已加入背包") + (item.code ? '（' + item.code + '）' : ''), 5200);
         try {
           const inv = document.getElementById('inventory-page');
           if (inv && inv.style.display !== 'none' && typeof window.loadInventoryData === 'function') window.loadInventoryData();
         } catch (e) { /* 忽略 */ }
       } else if (r.status === 404 || r.status === 410) {
         removePickup(id);
-        if (r.status === 410) toast('⏱ 提示', j.error || '已被其他玩家拾取', 3000);
+        if (r.status === 410) toast('⏱ ' + PlayerText.t("提示"), PlayerText.message(j.error, j.code) || PlayerText.t("已被其他玩家拾取"), 3000);
       } else if (r.status === 409 || r.status === 503) {
         state.blocked.set(id, Date.now() + BLOCK_MS);
-        toast('ℹ️ 提示', j.error || '暂时无法领取', 3600);
+        toast('ℹ️ ' + PlayerText.t("提示"), PlayerText.message(j.error, j.code) || PlayerText.t("暂时无法领取"), 3600);
       } else {
         state.blocked.set(id, Date.now() + RETRY_MS);
-        if (r.status === 401) toast('🔒 提示', '登录状态失效，请重新登录', 3200);
+        if (r.status === 401) toast('🔒 ' + PlayerText.t("提示"), PlayerText.t("登录状态失效，请重新登录"), 3200);
       }
     } catch (e) {
       state.blocked.set(id, Date.now() + RETRY_MS);
@@ -333,6 +336,21 @@
     ensureRaf();
     poll();
   }
+
+  // Refresh label textures without spawning items or changing claim state.
+  window.addEventListener('genesis:locale', () => {
+    for (const entry of state.pickups.values()) {
+      const label = makeLabelSprite(entry.data.rewardName);
+      if (!label) continue;
+      if (entry.label) {
+        entry.group.remove(entry.label);
+        entry.label.material.map?.dispose();
+        entry.label.material.dispose();
+      }
+      entry.label = label;
+      entry.group.add(label);
+    }
+  });
 
   window.WorldPickups = {
     _diag: () => ({

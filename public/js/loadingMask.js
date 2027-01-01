@@ -168,6 +168,7 @@
     el.id = 'loadingMask';
     el.setAttribute('role', 'status');
     el.setAttribute('aria-label', '正在开启世界');
+    el.setAttribute('data-pt-aria-label', '正在开启世界');
     // 免遮档（老玩家刷新）：连"解析到 DOMContentLoaded 之间闪一下"都不要——建好即为隐藏。
     // 同一个 task 内 appendChild + 置 display:none，浏览器不会渲染中间态。
     if (mode === 'skip') el.style.display = 'none';

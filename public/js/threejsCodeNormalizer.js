@@ -9,8 +9,8 @@
  *  1. 全角安全字符修正（仅分号/逗号/空格/零宽/BOM，不碰引号）
  *  2. HTML 实体反转义
  *  3. 不可见字符清理
- *  4. 老版 Three.js API 文本桥接
- *  5. export 剥离
+ *  4. 模块导入、导出及 TypeScript 声明处理
+ *  5. 老版 Three.js API 桥接
  *  6. 敏感模式检测（fetch/XHR/cookie 等）
  *
  * 提供：
@@ -45,29 +45,17 @@
     '&quot;': '"',
     '&#39;': "'",
     '&apos;': "'",
-    '&#x27;': "'"
+    '&#x27;': "'",
+    '&amp;': '&'
   };
 
-  // ---------- Three.js API 桥接（方向：高版本 → 本系统基线 r128） ----------
-  // 本系统运行在 three r128（2021年），AI 生成的代码多为 r152+/r160。
-  // 将新 API 文本降级为 r128 原生写法，使其在 r128 上直接运行（无需 Polyfill 兜底）。
+  // r185 原生支持 colorSpace、AgXToneMapping 等。旧编码值由运行器的原型桥处理。
+  // 仅转换有等价替代的几何体，Geometry.vertices / faces 需要手工移植。
   var LEGACY_API_REPLACEMENTS = [
-    // r152+ → r128（新色彩管理 API 降级）
-    [/\boutputColorSpace\b/g, 'outputEncoding'],                  // renderer.outputColorSpace → outputEncoding
-    [/\bcolorSpace\b/g, 'encoding'],                            // texture.colorSpace → texture.encoding
-    [/\bTHREE\.SRGBColorSpace\b/g, 'THREE.sRGBEncoding'],       // 常量
-    [/\bTHREE\.LinearSRGBColorSpace\b/g, 'THREE.LinearEncoding'],
-    [/\bTHREE\.NoColorSpace\b/g, 'THREE.LinearEncoding'],
-    [/\bTHREE\.RGBEColorSpace\b/g, 'THREE.RGBEFormat'],
-    [/\bTHREE\.LinearDisplayP3ColorSpace\b/g, 'THREE.LinearEncoding'],
-    [/\bTHREE\.DisplayP3ColorSpace\b/g, 'THREE.sRGBEncoding'],
-    [/\bTHREE\.AgXToneMapping\b/g, 'THREE.ACESFilmicToneMapping'],
-    [/\bTHREE\.NeutralToneMapping\b/g, 'THREE.ACESFilmicToneMapping'],
-    [/\bTHREE\.KhronosTransparencyExampleToneMapping\b/g, 'THREE.ACESFilmicToneMapping'],
-    // r125- 极老代码 → r128（升级到基线，使其在 r128 原生运行）
-    [/\.addAttribute\s*\(/g, '.setAttribute('],                  // geometry.addAttribute → setAttribute
-    [/\bTHREE\.Math\./g, 'THREE.MathUtils.'],                  // 旧命名空间
-    [/\bTHREE\.Geometry\b(?!Utils)/g, 'THREE.BufferGeometry'], // 已废弃几何体（仅替换引用，渲染效果需用户升级代码）
+    [/\.addAttribute\s*\(/g, '.setAttribute('],
+    [/\bTHREE\.Math\./g, 'THREE.MathUtils.'],
+    [/\.(Box|Circle|Cone|Cylinder|Dodecahedron|Extrude|Icosahedron|Lathe|Octahedron|Plane|Polyhedron|Ring|Shape|Sphere|Tetrahedron|Torus|TorusKnot|Tube)BufferGeometry\b/g, '.$1Geometry'],
+    [/\bTHREE\.CubeGeometry\b/g, 'THREE.BoxGeometry']
   ];
 
   // ---------- 敏感模式（用于安全警告） ----------
@@ -88,6 +76,7 @@
 
   // ---------- 不可用语法检测（TypeScript/JSX等） ----------
   var UNSUPPORTED_SYNTAX = [
+    { pattern: /\bTHREE\.(?:Geometry|Face3)\b/g, name: 'THREE.Geometry / Face3 已移除，请将顶点和索引改写为 BufferGeometry', severity: 'error' },
     { pattern: /function\s+\w+\s*\([^)]*:\s*\w+[^)]*\)\s*:\s*\w+\s*\{/g, name: 'TypeScript 类型注解（函数）', severity: 'error' },
     { pattern: /:\s*(number|string|boolean|void|any|null|undefined)\s*[,=;)}]/g, name: 'TypeScript 类型注解（变量）', severity: 'warning' },
     { pattern: /<(mesh|group|boxGeometry|sphereGeometry|ambientLight|directionalLight|perspectiveCamera)\b[^>]*\/>/gi, name: 'JSX/React Three Fiber 语法', severity: 'error' },
@@ -108,7 +97,8 @@
     opts = opts || {};
     if (!code || typeof code !== 'string') return { code: '', fixes: [] };
     var fixes = [];
-    var result = code;
+    var protectedCode = protectLiterals(code);
+    var result = protectedCode.code;
 
     // 规则 1: 全角安全字符修正
     var fullwidthResult = fixFullwidthSafe(result);
@@ -131,16 +121,28 @@
       fixes.push({ rule: 'invisible_chars', count: cleanResult.count, description: '不可见字符清理 ×' + cleanResult.count });
     }
 
-    // 规则 4: 老版 Three.js API 桥接
-    if (opts.aggressive !== false) {
-      var legacyResult = bridgeLegacyAPI(result);
-      if (legacyResult.count > 0) {
-        result = legacyResult.text;
-        fixes.push({ rule: 'legacy_api', count: legacyResult.count, description: '老版 Three.js API 桥接 ×' + legacyResult.count, details: legacyResult.details });
+    result = protectedCode.restore(result);
+    // 已离线转换的 IFC 示例。只替换该文件对应的完整加载段，保留页面其他逻辑。
+    if (opts.aggressive !== false && result.includes('rac_advanced_sample_project.ifc')) {
+      const converted = useConvertedIfc(result);
+      if (converted.count) {
+        result = converted.text;
+        fixes.push({rule:'local_ifc', count:converted.count, description:'教学楼使用本地转换的 GLB 模型，无需在线加载 IFC 解析器'});
+      }
+    }
+    // 先解析 import 绑定，避免 TS 断言清理误删 as 别名。
+    if (opts.stripImports !== false) {
+      var decl = autoDeclareImports(result);
+      if (decl.count) {
+        result = decl.stripped;
+        fixes.push({
+          rule: 'strip_imports', count: decl.count,
+          description: '剥离 import 语句 ×' + decl.count + (decl.stubs.length ? '，绑定 ' + decl.stubs.length + ' 个变量' : '')
+        });
       }
     }
 
-    // 规则 4b: TypeScript → JavaScript 转译（在 export 剥离之前，因为 TS 的 export type 需要先处理）
+    // TypeScript → JavaScript，先处理 export type 等类型声明。
     if (opts.stripTypeScript !== false) {
       var tsResult = stripTypeScript(result);
       if (tsResult.count > 0) {
@@ -160,22 +162,17 @@
       exportedEntries = exportResult.exportedFunctions || [];
       // 入口名回写：导出的函数名以 var __export_entries 形式嵌入代码尾部，
       // 使"admin 预规范化 → 运行器二次规范化 → 存库后再预览"全链路中入口信息不丢失
-      if (exportedEntries.length > 0 && result.indexOf('__export_entries') < 0) {
+      if (exportedEntries.length > 0) {
         result += '\nvar __export_entries = ' + JSON.stringify(exportedEntries) + ';';
       }
     }
 
-    // 规则 5b: import 剥离 + 变量自动声明（P3，让 ESM import 的代码也能在 new Function 中运行）
-    if (opts.stripImports !== false) {
-      var decl = autoDeclareImports(result);
-      var importStripped = decl.code.replace(/^\s*import\s+(?:[\s\S]*?\s+from\s+)?['"][^'"]+['"]\s*;?\s*$/gm, '');
-      if (importStripped !== result || decl.stubs.length > 0) {
-        result = importStripped;
-        fixes.push({
-          rule: 'strip_imports',
-          count: decl.stubs.length || 1,
-          description: '剥离 import 语句' + (decl.stubs.length ? ' 并自动声明 ' + decl.stubs.length + ' 个变量' : '')
-        });
+    // 处理生成的 THREE.* 绑定，命名导入和全局 API 使用相同的兼容规则。
+    if (opts.aggressive !== false) {
+      var legacyResult = bridgeLegacyAPI(result);
+      if (legacyResult.count > 0) {
+        result = legacyResult.text;
+        fixes.push({ rule: 'legacy_api', count: legacyResult.count, description: '老版 Three.js API 桥接 ×' + legacyResult.count, details: legacyResult.details });
       }
     }
 
@@ -189,9 +186,10 @@
 
     // 规则 7: 不可用语法检测
     if (opts.detectUnsupported !== false) {
-      var unsupportedWarnings = detectUnsupported(result);
+      var unsupportedWarnings = detectUnsupported(protectLiterals(result).code);
       if (unsupportedWarnings.length > 0) {
-        fixes.push({ rule: 'unsupported_syntax', count: unsupportedWarnings.length, description: '检测到 ' + unsupportedWarnings.length + ' 处不兼容语法', details: unsupportedWarnings });
+        fixes.push({ rule: 'unsupported_syntax', count: unsupportedWarnings.length,
+          description: '检测到不兼容语法 · ' + unsupportedWarnings.map(w => w.name).join('、'), details: unsupportedWarnings });
       }
     }
 
@@ -209,14 +207,11 @@
 
   function fixFullwidthSafe(text) {
     var count = 0;
-    var result = text;
-    Object.keys(SAFE_FULLWIDTH_MAP).forEach(function (char) {
-      var before = result.length;
-      result = result.split(char).join(SAFE_FULLWIDTH_MAP[char]);
-      var diff = (before - result.length) / Math.max(1, char.length);
-      count += diff;
+    var result = text.replace(/[\uff1b\uff0c\uff08\uff09\u3000\u00a0\u200b-\u200d\ufeff\uff3d\uff3e\uff5b\uff5d]/g, function (char) {
+      count++;
+      return SAFE_FULLWIDTH_MAP[char];
     });
-    return { text: result, count: Math.round(count) };
+    return { text: result, count: count };
   }
 
   function decodeHTMLEntities(text) {
@@ -247,9 +242,27 @@
     return { text: result, count: count };
   }
 
+  // 字符串、模板（含着色器正文）、正则和注释不参与文本转换。
+  // 模块匹配时注释等长替为空格，保留偏移量，便于只改声明、不动相邻语句。
+  function protectLiterals(text) {
+    const values = [];
+    const pattern = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\[\s\S]|[^'\\\r\n])*'|\x60(?:\\[\s\S]|[^\x60\\])*\x60|((?:[=,:;(!&|?]|\breturn)\s*)\/(?![*/])(?:\\.|[^/\\\r\n[]|\[(?:\\.|[^\]\\\r\n])*\])+\/[a-z]*|[\uE000-\uE001]/g;
+    const code = text.replace(pattern, (value, prefix = '') => {
+      if (prefix) value = value.slice(prefix.length);
+      const kind = /^\/[/*]/.test(value) ? 'c' : /^['"]/.test(value) ? 's' : 'v';
+      return prefix + '\uE000' + kind + (values.push(value) - 1) + '\uE001';
+    });
+    return {
+      code,
+      restore: s => s.replace(/\uE000[csv](\d+)\uE001/g, (_, i) => values[i]),
+      view: () => code.replace(/\uE000c\d+\uE001/g, m => ' '.repeat(m.length))
+    };
+  }
+
   function bridgeLegacyAPI(text) {
+    const masked = protectLiterals(text);
     var count = 0;
-    var result = text;
+    var result = masked.code;
     var details = [];
     LEGACY_API_REPLACEMENTS.forEach(function (item) {
       var matches = result.match(item[0]);
@@ -259,64 +272,78 @@
         result = result.replace(item[0], item[1]);
       }
     });
-    // 检测 THREE.Geometry（仅检测，不替换——已废弃无法桥接）
-    var geoMatch = result.match(/\bTHREE\.Geometry\b/g);
-    if (geoMatch) {
-      details.push({ api: 'THREE.Geometry', count: geoMatch.length, fatal: true, suggestion: '此代码使用了已废弃的 THREE.Geometry（2019年前的写法），请换一份 2020 年后的 Three.js 示例代码' });
+    for (const api of ['Geometry', 'Face3']) {
+      const hits = result.match(new RegExp('\\bTHREE\\.' + api + '\\b', 'g'));
+      if (hits) details.push({ api: 'THREE.' + api, count: hits.length, fatal: true,
+        suggestion: '请将顶点和索引改写为 BufferGeometry。' });
     }
-    return { text: result, count: count, details: details };
+    return { text: masked.restore(result), count: count, details: details };
+  }
+
+  // 对静态模块声明做范围替换。只识别明确的声明文法，可保留同一行的后续代码。
+  function rewriteDeclarations(text, pattern, replace) {
+    const masked = protectLiterals(text);
+    let last = 0, result = '', count = 0;
+    for (const match of masked.view().matchAll(pattern)) {
+      if (/[.$]/.test(masked.code.charAt(match.index - 1))) continue;
+      const replacement = replace(match, masked.restore);
+      if (replacement === undefined) continue;
+      result += masked.code.slice(last, match.index) + replacement;
+      last = match.index + match[0].length;
+      count++;
+    }
+    return { text: masked.restore(result + masked.code.slice(last)), count };
+  }
+
+  function useConvertedIfc(text) {
+    const segment = /\bconst\s+ifcAPI\s*=\s*new\s+IfcAPI\s*\(\s*\)\s*;[^;]*;[^;]*;\s*const\s+response\s*=\s*await\s+fetch\s*\(\s*(\uE000s\d+\uE001)\s*\)\s*;[^;]*;[^;]*;\s*loadAllGeometry\s*\(\s*ifcAPI\s*,\s*modelID\s*\)\s*;\s*ifcAPI\.CloseModel\s*\(\s*modelID\s*\)\s*;/g;
+    return rewriteDeclarations(text, segment, ([match, file], restore) => {
+      if (restore(file).slice(1,-1) !== 'models/ifc/rac_advanced_sample_project.ifc') return;
+      const parts = match.split(';').map(line => line.replace(/\s/g,''));
+      if (parts[1] !== 'ifcAPI.SetWasmPath(WEB_IFC_WASM_PATH)' || parts[2] !== 'awaitifcAPI.Init()' ||
+          parts[4] !== 'constdata=newUint8Array(awaitresponse.arrayBuffer())' ||
+          parts[5] !== 'constmodelID=ifcAPI.OpenModel(data,{COORDINATE_TO_ORIGIN:true})') return;
+      return 'new THREE.GLTFLoader().load("/models/threejs-samples/rac_advanced_sample_project.glb", model => scene.add(model.scene));';
+    });
+  }
+
+  function namedBindings(list) {
+    const pairs = [];
+    for (const item of list.split(',')) {
+      const pair = item.trim().match(/^([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/);
+      if (pair) pairs.push([pair[1], pair[2] || pair[1]]);
+    }
+    return pairs;
   }
 
   function stripExports(text) {
-    var count = 0;
-    var result = text;
-
-    // export type { X, Y } / export interface { ... }（TypeScript 类型导出，整行删除）
-    result = result.replace(/^\s*export\s+type\s*\{[^}]*\}\s*;?\s*$/gm, function () {
-      count++;
-      return '';
-    });
-
-    // export type / export interface 块（多行，用大括号深度匹配）
-    result = result.replace(/^\s*export\s+(type|interface)\s+\w+[\s\S]*?\}\s*;?\s*$/gm, function () {
-      count++;
-      return '';
-    });
-    // 单行 export type X = ...;
-    result = result.replace(/^\s*export\s+type\s+\w+\s*=[^;]*;\s*$/gm, function () {
-      count++;
-      return '';
-    });
-
-    // export default X / export default function / export default class
-    //   function/class: 保留关键字，转为表达式赋值给 __export_default
-    //   表达式: 直接赋值给 __export_default
-    result = result.replace(/^\s*export\s+default\s+(function|class|async\s+function)?\s*/gm, function (match, keyword) {
-      count++;
+    if (!/\bexport\b/.test(text)) return { text, count: 0, exportedFunctions: [] };
+    const entries = new Set();
+    let defaultName;
+    const pattern = /\bexport\b\s*(?:default\b\s*((?:async\s+)?function|class)\b(?:\s+([A-Za-z_$][\w$]*))?|default\b|(?:type\s*)?\{([^{}]*)\}(?!\s*from\b)|(?=((?:async\s+)?function|class|let|var|const)\s+([A-Za-z_$][\w$]*)))/g;
+    const result = rewriteDeclarations(text, pattern, ([decl, kind, name, list, keyword, binding]) => {
+      if (kind) {
+        if (!name) return kind + ' __export_default';
+        defaultName = name;
+        return kind + ' ' + name;
+      }
+      if (list !== undefined) {
+        if (!/^export\s*type\b/.test(decl)) {
+          for (const [local, exported] of namedBindings(list)) {
+            if (exported === 'default') defaultName = local;
+            else entries.add(local);
+          }
+        }
+        return ';';
+      }
       if (keyword) {
-        return 'var __export_default = ' + keyword + ' ';
+        if (keyword !== 'class') entries.add(binding);
+        return '';
       }
       return 'var __export_default = ';
     });
-
-    // export { a, b, c } / export { a as b }
-    result = result.replace(/^\s*export\s*\{([^}]*)\}\s*$/gm, function () {
-      count++;
-      return '// export stripped';
-    });
-
-    // export const/let/var/function/class
-    //   当 keyword 为 function/async function 时，捕获函数名供 runner 作为入口候选
-    var exportedFuncs = [];
-    result = result.replace(/^\s*export\s+(const|let|var|function|class|async\s+function)\s+([A-Za-z_$][\w$]*)/gm, function (match, keyword, name) {
-      count++;
-      if (keyword === 'function' || keyword === 'async function') {
-        exportedFuncs.push(name);
-      }
-      return keyword + ' ' + name;
-    });
-
-    return { text: result, count: count, exportedFunctions: exportedFuncs };
+    if (defaultName) result.text += '\n;var __export_default = ' + defaultName + ';';
+    return { ...result, exportedFunctions: Array.from(entries) };
   }
 
   /**
@@ -335,91 +362,64 @@
    *
    * @returns { text, count, method }
    */
-  function stripTypeScript(code) {
-    if (!code) return { text: code, count: 0 };
-
-    // 优先：Babel 转译（对纯 JS 也是安全的 no-op）
-    if (typeof Babel !== 'undefined' && Babel && Babel.transform) {
-      try {
-        var out = Babel.transform(code, {
-          filename: 'snippet.ts',
-          presets: [['typescript', { allowDeclareFields: true }]],
-          sourceType: 'module',
-          retainLines: true
-        });
-        if (out.code && out.code !== code) {
-          return { text: out.code, count: 1, method: 'babel' };
-        }
-        // Babel 输出与输入相同 = 纯 JS，无需处理
-        if (out.code === code) return { text: code, count: 0 };
-      } catch (e) {
-        // Babel 解析失败，走正则兜底
-        console.warn('[ThreeJSCodeNormalizer] Babel 转译失败，回退正则兜底:', e && e.message);
-      }
-    }
-
-    // Babel 不可用 — 检测是否包含 TS 语法（避免对纯 JS 误伤）
+  function stripTypeScript(source) {
+    if (!source) return { text: source, count: 0 };
+    const protectedCode = protectLiterals(source);
+    const code = protectedCode.code;
+    // 只在检测到 TS 语法时转译，避免每次预览都重新格式化纯 JS 和 GLSL。
     var hasTS =
       /export\s+(type|interface|enum)\b/.test(code) ||
-      /^\s*(type|interface|enum)\s+\w+/m.test(code) ||
+      /\b(type|interface|enum)\s+\w+/.test(code) ||
       /:\s*(string|number|boolean|void|any|null|undefined|never|unknown|object)\b/.test(code) ||
       /\b(const|let|var)\s+\w+\s*:\s*[A-Za-z_$][\w$.]*/.test(code) ||        // 变量类型注解
       /\b(const|let|var)\s+\{[^}]*\}\s*:\s*[A-Za-z_$][\w$.]*/.test(code) ||  // 解构类型
       /\)\s*:\s*[A-Za-z_$][\w$.]*/.test(code) ||                              // 返回类型
       /\(\s*\w+\s*(?:\?\s*)?:\s*[A-Za-z_$][\w$.]*/.test(code) ||              // 函数参数类型
       /^\s+\w+[!?]?\s*:\s*(?:(?:string|number|boolean|void|any|null|undefined|never|unknown|object)\b|[A-Za-z_$][\w$.]*(?:<[^>]+>|\[\]))/m.test(code) ||                   // 类属性类型（收窄：仅 TS 关键字或泛型/数组形式，避免误伤对象字面量行尾属性）
-      /\bas\s+const\b/.test(code) ||
+      /\bas\s+(?:const|[A-Z][\w$.]*)\b/.test(code) ||
       /\bsatisfies\s+/.test(code) ||
       /\b(function|class)\s+\w+\s*<[^>]+>/.test(code);                        // 泛型声明
-    if (!hasTS) return { text: code, count: 0 };
+    if (!hasTS) return { text: source, count: 0 };
 
-    // 正则兜底：逐行扫描移除 TS 语法
-    var result = code;
-    var changed = false;
-
-    // 1. 逐行扫描：移除 export type / export interface / type / interface / enum 块
-    var lines = result.split('\n');
-    var outLines = [];
-    var i = 0;
-    while (i < lines.length) {
-      var line = lines[i];
-      if (/^\s*(export\s+)?(type|interface)\s+\w+/.test(line) &&
-          !/^\s*(export\s+)?type\s+\w+\s*=\s*[^{;]*;?\s*$/.test(line)) {
-        var depth = 0, foundBrace = false;
-        while (i < lines.length) {
-          var bl = lines[i];
-          for (var ci = 0; ci < bl.length; ci++) {
-            if (bl[ci] === '{') { depth++; foundBrace = true; }
-            if (bl[ci] === '}') { depth--; }
-          }
-          i++;
-          if (foundBrace && depth <= 0) break;
-          if (!foundBrace && /;\s*$/.test(bl)) break;
-        }
-        changed = true;
-        continue;
+    if (typeof Babel !== 'undefined' && Babel && Babel.transform) {
+      // 三目表达式和 export 别名也可能命中上面的特征，无需改写合法的 JS。
+      if (Babel.packages?.parser?.parse) {
+        try {
+          Babel.packages.parser.parse(source, { sourceType: 'module', allowReturnOutsideFunction: true });
+          return { text: source, count: 0 };
+        } catch (_) { /* 继续按 TS 解析 */ }
       }
-      if (/^\s*export\s+type\s*\{[^}]*\}\s*;?\s*$/.test(line)) { i++; changed = true; continue; }
-      if (/^\s*type\s+\w+\s*=[^{};]*;\s*$/.test(line)) { i++; changed = true; continue; }
-      // enum 块
-      if (/^\s*(export\s+)?enum\s+\w+/.test(line)) {
-        var ed = 0, efb = false;
-        while (i < lines.length) {
-          var el = lines[i];
-          for (var ec = 0; ec < el.length; ec++) {
-            if (el[ec] === '{') { ed++; efb = true; }
-            if (el[ec] === '}') { ed--; }
-          }
-          i++;
-          if (efb && ed <= 0) break;
-        }
-        changed = true;
-        continue;
+      try {
+        var out = Babel.transform(source, {
+          filename: 'snippet.ts',
+          presets: [['typescript', { allowDeclareFields: true, onlyRemoveTypeImports: true }]],
+          sourceType: 'module',
+          parserOpts: { allowReturnOutsideFunction: true },
+          retainLines: true
+        });
+        return { text: out.code, count: out.code === source ? 0 : 1, method: 'babel' };
+      } catch (e) {
+        console.warn('[ThreeJSCodeNormalizer] Babel 转译失败，回退正则兜底:', e && e.message);
       }
-      outLines.push(line);
-      i++;
     }
-    result = outLines.join('\n');
+
+    // 按类型声明边界清理，避免把与结束大括号同行的初始化代码一起丢弃。
+    const typeDecl = /\b(?:export\s+)?(?:interface|enum|type)\s+[\w$]+(?:<[^;{}]*>)?\s*(?:=\s*|(?:extends\s+[^{;]+)?(?=\{))/g;
+    let result = '', start = 0, found;
+    while ((found = typeDecl.exec(code))) {
+      const from = typeDecl.lastIndex;
+      let end = from, depth = 0;
+      for (; end < code.length; end++) {
+        const ch = code[end];
+        if (ch === '{') depth++;
+        else if (ch === '}' && --depth <= 0) { end++; break; }
+        else if (!depth && /[;\r\n]/.test(ch)) break;
+      }
+      if (depth !== 0 || end <= from) continue;
+      result += code.slice(start, found.index);
+      start = typeDecl.lastIndex = end;
+    }
+    result += code.slice(start);
 
     // 2. 移除类型注解（仅在声明上下文中，避免误伤对象字面量/switch-case）
 
@@ -442,6 +442,13 @@
       '$1 $2'
     );
 
+    // 在明确的函数声明和箭头函数中，支持 (T: typeof THREE): T.Mesh 等命名类型。
+    result = result.replace(
+      /(\bfunction(?:\s+\w+)?\s*|(?:=|\bdefault\b)\s*(?:async\s*)?)\(([^(){}]*)\)(?:\s*:\s*[\w$.]+(?:<[^;{}>]*>)?(?:\[\])*)?(?=\s*(?:\{|=>))/g,
+      function (all, prefix, params) {
+        return prefix + '(' + params.replace(/(^|,)(\s*[\w$]+)\s*:\s*(?:typeof\s+)?[\w$.]+(?:<[^;{}>]*>)?(?:\[\])*(?=\s*(?:,|=|$))/g, '$1$2') + ')';
+      }
+    );
     // 2d. 函数返回类型: ): Type { 或 ): Type => → ) {
     //     支持: 关键字（含联合）、泛型 Type<T>、数组 Type[]；同时匹配 { 和 =>
     //     收窄：裸标识符不再视为类型——与三目运算 cond ? f(): g => h 中的合法 JS 值无法区分
@@ -508,8 +515,8 @@
     result = result.replace(/\b(class\s+\w+)\s*<[^>]+>/g, '$1 ');
 
     // 3. as const / as Type / as Namespace.Type（支持数组和泛型）
-    result = result.replace(/\s+as\s+const\b/g, '');
-    result = result.replace(/\s+as\s+(?:[A-Z]\w*|[A-Za-z_$]\w*(?:\.[A-Za-z_$]\w*)+)(?:<[^>]*>)?(?:\[\])*\b/g, '');
+    result = result.replace(/\b(?:export|import)\s*(?:\{[^{}]*\}|\*\s+as\s+[\w$]+)|\s+as\s+(?:const|[A-Z]\w*|[A-Za-z_$]\w*(?:\.[A-Za-z_$]\w*)+)\b(?:<[^>]*>)?(?:\[\])*/g,
+      match => /^\s/.test(match) ? '' : match);
 
     // 4. satisfies Type / satisfies Namespace.Type（支持数组和泛型）
     result = result.replace(/\s+satisfies\s+(?:[A-Z]\w*|[A-Za-z_$]\w*(?:\.[A-Za-z_$]\w*)+)(?:<[^>]*>)?(?:\[\])*\b/g, '');
@@ -522,10 +529,10 @@
 
     // 检测是否有实际变化
     var inlineChanged = code !== result;
-    if (changed || inlineChanged) {
-      return { text: result, count: 1, method: 'regex' };
+    if (inlineChanged) {
+      return { text: protectedCode.restore(result), count: 1, method: 'regex' };
     }
-    return { text: code, count: 0 };
+    return { text: source, count: 0 };
   }
 
   /**
@@ -576,53 +583,40 @@
   }
 
   /**
-   * 从 import 语句中收集导入的标识符，并在代码顶部注入"自动声明"，
-   * 使剥离 import 后，用户代码里对这些名字的引用不再报 "is not defined"。
-   *
-   * 声明规则（不覆盖已存在的绑定）：
-   *   var X = (typeof X !== 'undefined') ? X : (THREE.X || function(){});
-   * 运行器会把常见类（OrbitControls/GLTFLoader/RoomEnvironment 等）作为
-   * new Function 的参数传入，所以 typeof X 通常是已定义的，会原样保留；
-   * 对于未作为参数传入的名字，则从 THREE 命名空间兜底，最后退化为 no-op 桩函数。
-   *
-   * @returns { code, stubs } code 为"声明 + 原始代码（含 import 行）"，调用方需再剥离 import 行
+   * 只绑定宿主已有的模块，绝不根据来源路径下载脚本。
+   * code 保留原 import，供旧调用方读取。stripped 是可直接交给运行器的源码。
    */
   function autoDeclareImports(code) {
-    var stubs = [];
-    var m;
+    const stubs = [];
+    if (!/\bimport\b/.test(code)) return { code, stubs, stripped: code, count: 0 };
+    const pattern = /\bimport\b\s*(?:(type\s+)?(?:([A-Za-z_$][\w$]*)\s*(?:,\s*)?)?(?:\*\s*as\s+([A-Za-z_$][\w$]*)|\{([^{}]*)\})?\s*from\s*)?(\uE000s\d+\uE001)[ \t]*;?/g;
+    const result = rewriteDeclarations(code, pattern, ([, typeOnly, primary, ns, list, source], restore) => {
+      if (typeOnly) return '';
+      const path = restore(source).slice(1, -1);
+      const utils = /(?:^|\/)BufferGeometryUtils(?:\.js)?(?:[?#]|$)/i.test(path);
+      const base = utils ? 'THREE.BufferGeometryUtils' : 'THREE';
+      function bind(local, original) {
+        if (!local || local === 'THREE') return;
+        let expr = base;
+        if (original && original !== 'default' && !(utils && original === 'BufferGeometryUtils')) {
+          if (utils && original === 'mergeBufferGeometries') original = 'mergeGeometries';
+          if (utils && original === 'mergeBufferAttributes') original = 'mergeAttributes';
+          expr += '.' + original;
+        }
+        // OrbitControls、GUI 等名字可能由运行器直接注入。
+        stubs.push('var ' + local + ' = typeof ' + local + " !== 'undefined' ? " + local + ' : ' + expr + ';');
+      }
+      bind(primary);
+      bind(ns);
+      if (list) for (const [original, local] of namedBindings(list)) bind(local, original);
+      return '';
+    });
+    const prefix = stubs.length ? stubs.join('\n') + '\n' : '';
+    return { code: prefix + code, stubs, stripped: prefix + result.text, count: result.count };
+  }
 
-    // 1) 命名导入 import { A, B as C } from 'x'
-    var namedRe = /^\s*import\s*\{([^}]*)\}\s*from\s*['"][^'"]+['"]\s*;?\s*$/gm;
-    while ((m = namedRe.exec(code)) !== null) {
-      m[1].split(',').forEach(function (pairRaw) {
-        var pair = pairRaw.trim();
-        if (!pair) return;
-        var parts = pair.split(/\s+as\s+/);
-        var orig = (parts[0] || '').trim();
-        var alias = (parts[1] || orig).trim();
-        if (!alias || !/^[A-Za-z_$][\w$]*$/.test(alias)) return;
-        stubs.push('var ' + alias + ' = (typeof ' + alias + " !== 'undefined') ? " + alias + ' : (THREE.' + orig + ' || function(){});');
-      });
-    }
-
-    // 2) 默认导入 import Default from 'x'
-    var defaultRe = /^\s*import\s+([A-Za-z_$][\w$]*)\s+from\s*['"][^'"]+['"]\s*;?\s*$/gm;
-    while ((m = defaultRe.exec(code)) !== null) {
-      var name = m[1].trim();
-      stubs.push('var ' + name + ' = (typeof ' + name + " !== 'undefined') ? " + name + ' : THREE;');
-    }
-
-    // 3) 命名空间导入 import * as NS from 'x'（THREE 已由运行器提供，跳过）
-    var nsRe = /^\s*import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s*['"][^'"]+['"]\s*;?\s*$/gm;
-    while ((m = nsRe.exec(code)) !== null) {
-      var ns = m[1].trim();
-      if (ns === 'THREE') continue;
-      stubs.push('var ' + ns + ' = (typeof ' + ns + " !== 'undefined') ? " + ns + ' : THREE;');
-    }
-
-    if (stubs.length === 0) return { code: code, stubs: [] };
-    var decl = '/* 自动声明的导入变量（运行器已提供常见类，其余从 THREE 命名空间兜底） */\n' + stubs.join('\n') + '\n';
-    return { code: decl + code, stubs: stubs };
+  function stripImports(code) {
+    return autoDeclareImports(code).stripped;
   }
 
   global.ThreeJSCodeNormalizer = {
@@ -632,6 +626,7 @@
     decodeHTMLEntities: decodeHTMLEntities,
     bridgeLegacyAPI: bridgeLegacyAPI,
     stripExports: stripExports,
+    stripImports: stripImports,
     stripTypeScript: stripTypeScript,
     autoDetectCleanOptions: autoDetectCleanOptions,
     autoDeclareImports: autoDeclareImports,

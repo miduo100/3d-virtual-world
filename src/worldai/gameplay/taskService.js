@@ -15,6 +15,7 @@
 const { query } = require('../../database/db');
 const evaluator = require('./objectiveEvaluator');
 const eventLog = require('../perception/eventLog');
+const { TEMPLATE: PLAYER_TEMPLATE } = require('./playerTasks');
 
 function bad(code, reason) { return { ok: false, code, reason }; }
 
@@ -69,7 +70,7 @@ async function claimTask(o) {
   const actorType = p.actorType === 'human' ? 'human' : 'agent';
   const t = (await query(`SELECT * FROM world_tasks WHERE id=$1`, [String(p.taskId)])).rows[0];
   if (!t) return bad('TASK_NOT_FOUND', '任务不存在：' + p.taskId);
-  if (['cancelled', 'expired', 'completed'].indexOf(t.status) >= 0) {
+  if (t.source_template === PLAYER_TEMPLATE || !['published', 'active'].includes(t.status)) {
     return bad('TASK_NOT_CLAIMABLE', '任务当前状态不可领取：' + t.status);
   }
   if (t.visibility === 'human_only' && actorType !== 'human') return bad('VISIBILITY_DENIED', '该任务仅真人可领取');
@@ -103,25 +104,26 @@ async function evaluateForActor(o) {
   const p = o || {};
   if (!p.actorId) return bad('ACTOR_REQUIRED', '缺少 actorId');
   const actorType = p.actorType === 'human' ? 'human' : 'agent';
-  // 隐式登记（保持 3.5 语义：任务对可见的 actor 自动开始计进度，无需显式 claim；
-  // 显式 claim 只是提前登记 + published→active 状态机入口。UNIQUE 保证一人一任务一行。）
-  try {
-    await query(
-      `INSERT INTO world_task_progress (task_id, actor_type, actor_id, state, status, claimed_at)
-       SELECT id, $1::varchar, $2::varchar, '{}', 'active', NOW() FROM world_tasks
-        WHERE status IN ('published','active')
-          AND (visibility = 'public'
-               OR ($1::text = 'agent' AND visibility = 'agent_only')
-               OR ($1::text = 'human' AND visibility = 'human_only'))
-       ON CONFLICT (task_id, actor_id) DO NOTHING`,
-      [actorType, String(p.actorId)]);
-  } catch (e) { /* 登记失败不阻断评估 */ }
+  // 真人通过玩法面板主动领取，再按角色位置推进。聊天、区域和普通互动不代领、不结算旧 AI 任务。
+  if (actorType === 'human' && !p.adminEvaluation) return { ok: true, results: [] };
+  if (actorType === 'agent') {
+    try {
+      await query(
+        `INSERT INTO world_task_progress (task_id, actor_type, actor_id, state, status, claimed_at)
+         SELECT id, 'agent', $1, '{}', 'active', NOW() FROM world_tasks
+          WHERE status IN ('published','active') AND visibility IN ('public','agent_only')
+         ON CONFLICT (task_id, actor_id) DO NOTHING`,
+        [String(p.actorId)]);
+    } catch (e) { /* 登记失败不阻断评估 */ }
+  }
   const rows = (await query(
     `SELECT t.*, pr.id AS progress_id, pr.state, pr.objective_index, pr.last_seq, pr.claimed_at, pr.reward_granted
        FROM world_task_progress pr JOIN world_tasks t ON t.id = pr.task_id
       WHERE pr.actor_type=$1 AND pr.actor_id=$2 AND pr.status='active'
+        AND t.source_template IS DISTINCT FROM $3
+        AND (pr.actor_type='agent' OR t.status='active')
       ORDER BY pr.claimed_at ASC LIMIT 10`,
-    [actorType, String(p.actorId)]
+    [actorType, String(p.actorId), PLAYER_TEMPLATE]
   )).rows;
   const results = [];
   for (const row of rows) {
@@ -134,7 +136,21 @@ async function evaluateForActor(o) {
 /** 评估单个进行中任务（有序目标逐个推进 + 完成结算） */
 async function evaluateProgressRow(row, actorType, actorId) {
   const objectives = Array.isArray(row.objectives) ? row.objectives : [];
-  const state = Object.assign({ steps: {} }, row.state || {});
+  const state = { ...row.state, steps: { ...row.state?.steps } };
+  const keys = new Set();
+  const stepKeys = objectives.map((obj, i) => {
+    const key = obj.type + ':' + String(obj.regionKey || obj.key || obj.targetId || obj.tag || i);
+    const result = keys.has(key) ? key + '#' + i : key;
+    keys.add(result);
+    return result;
+  });
+  if (state.targets) state.targets = { ...state.targets };
+  if (state.chatHits) state.chatHits = { ...state.chatHits };
+  const threshold = obj => Math.max(1, Number(obj.type === 'talk_to'
+    ? (obj.distinct === false ? 1 : obj.distinctCount || obj.count)
+    : obj.count || obj.min) || 1);
+  // 在查询前固定上界，所有事件型目标处理同一批数据。
+  const minSeqNow = Math.max(Number(row.last_seq) || 0, await currentMaxSeq());
   // ★ 推进口径：并行累计（与 3.5 microQuest 语义一致，P35-15d 兼容）——
   //   所有目标独立按事件计数；全部达成才 completed（§10.2 的"有序数组"体现为展示顺序，
   //   判定不互相阻塞，否则"先交互后进区域"这类自然顺序会被卡住）。
@@ -142,34 +158,48 @@ async function evaluateProgressRow(row, actorType, actorId) {
   let advanced = false;
   for (let i = 0; i < objectives.length; i++) {
     const obj = objectives[i];
-    const key = obj.type + ':' + String(obj.regionKey || obj.key || obj.targetId || obj.tag || i);
-    if ((state.steps[key] || 0) >= (Number(obj.count) || 1)) continue; // 已达成
+    const key = stepKeys[i];
+    if ((state.steps[key] || 0) >= threshold(obj)) continue;
     const r = await evaluator.evaluate({
       objective: obj, actorType, actorId,
-      since: new Date(0), minSeq: Number(row.last_seq) || 0,
+      since: new Date(0), minSeq: Number(row.last_seq) || 0, maxSeq: minSeqNow,
     });
-    if (!r.ok) continue;
-    // ★ 累计制（与 3.5 语义一致）：游标只取新增事件，命中数累加进 state
-    state.steps[key] = (state.steps[key] || 0) + r.hits;
-    if ((state.steps[key] || 0) >= (Number(obj.count) || 1)) advanced = true;
+    if (!r.ok) return { taskId: row.id, done: false, reason: r.reason };
+    if (r.collected && (obj.type === 'object_interact' || !obj.targetId)) {
+      state.targets ||= {};
+      const seen = new Set(state.targets[key] || []);
+      for (const target of r.collected) seen.add(target);
+      state.targets[key] = [...seen];
+      state.steps[key] = Math.max(state.steps[key] || 0, seen.size);
+    } else if (obj.type === 'talk_to') {
+      state.chatHits ||= {};
+      state.chatHits[key] = (state.chatHits[key] || 0) + r.chatHits;
+      state.steps[key] = Math.max(state.steps[key] || 0, state.chatHits[key] + r.npcHits);
+    } else {
+      // 窗口统计是当前总量，只对游标之后的事件增量做加法。
+      state.steps[key] = r.snapshot ? r.hits : (state.steps[key] || 0) + r.hits;
+    }
+    if (state.steps[key] >= threshold(obj)) advanced = true;
   }
   // 第一个未达成目标的位置（objective_index 保留"进度展示"语义）
   idx = objectives.findIndex((obj, i) => {
-    const key = obj.type + ':' + String(obj.regionKey || obj.key || obj.targetId || obj.tag || i);
-    return (state.steps[key] || 0) < (Number(obj.count) || 1);
+    const key = stepKeys[i];
+    return (state.steps[key] || 0) < threshold(obj);
   });
   if (idx < 0) idx = objectives.length;
   const done = idx >= objectives.length;
-  // 游标每轮必推进（否则同一事件会被重复累计）
-  const minSeqNow = await currentMaxSeq();
-  await query(
+  // 并发评估若已更新此行，放弃旧快照，避免覆盖新进度。
+  const saved = await query(
     `UPDATE world_task_progress
         SET state=$2, objective_index=$3, last_seq=$4,
             status=$5, completed_at=$6
-      WHERE id=$1`,
+      WHERE id=$1 AND status='active' AND last_seq IS NOT DISTINCT FROM $7
+        AND state::jsonb IS NOT DISTINCT FROM $8::jsonb`,
     [row.progress_id, JSON.stringify(state), idx, minSeqNow,
-      done ? 'completed' : 'active', done ? new Date() : null]
+      done ? 'completed' : 'active', done ? new Date() : null, row.last_seq,
+      row.state == null ? null : JSON.stringify(row.state)]
   );
+  if (saved.rowCount === 0) return { taskId: row.id, done: false, stale: true };
   let settlement = null;
   if (done && !row.reward_granted) {
     settlement = await settleTask({ task: row, actorType, actorId, progressId: row.progress_id });
@@ -194,6 +224,7 @@ async function settleTask(o) {
   let task = p.task;
   if (!task && p.taskId) task = (await query(`SELECT * FROM world_tasks WHERE id=$1`, [String(p.taskId)])).rows[0];
   if (!task || !p.actorType || !p.actorId) return { ok: false, code: 'PARAMS_REQUIRED' };
+  if (task.source_template === PLAYER_TEMPLATE) return { ok: false, code: 'NO_TASK_REWARD' };
   const pr = p.progressId
     ? (await query(`SELECT * FROM world_task_progress WHERE id=$1`, [p.progressId])).rows[0]
     : (await query(`SELECT * FROM world_task_progress WHERE task_id=$1 AND actor_id=$2`, [task.id, String(p.actorId)])).rows[0];
@@ -254,7 +285,7 @@ async function cancelTask(o) {
   if (!p.taskId) return bad('TASK_ID_REQUIRED', '必须给 taskId');
   const r = await query(
     `UPDATE world_tasks SET status='cancelled', updated_at=NOW() WHERE id=$1 AND status IN ('published','active')
-     RETURNING id`, [String(p.taskId)]);
+       AND source_template IS DISTINCT FROM $2 RETURNING id`, [String(p.taskId), PLAYER_TEMPLATE]);
   if (!r.rows.length) return bad('NOT_CANCELLABLE', '任务不存在或状态不可取消');
   return { ok: true, taskId: r.rows[0].id };
 }

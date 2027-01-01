@@ -2,338 +2,218 @@
  * 济宁米多信息科技有限公司 版权所有
  * 如需获取软件授权请联系：888@miduo100.com / 15660440944
  */
-/**
- * 定制NPC路由
- * - CRUD管理
- * - 独立AI接口代理转发
- * - Three.js外形代码生成
- */
 const express = require('express');
-const router = express.Router();
-const axios = require('axios');
-const { query } = require('../database/db');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { pool } = require('../database/db');
 const { authenticateAdminToken } = require('../middleware/adminAuth');
-const aiProviderService = require('../services/aiProviderService');
+const { authenticateToken } = require('../middleware/auth');
+const { NpcError, migrateKeys } = require('../services/customNpcModel');
+const { chat, parseForm, publicNpc, rateLimit, validatePublication } = require('../services/customNpcChat');
+const { uploadImage, checkImageFile } = require('../services/customNpcImage');
+const router = express.Router();
 
-// 简化：把 authenticateAdminToken 当作 verifyAdminToken 使用
-const verifyAdminToken = authenticateAdminToken;
+// 第一条请求等待幂等迁移，数据库暂时不可用时后续请求可重试。
+let ready;
+async function migrate() {
+  const sql = await fs.readFile(path.join(__dirname, '../../database/migrations/add_custom_npc_studio.sql'), 'utf8');
+  await pool.query(sql);
+  await migrateKeys(pool);
+}
 
-// ===== 获取系统AI配置（复用后台配置的提供商）=====
-async function getSystemAIConfig() {
-  const nameMap = { qwen: 'aliyun_qianwen', doubao: 'bytedance_doubao' };
-  for (const [shortName, dbName] of Object.entries(nameMap)) {
+function route(handler) {
+  return async (req, res) => {
+    res.set('Cache-Control', 'no-store');
     try {
-      const providers = await aiProviderService.getAllProviders(false);
-      const provider = providers.find(p => p.provider_name === dbName);
-      if (!provider || !provider.is_enabled) continue;
-      const full = await aiProviderService.getProvider(provider.id, true);
-      if (!full) continue;
-      const configs = {};
-      for (const c of (full.configs || [])) { if (c.key && c.value) configs[c.key] = c.value; }
-      if (!configs.api_key) continue;
-      if (shortName === 'qwen') {
-        return {
-          providerName: 'qwen',
-          apiKey: configs.api_key,
-          model: configs.model || 'qwen-plus',
-          endpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'
-        };
-      }
-      if (shortName === 'doubao') {
-        let ep = configs.base_url || 'https://ark.cn-beijing.volces.com/api/v3/chat/completions';
-        if (!ep.endsWith('/chat/completions')) ep = ep.replace(/\/$/, '') + '/chat/completions';
-        return { providerName: 'doubao', apiKey: configs.api_key, model: configs.endpoint_id || 'doubao-pro-32k', endpoint: ep };
-      }
-    } catch (_) {}
-  }
-  return null;
+      if (!ready) ready = migrate().catch(error => { ready = undefined; throw error; });
+      await ready;
+      res.json(await handler(req, res));
+    } catch (error) {
+      if (error instanceof NpcError) return res.status(error.status).json({ error: error.message });
+      // 上游模型请求、配置和数据库参数均有可能包含凭证，避免输出原异常。
+      console.error('[customNpc] 操作失败', req.method, req.route.path, error.code || error.name);
+      res.status(500).json({ error: 'NPC 服务暂时不可用，请稍后再试' });
+    }
+  };
 }
 
-// ===== 建表（首次运行时自动创建）=====
-async function ensureTable() {
-  await query(`
-    CREATE TABLE IF NOT EXISTS custom_npcs (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      name VARCHAR(100) NOT NULL,
-      avatar_emoji VARCHAR(10) DEFAULT '🤖',
-      description TEXT,
-      world_name VARCHAR(100),
-      tag VARCHAR(100),
-      position JSONB DEFAULT '{"x":0,"y":0,"z":0}',
-      ai_provider VARCHAR(50),
-      ai_model VARCHAR(200),
-      ai_endpoint TEXT,
-      ai_key TEXT,
-      system_prompt TEXT,
-      shape_code TEXT,
-      shape_desc TEXT,
-      detect_range INTEGER DEFAULT 10,
-      approach_range INTEGER DEFAULT 5,
-      greeting TEXT,
-      farewell TEXT,
-      greet_trigger VARCHAR(20) DEFAULT 'approach',
-      is_active BOOLEAN DEFAULT TRUE,
-      roam BOOLEAN DEFAULT FALSE,
-      face_player BOOLEAN DEFAULT TRUE,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
+// 写守卫已经验过相同身份时直接复用。GET 与关闭全局守卫的环境仍然单独鉴权。
+const admin = (req, res, next) => req.adminUser?.id ? next() : authenticateAdminToken(req, res, next);
+const player = (req, res, next) => req.userId ? next() : authenticateToken(req, res, next);
+// 100 条双语问答加相似问法可能超过全局上限，只在鉴权后的完整表单请求放宽。
+const parseNpcForm = express.json({ limit: '6mb' });
+const sceneFields = `id, name, tag, avatar_emoji, position, position_set, auto_ground, shape_id, appearance_type, image_url,
+  detect_range, approach_range, face_player, greeting, greet_trigger, farewell, click_action, voice_enabled, chat_mode, faq, translations`;
+const adminFields = `${sceneFields}, description, world_name, is_active, status, ai_provider, ai_model, created_at, updated_at,
+  COALESCE(ai_key, '') <> '' AS has_key`;
+const detailFields = `${adminFields}, ai_endpoint, system_prompt, fallback_reply, shape_desc, roam`;
+const active = "status = 'published' AND is_active = TRUE AND position_set = TRUE";
+
+function idParam(value) {
+  // 兼容旧 SERIAL 表和现在的 UUID 表，避免非法输入触发数据库类型错误。
+  if (typeof value !== 'string' && typeof value !== 'number') throw new NpcError('无效的 NPC 编号');
+  const id = String(value).toLowerCase();
+  if (!/^(?:\d{1,10}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.test(id)) throw new NpcError('无效的 NPC 编号');
+  return id;
 }
-ensureTable().catch(e => console.error('[customNpc] 建表失败:', e.message));
 
-// ===== GET /api/custom-npc - 列表 =====
-router.get('/', verifyAdminToken, async (req, res) => {
-  try {
-    const result = await query(
-      `SELECT id, name, avatar_emoji, description, world_name, tag,
-              ai_provider, ai_model, is_active, position, created_at
-       FROM custom_npcs ORDER BY created_at DESC`
-    );
-    res.json(result.rows);
-  } catch (e) {
-    res.status(500).json({ error: e.message });
+async function getNpc(id, privateConfig = false) {
+  const columns = privateConfig ? detailFields + ', ai_key, xmin::text AS revision' : detailFields;
+  const { rows } = await pool.query(`SELECT ${columns} FROM custom_npcs WHERE id::text = $1`, [idParam(id)]);
+  if (!rows.length) throw new NpcError('NPC 不存在', 404);
+  return rows[0];
+}
+
+function saved(result) {
+  if (!result.rows.length) throw new NpcError('NPC 已被修改或删除，请刷新后重试', 409);
+  return { success: true, id: result.rows[0].id };
+}
+
+// 仅序列化服务端 parseForm 明确构建的字段，不使用请求提供的任意列名。
+function stored(npc) {
+  return { ...npc, position: JSON.stringify(npc.position), faq: JSON.stringify(npc.faq), translations: JSON.stringify(npc.translations) };
+}
+
+router.get('/', admin, route(async () => {
+  const result = await pool.query(`SELECT ${adminFields} FROM custom_npcs ORDER BY created_at DESC`);
+  return result.rows.map(({ faq, ...row }) => ({ ...row, quick_questions: publicNpc({ ...row, faq }).quick_questions }));
+}));
+
+router.get('/active', route(async () => {
+  const result = await pool.query(`SELECT ${sceneFields} FROM custom_npcs WHERE ${active} ORDER BY created_at DESC`);
+  return result.rows.map(publicNpc);
+}));
+
+router.get('/:id', admin, route(async req => {
+  const npc = await getNpc(req.params.id);
+  const stats = await pool.query(
+    'SELECT calls, failures, tokens, metered, last_failure, failed_at FROM custom_npc_usage WHERE npc_id = $1', [npc.id]
+  );
+  return { ...npc, usage: stats.rows[0] || null };
+}));
+
+function recordUsage(id, tokens, failure) {
+  // 统计异步写入。玩家只收到回答或兜底文本。
+  pool.query(
+    `INSERT INTO custom_npc_usage AS u (npc_id, calls, failures, tokens, metered, last_failure, failed_at)
+     VALUES ($1, 1, $2, $3, $4, $5, CASE WHEN $5::text IS NOT NULL THEN CURRENT_TIMESTAMP END)
+     ON CONFLICT (npc_id) DO UPDATE SET
+       calls = u.calls + 1, failures = u.failures + EXCLUDED.failures,
+       tokens = u.tokens + EXCLUDED.tokens, metered = u.metered + EXCLUDED.metered,
+       last_failure = COALESCE(EXCLUDED.last_failure, u.last_failure),
+       failed_at = COALESCE(EXCLUDED.failed_at, u.failed_at)`,
+    [id, failure ? 1 : 0, tokens ?? 0, tokens == null ? 0 : 1, failure]
+  ).catch(error => {
+    if (error.code !== '23503') console.warn('[customNpc] 用量统计写入失败', error.code);
+  });
+}
+
+router.post('/image', admin, route(uploadImage));
+
+router.post('/', admin, parseNpcForm, route(async req => {
+  const values = { ...stored(parseForm(req.body)), created_by: req.adminUser.id };
+  await checkImageFile(values);
+  const columns = Object.keys(values);
+  const params = columns.map((_, i) => '$' + (i + 1));
+  return saved(await pool.query(
+    `INSERT INTO custom_npcs (${columns.join(", ")}) VALUES (${params.join(", ")}) RETURNING id`,
+    Object.values(values)
+  ));
+}));
+
+router.put('/:id/transform', require('../middleware/auth').isAdmin, require('../services/actorTransform'), route(async req => {
+  const {rowCount} = await pool.query(
+    'UPDATE custom_npcs SET position=position || $1::jsonb, updated_at=CURRENT_TIMESTAMP WHERE id=$2',
+    [JSON.stringify(req.actorPatch), req.params.id]);
+  return {success: rowCount === 1, patch:req.actorPatch};
+}));
+
+router.put('/:id', admin, parseNpcForm, route(async req => {
+  const previous = await getNpc(req.params.id, true);
+  const values = stored(parseForm(req.body, previous));
+  await checkImageFile(values);
+  const updates = Object.keys(values).map((column, i) => column + ' = $' + (i + 3));
+  return saved(await pool.query(
+    `UPDATE custom_npcs SET ${updates.join(", ")}, updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1 AND xmin::text = $2 RETURNING id`,
+    [previous.id, previous.revision, ...Object.values(values)]
+  ));
+}));
+
+router.post('/:id/status', admin, route(async req => {
+  const status = req.body?.status;
+  if (!['published', 'disabled'].includes(status)) throw new NpcError('请选择发布或停用');
+  const npc = await getNpc(req.params.id, true);
+  if (status === 'published') {
+    validatePublication(npc);
+    await checkImageFile({ ...npc, status });
   }
-});
+  return saved(await pool.query(
+    `UPDATE custom_npcs SET status = $3, is_active = $4, updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1 AND xmin::text = $2 RETURNING id`,
+    [npc.id, npc.revision, status, status === 'published']
+  ));
+}));
 
-// ===== GET /api/custom-npc/active - 已启用（供前端场景用）=====
-router.get('/active', async (req, res) => {
-  try {
-    const result = await query(
-      `SELECT id, name, avatar_emoji, description, world_name, tag,
-              shape_code, shape_desc, position, detect_range, approach_range,
-              greeting, farewell, greet_trigger, face_player, roam
-       FROM custom_npcs WHERE is_active = TRUE ORDER BY created_at DESC`
-    );
-    res.json(result.rows);
-  } catch (e) {
-    res.status(500).json({ error: e.message });
+router.delete('/:id', admin, route(async req => {
+  const result = await pool.query('DELETE FROM custom_npcs WHERE id::text = $1 RETURNING id', [idParam(req.params.id)]);
+  if (!result.rows.length) throw new NpcError('NPC 不存在', 404);
+  return saved(result);
+}));
+
+async function preview(req, body) {
+  const actor = 'preview:' + req.adminUser.id;
+  rateLimit(actor, 50);
+  const previous = body?.npc?.id ? await getNpc(body.npc.id, true) : undefined;
+  const npc = parseForm(body?.npc, previous, true);
+  return chat({ ...npc, id: previous?.id }, body, actor, true);
+}
+router.post('/preview', admin, parseNpcForm, route(req => preview(req, req.body)));
+
+// 老后台的连接测试也走相同的端点校验、限流和脱敏，未通过时不透传上游内容。
+router.post('/test-api', admin, route(async req => {
+  const { endpoint, api_key, model, message } = req.body || {};
+  const result = await preview(req, {
+    npc: { ai_endpoint: endpoint, ai_key: api_key, ai_model: model },
+    message, test_connection: true
+  });
+  return { success: true, ...result };
+}));
+
+router.post('/:id/chat', player, route(async req => {
+  if (!req.userId) throw new NpcError('请先登录', 401);
+  const actor = 'player:' + req.userId;
+  rateLimit(actor, 24);
+  const result = await pool.query(
+    `SELECT id, name, updated_at, chat_mode, faq, translations, fallback_reply, ai_model, ai_endpoint, ai_key, system_prompt,
+            position, detect_range, ARRAY(SELECT c.id::text FROM characters c WHERE c.user_id = $2) AS character_ids
+       FROM custom_npcs WHERE id::text = $1 AND ${active} AND click_action IN ('chat', 'chat_pet')`,
+    [idParam(req.params.id), req.userId]
+  );
+  if (!result.rows.length) throw new NpcError('该 NPC 暂时不能对话', 404);
+  const npc = result.rows[0];
+  const owned = new Set(npc.character_ids);
+  const selected = req.body?.character_id;
+  if (!owned.size || (selected != null && !owned.has(selected))) throw new NpcError('请使用当前账号的角色', 403);
+
+  // 按角色取最新连接。只读服务器 WS 在线表，不采用请求体中的玩家坐标。
+  const live = new Map();
+  for (const entry of require('../websocket/wsServer').getPlayerPositions().values()) {
+    if (!entry || entry.isGuest || !owned.has(entry.characterId)) continue;
+    if (selected != null && entry.characterId !== selected) continue;
+    const previous = live.get(entry.characterId);
+    if (!previous || entry.lastUpdate >= previous.lastUpdate) live.set(entry.characterId, entry);
   }
-});
+  if (!live.size) throw new NpcError('角色尚未连接主世界，请稍后重试', 409);
 
-// ===== GET /api/custom-npc/:id - 详情 =====
-router.get('/:id', verifyAdminToken, async (req, res) => {
-  try {
-    const result = await query(
-      `SELECT id, name, avatar_emoji, description, world_name, tag,
-              position, ai_provider, ai_model, ai_endpoint,
-              CASE WHEN ai_key IS NOT NULL AND ai_key != '' THEN '••••••••' ELSE '' END as ai_key,
-              system_prompt, shape_code, shape_desc,
-              detect_range, approach_range, greeting, farewell,
-              greet_trigger, is_active, roam, face_player, created_at
-       FROM custom_npcs WHERE id = $1`,
-      [req.params.id]
-    );
-    if (!result.rows.length) return res.status(404).json({ error: '未找到' });
-    res.json(result.rows[0]);
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-// ===== POST /api/custom-npc - 创建 =====
-router.post('/', verifyAdminToken, async (req, res) => {
-  try {
-    const {
-      name, avatar_emoji, description, world_name, tag, position,
-      ai_provider, ai_model, ai_endpoint, ai_key, system_prompt,
-      shape_code, shape_desc, detect_range, approach_range,
-      greeting, farewell, greet_trigger, is_active, roam, face_player
-    } = req.body;
-    if (!name) return res.status(400).json({ error: 'name 必填' });
-
-    const result = await query(
-      `INSERT INTO custom_npcs
-        (name, avatar_emoji, description, world_name, tag, position,
-         ai_provider, ai_model, ai_endpoint, ai_key, system_prompt,
-         shape_code, shape_desc, detect_range, approach_range,
-         greeting, farewell, greet_trigger, is_active, roam, face_player)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
-       RETURNING id`,
-      [
-        name, avatar_emoji || '🤖', description || '', world_name || '', tag || '',
-        JSON.stringify(position || { x: 0, y: 0, z: 0 }),
-        ai_provider || 'openai', ai_model || '', ai_endpoint || '', ai_key || '', system_prompt || '',
-        shape_code || null, shape_desc || '',
-        detect_range || 10, approach_range || 5,
-        greeting || '', farewell || '', greet_trigger || 'approach',
-        is_active !== false, !!roam, face_player !== false
-      ]
-    );
-    res.json({ id: result.rows[0].id, success: true });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-// ===== PUT /api/custom-npc/:id - 更新 =====
-router.put('/:id', verifyAdminToken, async (req, res) => {
-  try {
-    const {
-      name, avatar_emoji, description, world_name, tag, position,
-      ai_provider, ai_model, ai_endpoint, ai_key, system_prompt,
-      shape_code, shape_desc, detect_range, approach_range,
-      greeting, farewell, greet_trigger, is_active, roam, face_player
-    } = req.body;
-
-    // ai_key只在传了新值（非掩码）时才更新
-    const keyUpdate = (ai_key && !ai_key.includes('•')) ? ', ai_key = $21' : '';
-    const params = [
-      name, avatar_emoji || '🤖', description || '', world_name || '', tag || '',
-      JSON.stringify(position || { x: 0, y: 0, z: 0 }),
-      ai_provider || 'openai', ai_model || '', ai_endpoint || '', system_prompt || '',
-      shape_code || null, shape_desc || '',
-      detect_range || 10, approach_range || 5,
-      greeting || '', farewell || '', greet_trigger || 'approach',
-      is_active !== false, !!roam, face_player !== false,
-      req.params.id
-    ];
-    if (ai_key && !ai_key.includes('•')) params.splice(20, 0, ai_key);
-
-    const idxParam = keyUpdate ? '$22' : '$21';
-    await query(
-      `UPDATE custom_npcs SET
-        name=$1, avatar_emoji=$2, description=$3, world_name=$4, tag=$5,
-        position=$6, ai_provider=$7, ai_model=$8, ai_endpoint=$9,
-        system_prompt=$10, shape_code=$11, shape_desc=$12,
-        detect_range=$13, approach_range=$14, greeting=$15, farewell=$16,
-        greet_trigger=$17, is_active=$18, roam=$19, face_player=$20
-        ${keyUpdate},
-        updated_at=CURRENT_TIMESTAMP
-       WHERE id=${idxParam}`,
-      params
-    );
-    res.json({ success: true });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-// ===== DELETE /api/custom-npc/:id - 删除 =====
-router.delete('/:id', verifyAdminToken, async (req, res) => {
-  try {
-    await query('DELETE FROM custom_npcs WHERE id = $1', [req.params.id]);
-    res.json({ success: true });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-// ===== POST /api/custom-npc/test-api - 测试AI接口连接 =====
-router.post('/test-api', verifyAdminToken, async (req, res) => {
-  const { endpoint, model, api_key, message } = req.body;
-  if (!endpoint || !model || !api_key) {
-    return res.status(400).json({ error: '缺少必要参数' });
-  }
-  try {
-    const resp = await axios.post(endpoint, {
-      model,
-      messages: [{ role: 'user', content: message || '你好' }],
-      max_tokens: 50
-    }, {
-      headers: { 'Authorization': `Bearer ${api_key}`, 'Content-Type': 'application/json' },
-      timeout: 10000
-    });
-    const reply = resp.data?.choices?.[0]?.message?.content || '已响应';
-    res.json({ success: true, reply });
-  } catch (e) {
-    const errMsg = e.response?.data?.error?.message || e.response?.data?.message || e.message;
-    res.json({ success: false, error: errMsg });
-  }
-});
-
-// ===== POST /api/custom-npc/generate-shape - Three.js外形生成 =====
-router.post('/generate-shape', verifyAdminToken, async (req, res) => {
-  const { description, current_code } = req.body;
-  if (!description) return res.status(400).json({ error: '描述不能为空' });
-
-  // 使用系统已配置的AI提供商
-  const aiCfg = await getSystemAIConfig();
-  if (!aiCfg) return res.status(500).json({ error: '未配置AI提供商，请在后台"系统设置 → AI提供商"中启用至少一个提供商' });
-
-  const isModify = !!current_code;
-  const systemPrompt = `你是一个Three.js 3D角色外形生成专家。
-请根据描述生成一段Three.js代码，创建一个NPC角色外形。
-要求：
-1. 代码中必须定义一个名为 createNPC 的函数，签名为 function createNPC(THREE, scene)
-2. 使用 THREE.Group、THREE.Mesh、MeshLambertMaterial 等构建人形NPC
-3. NPC整体高度约1.8单位，站立在 y=0 的平面上
-4. 使用基础几何体（BoxGeometry、SphereGeometry、CylinderGeometry等）拼接成人形
-5. 颜色、比例、装饰根据描述创意发挥
-6. 不要使用任何外部资源或加载器，纯代码生成
-7. 只输出代码，不要任何解释、注释或markdown标记`;
-
-  const userMsg = isModify
-    ? `当前NPC外形代码：\n${current_code}\n\n请按以下要求修改：${description}`
-    : `请生成以下描述的NPC外形：${description}`;
-
-  try {
-    const resp = await axios.post(aiCfg.endpoint, {
-      model: aiCfg.model,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userMsg }
-      ],
-      max_tokens: 2000,
-      temperature: 0.7
-    }, {
-      headers: { 'Authorization': `Bearer ${aiCfg.apiKey}`, 'Content-Type': 'application/json' },
-      timeout: 45000
-    });
-
-    let code = resp.data?.choices?.[0]?.message?.content || '';
-    // 清理markdown代码块
-    code = code.replace(/```(?:javascript|js)?\n?/g, '').replace(/```\s*$/g, '').trim();
-    if (!code.includes('function createNPC') && !code.includes('createNPC')) {
-      return res.json({ error: 'AI返回的代码格式不正确，请重试', raw: code });
-    }
-    res.json({ code });
-  } catch (e) {
-    const errMsg = e.response?.data?.error?.message || e.message;
-    res.status(500).json({ error: '生成失败: ' + errMsg });
-  }
-});
-
-// ===== POST /api/custom-npc/:id/chat - 代理对话（转发到NPC专属AI）=====
-router.post('/:id/chat', async (req, res) => {
-  const { message, player_id } = req.body;
-  if (!message) return res.status(400).json({ error: '消息不能为空' });
-
-  try {
-    const result = await query(
-      `SELECT ai_endpoint, ai_model, ai_key, system_prompt, name, greeting
-       FROM custom_npcs WHERE id = $1 AND is_active = TRUE`,
-      [req.params.id]
-    );
-    if (!result.rows.length) return res.status(404).json({ error: 'NPC不存在或已禁用' });
-
-    const npc = result.rows[0];
-    if (!npc.ai_key || !npc.ai_endpoint || !npc.ai_model) {
-      return res.status(400).json({ error: '该NPC未配置AI接口' });
-    }
-
-    const messages = [];
-    if (npc.system_prompt) {
-      messages.push({ role: 'system', content: npc.system_prompt });
-    }
-    messages.push({ role: 'user', content: message });
-
-    const resp = await axios.post(npc.ai_endpoint, {
-      model: npc.ai_model,
-      messages,
-      max_tokens: 500,
-      temperature: 0.8
-    }, {
-      headers: { 'Authorization': `Bearer ${npc.ai_key}`, 'Content-Type': 'application/json' },
-      timeout: 20000
-    });
-
-    const reply = resp.data?.choices?.[0]?.message?.content || '...';
-    res.json({ reply, npc_name: npc.name });
-  } catch (e) {
-    const errMsg = e.response?.data?.error?.message || e.message;
-    res.status(500).json({ error: '对话失败: ' + errMsg });
-  }
-});
+  // NPC 可能自动贴地且向前迎接，按水平距离判断，预留 1.5 米。
+  const target = npc.position;
+  const nearby = [...live.values()].some(({ position }) =>
+    [position?.x, position?.z, target?.x, target?.z, npc.detect_range].every(Number.isFinite) &&
+    Math.hypot(position.x - target.x, position.z - target.z) <= npc.detect_range + 1.5
+  );
+  if (!nearby) throw new NpcError('离 NPC 太远，请靠近后再对话', 409);
+  return chat(npc, req.body || {}, actor, false, recordUsage);
+}));
 
 module.exports = router;

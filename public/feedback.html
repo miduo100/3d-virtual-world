@@ -7,7 +7,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>创世虚拟世界 - 问题反馈</title>
+    <title data-en="Genesis Virtual World – Feedback">创世虚拟世界 - 问题反馈</title>
     <style>
         body {
             font-family: Arial, sans-serif;
@@ -66,6 +66,18 @@
             align-items: center;
             gap: 5px;
         }
+        .checkbox-item input { width: auto; }
+        .checkbox-item label { margin: 0; }
+        .language { display: flex; justify-content: flex-end; }
+        #feedback-language {
+            color: #205b33;
+            background: white;
+            border: 1px solid #418957;
+            font-size: 14px;
+            padding: 7px 12px;
+        }
+        #feedback-language:hover { background: #eff9f1; }
+        #screenshot-name { overflow-wrap: anywhere; }
         button {
             background-color: #4CAF50;
             color: white;
@@ -94,6 +106,7 @@
             border: 1px solid #f5c6cb;
         }
         .debug-info {
+            overflow-wrap: anywhere;
             background-color: #f8f9fa;
             padding: 15px;
             border-radius: 5px;
@@ -105,113 +118,161 @@
 </head>
 <body>
     <div class="container">
-        <h1>角色模型显示问题反馈</h1>
+        <div class="language">
+            <button type="button" id="feedback-language" lang="en">English</button>
+        </div>
+        <h1 data-en="Report a character display issue">角色模型显示问题反馈</h1>
         
         <div class="section">
-            <h2>问题描述</h2>
+            <h2 data-en="What happened?">问题描述</h2>
             <div class="form-group">
-                <label for="issue-type">问题类型</label>
+                <label for="issue-type" data-en="Issue type">问题类型</label>
                 <select id="issue-type">
-                    <option value="model-not-display">模型不显示</option>
-                    <option value="model-partial-display">模型部分显示</option>
-                    <option value="model-distorted">模型变形</option>
-                    <option value="other">其他问题</option>
+                    <option value="model-not-display" data-en="Model is invisible">模型不显示</option>
+                    <option value="model-partial-display" data-en="Part of the model is missing">模型部分显示</option>
+                    <option value="model-distorted" data-en="Model looks distorted">模型变形</option>
+                    <option value="other" data-en="Other issue">其他问题</option>
                 </select>
             </div>
             <div class="form-group">
-                <label for="issue-description">详细描述</label>
-                <textarea id="issue-description" placeholder="请详细描述问题，包括何时发生、如何复现等"></textarea>
+                <label for="issue-description" data-en="Details">详细描述</label>
+                <textarea id="issue-description" placeholder="请详细描述问题，包括何时发生、如何复现等" data-en-placeholder="Describe when this happened and how to reproduce it."></textarea>
             </div>
         </div>
         
         <div class="section">
-            <h2>模型信息</h2>
+            <h2 data-en="Model details">模型信息</h2>
             <div class="form-group">
-                <label for="model-type">模型类型</label>
+                <label for="model-type" data-en="Model type">模型类型</label>
                 <select id="model-type">
-                    <option value="glb">GLB模型</option>
-                    <option value="default">默认几何体棍人</option>
-                    <option value="other">其他模型</option>
+                    <option value="glb" data-en="GLB model">GLB模型</option>
+                    <option value="default" data-en="Default stick figure">默认几何体棍人</option>
+                    <option value="other" data-en="Other model">其他模型</option>
                 </select>
             </div>
             <div class="form-group">
-                <label for="model-path">模型路径/URL</label>
-                <input type="text" id="model-path" placeholder="例如: /models/character.glb">
+                <label for="model-path" data-en="Model path or URL">模型路径/URL</label>
+                <input type="text" id="model-path" placeholder="例如: /models/character.glb" data-en-placeholder="Example: /models/character.glb">
             </div>
         </div>
         
         <div class="section">
-            <h2>视角信息</h2>
+            <h2 data-en="Affected views">视角信息</h2>
             <div class="checkbox-group">
                 <div class="checkbox-item">
                     <input type="checkbox" id="first-person" name="view-type">
-                    <label for="first-person">第一视角</label>
+                    <label for="first-person" data-en="First person">第一视角</label>
                 </div>
                 <div class="checkbox-item">
                     <input type="checkbox" id="third-person" name="view-type">
-                    <label for="third-person">第三视角</label>
+                    <label for="third-person" data-en="Third person">第三视角</label>
                 </div>
                 <div class="checkbox-item">
                     <input type="checkbox" id="other-person" name="view-type">
-                    <label for="other-person">他人视角</label>
+                    <label for="other-person" data-en="Another person’s view">他人视角</label>
                 </div>
             </div>
         </div>
         
         <div class="section">
-            <h2>浏览器信息</h2>
+            <h2 data-en="Browser details">浏览器信息</h2>
             <div class="debug-info" id="browser-info">
                 加载中...
             </div>
         </div>
         
         <div class="section">
-            <h2>控制台日志</h2>
+            <h2 data-en="Console logs">控制台日志</h2>
             <div class="form-group">
-                <label for="console-logs">控制台错误信息（如果有）</label>
-                <textarea id="console-logs" placeholder="请复制粘贴浏览器控制台中的错误信息"></textarea>
+                <label for="console-logs" data-en="Console errors (optional)">控制台错误信息（如果有）</label>
+                <textarea id="console-logs" placeholder="请复制粘贴浏览器控制台中的错误信息" data-en-placeholder="Paste any errors from your browser console."></textarea>
             </div>
         </div>
         
         <div class="section">
-            <h2>网络请求</h2>
+            <h2 data-en="Network requests">网络请求</h2>
             <div class="form-group">
-                <label for="network-requests">网络请求信息（如果有）</label>
-                <textarea id="network-requests" placeholder="请复制粘贴网络请求中的相关信息"></textarea>
+                <label for="network-requests" data-en="Request details (optional)">网络请求信息（如果有）</label>
+                <textarea id="network-requests" placeholder="请复制粘贴网络请求中的相关信息" data-en-placeholder="Paste the relevant network request details."></textarea>
             </div>
         </div>
         
         <div class="section">
-            <h2>截图</h2>
+            <h2 data-en="Screenshot">截图</h2>
             <div class="form-group">
-                <label for="screenshot">问题截图（可选）</label>
-                <input type="file" id="screenshot" accept="image/*">
+                <label for="screenshot" data-en="Screenshot (optional, not saved with this report)">问题截图（可选，不随反馈保存）</label>
+                <input type="file" id="screenshot" accept="image/*" hidden>
+                <button type="button" id="choose-screenshot" data-en="Choose image">选择图片</button>
+                <span id="screenshot-name" aria-live="polite"></span>
             </div>
         </div>
         
         <div class="section">
-            <button id="submit-btn">提交反馈</button>
-            <div id="status-message" class="status-box" style="display: none;"></div>
+            <button id="submit-btn" data-en="Save feedback on this device">保存反馈到本设备</button>
+            <div id="status-message" class="status-box" role="status" style="display: none;"></div>
         </div>
     </div>
     
+    <script src="/i18n/i18n.js?v=3"></script>
     <script>
-        // 填充浏览器信息
-        function fillBrowserInfo() {
-            const browserInfo = {
-                userAgent: navigator.userAgent,
-                platform: navigator.platform,
-                language: navigator.language,
-                deviceMemory: navigator.deviceMemory || 'N/A',
-                hardwareConcurrency: navigator.hardwareConcurrency || 'N/A',
-                screen: {
-                    width: screen.width,
-                    height: screen.height,
-                    pixelRatio: window.devicePixelRatio
-                },
-                threeJsVersion: window.THREE ? THREE.REVISION : 'N/A'
-            };
-            document.getElementById('browser-info').textContent = JSON.stringify(browserInfo, null, 2);
+        const labels = Array.from(document.querySelectorAll('[data-en]'), el => [el, el.textContent]);
+        const placeholders = Array.from(document.querySelectorAll('[data-en-placeholder]'), el => [el, el.placeholder]);
+        const languageButton = document.getElementById('feedback-language');
+        const screenshot = document.getElementById('screenshot');
+        const statusMessage = document.getElementById('status-message');
+        const submitButton = document.getElementById('submit-btn');
+        const messages = {
+            saving: ['正在保存反馈…', 'Saving feedback…'],
+            saved: ['反馈已保存在当前浏览器中。', 'Feedback saved in this browser.'],
+            failed: ['无法保存反馈，请检查浏览器的存储设置。', 'Could not save feedback. Check your browser storage settings.'],
+            language: ['语言切换失败，请重试。', 'Could not switch languages. Please try again.']
+        };
+        const browserInfo = {
+            userAgent: navigator.userAgent,
+            platform: navigator.platform,
+            language: navigator.language,
+            deviceMemory: navigator.deviceMemory || 'N/A',
+            hardwareConcurrency: navigator.hardwareConcurrency || 'N/A',
+            screen: {
+                width: screen.width,
+                height: screen.height,
+                pixelRatio: window.devicePixelRatio
+            },
+            threeJsVersion: window.THREE ? THREE.REVISION : 'N/A'
+        };
+        function renderStatus(state) {
+            if (!state) return;
+            statusMessage.dataset.state = state;
+            statusMessage.textContent = messages[state][window.i18n.getCurrentLocale() === 'en-US' ? 1 : 0];
+            statusMessage.className = 'status-box ' + (state === 'failed' || state === 'language' ? 'error' : 'success');
+            statusMessage.style.display = 'block';
+        }
+        function renderFilename() {
+            document.getElementById('screenshot-name').textContent = screenshot.files?.[0]?.name ||
+                (window.i18n.getCurrentLocale() === 'en-US' ? 'No image selected' : '未选择图片');
+        }
+        function renderLanguage(locale) {
+            const en = locale === 'en-US';
+            document.documentElement.lang = locale;
+            languageButton.textContent = en ? '中文' : 'English';
+            languageButton.lang = en ? 'zh-CN' : 'en';
+            for (const [element, original] of labels) element.textContent = en ? element.dataset.en : original;
+            for (const [element, original] of placeholders) element.placeholder = en ? element.dataset.enPlaceholder : original;
+            const info = browserInfo;
+            const rows = [
+                ['浏览器', 'User agent', info.userAgent],
+                ['平台', 'Platform', info.platform],
+                ['浏览器语言', 'Browser language', info.language],
+                ['设备内存 (GB)', 'Device memory (GB)', info.deviceMemory],
+                ['逻辑处理器', 'Logical processors', info.hardwareConcurrency],
+                ['屏幕分辨率', 'Screen resolution', info.screen.width + ' × ' + info.screen.height],
+                ['像素比', 'Pixel ratio', info.screen.pixelRatio],
+                ['Three.js 版本', 'Three.js version', info.threeJsVersion]
+            ];
+            document.getElementById('browser-info').textContent = rows.map(([zh, english, value]) =>
+                (en ? english + ': ' : zh + '：') + (value === 'N/A' && !en ? '不可用' : value)).join('\n');
+            renderFilename();
+            renderStatus(statusMessage.dataset.state);
         }
         
         // 提交反馈
@@ -235,24 +296,28 @@
                 viewTypes,
                 consoleLogs,
                 networkRequests,
-                browserInfo: JSON.parse(document.getElementById('browser-info').textContent),
+                browserInfo,
                 timestamp: new Date().toISOString()
             };
             
             // 显示提交状态
-            const statusMessage = document.getElementById('status-message');
-            statusMessage.textContent = '反馈提交中...';
-            statusMessage.className = 'status-box success';
-            statusMessage.style.display = 'block';
+            renderStatus('saving');
+            submitButton.disabled = true;
             
             // 模拟提交过程
             setTimeout(() => {
                 // 保存到本地存储（实际项目中可以发送到服务器）
-                const feedbacks = JSON.parse(localStorage.getItem('modelFeedback') || '[]');
-                feedbacks.push(feedbackData);
-                localStorage.setItem('modelFeedback', JSON.stringify(feedbacks));
-                
-                statusMessage.textContent = '反馈提交成功！我们会尽快分析并解决问题。';
+                try {
+                    const feedbacks = JSON.parse(localStorage.getItem('modelFeedback') || '[]');
+                    feedbacks.push(feedbackData);
+                    localStorage.setItem('modelFeedback', JSON.stringify(feedbacks));
+                    renderStatus('saved');
+                } catch (_) {
+                    renderStatus('failed');
+                    return;
+                } finally {
+                    submitButton.disabled = false;
+                }
                 
                 // 清空表单
                 document.getElementById('issue-description').value = '';
@@ -263,14 +328,29 @@
                 document.getElementById('console-logs').value = '';
                 document.getElementById('network-requests').value = '';
                 document.getElementById('screenshot').value = '';
+                renderFilename();
             }, 1000);
         }
         
-        // 页面加载完成后执行
-        window.onload = function() {
-            fillBrowserInfo();
-            document.getElementById('submit-btn').addEventListener('click', submitFeedback);
-        };
+        renderLanguage(window.i18n.getCurrentLocale());
+        window.i18n.onLocaleChange(renderLanguage);
+        window.i18n.init();
+        languageButton.addEventListener('click', async () => {
+            const next = window.i18n.getCurrentLocale() === 'zh-CN' ? 'en-US' : 'zh-CN';
+            languageButton.disabled = true;
+            try {
+                if (!await window.i18n.setLocaleLocal(next)) renderStatus('language');
+                else if (statusMessage.dataset.state === 'language') {
+                    delete statusMessage.dataset.state;
+                    statusMessage.style.display = 'none';
+                }
+            } finally {
+                languageButton.disabled = false;
+            }
+        });
+        document.getElementById('choose-screenshot').addEventListener('click', () => screenshot.click());
+        screenshot.addEventListener('change', renderFilename);
+        submitButton.addEventListener('click', submitFeedback);
         
         // 收集控制台日志
         (function() {

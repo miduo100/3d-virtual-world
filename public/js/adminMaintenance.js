@@ -14,6 +14,13 @@ window.MaintenancePage = (function() {
   'use strict';
 
   const API_BASE = '/api/admin/maintenance';
+  const recordCleanup = new Set(['cleanup_invalid_model_path', 'cleanup_orphan_objects']);
+  const pendingCleanup = new Set();
+
+  function actionLabel(id) {
+    if (recordCleanup.has(id)) return adminText('预览清理', 'Preview cleanup');
+    return mtT('adminMaintenance.mtRunNow', '▶ 立即执行');
+  }
 
   // 带认证的 fetch 封装（与 admin.js apiRequest 保持一致的认证逻辑）
   function authFetch(url, options = {}) {
@@ -74,6 +81,12 @@ window.MaintenancePage = (function() {
 
   // 卡片 label/desc 翻译；MT_CARD_KEYS 缺失或翻译缺失时回退原中文字段
   function mtCardText(card, field) {
+    if (field === 'desc' && card.id === 'cleanup_orphan_objects') {
+      return adminText('预览将清空的失效建筑引用和将删除的孤立几何体对象，确认后生效。', 'Preview broken building references to clear and orphaned geometry objects to delete. Confirmation required.');
+    }
+    if (field === 'desc' && card.id === 'cleanup_invalid_model_path') {
+      return adminText('预览建筑和世界对象中将清空的无效模型路径，确认后生效。', 'Preview invalid model paths to clear in buildings and world objects. Confirmation required.');
+    }
     const base = MT_CARD_KEYS[card.id];
     if (!base) return card[field];
     const key = 'adminMaintenance.' + base + (field === 'desc' ? 'Desc' : '');
@@ -161,7 +174,7 @@ window.MaintenancePage = (function() {
             <button class="btn btn-sm" id="btn-run-${sc.id}"
               onclick="MaintenancePage.runScript('${sc.id}')"
               style="flex:1;background:${sc.color};border-color:${sc.color};">
-              ${mtT('adminMaintenance.mtRunNow', '▶ 立即执行')}
+              ${actionLabel(sc.id)}
             </button>
             <button class="btn btn-sm btn-secondary" id="btn-log-${sc.id}"
               onclick="MaintenancePage.showScriptLogs('${sc.id}')"
@@ -172,6 +185,7 @@ window.MaintenancePage = (function() {
         </div>`;
     });
     container.innerHTML = html;
+    for (const id of pendingCleanup) setCardRunning(id, true);
 
     // 加载最近执行状态
     loadLastRunStatus();
@@ -222,9 +236,97 @@ window.MaintenancePage = (function() {
 
   // ==================== 执行脚本 ====================
 
+  function confirmRecords(card, preview) {
+    const dialog = document.createElement('dialog');
+    dialog.setAttribute('aria-labelledby', 'maintenance-preview-title');
+    dialog.style.cssText = 'margin:auto;max-width:min(560px,95vw);max-height:85vh;padding:22px;border:1px solid var(--border);border-radius:12px;background:var(--sidebar-bg);color:var(--text);font-size:14px;line-height:1.6';
+    const append = (tag, text) => {
+      const el = document.createElement(tag);
+      el.textContent = text;
+      dialog.appendChild(el);
+      return el;
+    };
+    append('h3', mtCardText(card, 'label')).id = 'maintenance-preview-title';
+    append('p', adminText('仅预览，尚未修改。每类最多显示 5 个样例。', 'Preview only. Up to 5 examples per action. No changes yet.'));
+    const groups = [
+      [adminText('将清空的引用', 'References to clear'), preview.clearCount, preview.samples.clear],
+      [adminText('将删除的世界对象', 'World objects to delete'), preview.deleteCount, preview.samples.remove]
+    ];
+    for (const [title, count, samples] of groups) {
+      append('h4', title + ' · ' + count).style.marginTop = '12px';
+      for (const row of samples) {
+        const item = append('div', [row.field + ' #' + row.id, row.name, row.value || '—'].filter(Boolean).join(' · '));
+        item.style.cssText = 'font-size:12px;overflow-wrap:anywhere;color:var(--muted)';
+      }
+    }
+    const hasChanges = preview.clearCount + preview.deleteCount > 0;
+    if (hasChanges) {
+      append('p', adminText('确认后无法撤销。预览 5 分钟内有效，数据变化后需重新预览。', 'This cannot be undone. Preview again after 5 minutes or if data changes.')).style.cssText = 'color:var(--red);margin-top:18px';
+    }
+    const form = append('form', '');
+    form.method = 'dialog';
+    form.style.cssText = 'display:flex;gap:12px;justify-content:flex-end;margin-top:18px';
+    const cancel = document.createElement('button');
+    cancel.className = 'btn btn-secondary';
+    cancel.autofocus = true;
+    cancel.value = 'cancel';
+    cancel.textContent = hasChanges ? adminText('取消', 'Cancel') : adminText('关闭', 'Close');
+    form.appendChild(cancel);
+    if (hasChanges) {
+      const confirm = document.createElement('button');
+      confirm.className = 'btn btn-danger';
+      confirm.value = 'apply';
+      confirm.textContent = adminText('确认清理', 'Confirm cleanup');
+      form.appendChild(confirm);
+    }
+    document.body.appendChild(dialog);
+    return new Promise(resolve => {
+      dialog.onclose = () => {
+        dialog.remove();
+        resolve(hasChanges && dialog.returnValue === 'apply');
+      };
+      dialog.showModal();
+    });
+  }
+
+  async function previewRecords(card) {
+    const id = card.id;
+    if (pendingCleanup.has(id)) return;
+    pendingCleanup.add(id);
+    setCardRunning(id, true);
+    const request = async previewId => {
+      const url = API_BASE + '/' + id.replace(/_/g, '-');
+      const res = previewId
+        ? await authFetch(url, { method: 'POST', body: JSON.stringify({ confirm: true, previewId }) })
+        : await authFetch(url + '/preview', { cache: 'no-store' });
+      if (res.status === 409) throw new Error(adminText('预览已过期或数据已变化，请重新预览。', 'Preview expired or data changed. Preview again.'));
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    };
+    try {
+      const preview = await request();
+      if (!preview.dryRun || !preview.samples || ((preview.clearCount || preview.deleteCount) && !preview.previewId)) {
+        throw new Error(adminText('预览不可用', 'Preview unavailable'));
+      }
+      if (!await confirmRecords(card, preview)) return;
+      const result = await request(preview.previewId);
+      if (!result.success || result.dryRun !== false) throw new Error(adminText('未确认执行结果', 'Unable to verify the result'));
+      alert(adminText('已清空 ' + result.clearCount + ' 条引用，删除 ' + result.deleteCount + ' 个世界对象。',
+        'Cleared ' + result.clearCount + ' references and deleted ' + result.deleteCount + ' world objects.'));
+      refreshLogs();
+    } catch (error) {
+      alert(adminText('维护操作未完成，请核对执行日志。', 'Could not verify cleanup. Check the execution log.') + '\n' + error.message);
+    } finally {
+      pendingCleanup.delete(id);
+      setCardRunning(id, false);
+      loadLastRunStatus();
+    }
+  }
+
   async function runScript(scriptId, confirmReal = false) {
     const card = scriptCards.find((s) => s.id === scriptId);
     if (!card) return;
+    if (recordCleanup.has(scriptId)) return previewRecords(card);
 
     // 危险操作需要二次确认
     const dangerous = ['cleanup_orphan_uploads', 'cleanup_orphan_char_models', 'cleanup_orphan_char_anims'].includes(scriptId);
@@ -280,7 +382,7 @@ window.MaintenancePage = (function() {
 
     if (btn) {
       btn.disabled = isRunning;
-      btn.innerHTML = isRunning ? mtT('adminMaintenance.mtRunning', '⏳ 执行中...') : mtT('adminMaintenance.mtRunNow', '▶ 立即执行');
+      btn.textContent = isRunning ? mtT('adminMaintenance.mtRunning', '⏳ 执行中...') : actionLabel(scriptId);
     }
     if (statusEl && isRunning) {
       statusEl.innerHTML = '<span style="color:var(--blue);">' + mtT('adminMaintenance.mtRunningLong', '⏳ 正在执行...') + '</span>';

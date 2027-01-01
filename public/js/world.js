@@ -124,12 +124,9 @@ class World {
       depth: true,
       alpha: false
     });
-    this.renderer.setSize(vp.width, vp.height);
-    
-    // 优化像素比设置，平衡质量和性能
-    const fixedRatio = Math.min(window.devicePixelRatio, 1); // 提高像素比以减少锯齿
-    this.renderer.setPixelRatio(fixedRatio);
-    console.log(`🖥️ 渲染器初始化: ${vp.width}x${vp.height}, 固定像素比: ${fixedRatio}`);
+    const gl = this.renderer.getContext();
+    this._maxBufferSide = Math.min(this.renderer.capabilities.maxTextureSize, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
+    this._resizeResolution(vp);
     
     // 启用FXAA抗锯齿作为MSAA的补充
     this.renderer.shadowMap.enabled = false; // 保持阴影禁用以维持性能
@@ -167,8 +164,6 @@ class World {
     
     // 性能监控
     this.frameCount = 0;
-    this._fpsCounter = 0;          // 只用于算 FPS，每秒归零；帧节流仍用 frameCount
-    this.lastFPSCheck = performance.now();
     this.currentFPS = 60;
 
     // Game objects - Initialize BEFORE setup methods that might use them
@@ -325,7 +320,7 @@ class World {
     // Web Worker
     this.worker = null;
     this.workerCallbacks = new Map();
-    this.initWorker();
+    // 首次真正有任务时再启动通用 Worker。模型解析、碰撞 Worker 各自独立。
 
     // 优先级队列和消息队列（addToPriorityQueue / handleBatchData 依赖）
     this.priorityQueue = [];
@@ -362,6 +357,7 @@ class World {
     // 与两次延迟校正，防止旋转结束时拿到未刷新的 innerWidth/innerHeight。
     window.addEventListener('resize', () => this._scheduleResize());
     window.addEventListener('orientationchange', () => this._scheduleResize());
+    document.addEventListener('visibilitychange', () => this._resetFpsSample());
     // 首帧 + 600ms 各校一次：兜住「resize 事件发生在 World 构造之前」导致永久停留在旧宽高比的情况
     requestAnimationFrame(() => this.onWindowResize());
     setTimeout(() => this.onWindowResize(), 600);
@@ -408,7 +404,7 @@ class World {
     // 天气系统初始化
     this._weather = 'clear'; // clear / rain / snow / fog
     this._weatherParticles = null;
-    this._weatherClock = 0;
+    this._precipitation = new WorldPrecipitation(this);
   }
 
   // ============ 天气系统 ============
@@ -426,7 +422,6 @@ class World {
     if (window.SkyManager) SkyManager.applyConfig(opts.sky, type);
 
     // 相同天气也可能要更新强度，所以不早退
-    this._clearWeatherParticles();
     this._weather          = type;
     this._weatherIntensity = intensity;
     this._weatherWind      = wind;
@@ -467,12 +462,12 @@ class World {
     fog.color.setHex(fogHex);
     fog.density = type === 'fog'   ? 0.008 + intensity * 0.025
                 : type === 'storm' ? 0.012 + intensity * 0.015
-                :                    0.00012;   // 晴天/雨/雪：近似无雾
+                : type === 'snow'  ? 0.0024 + intensity * 0.0034
+                : type === 'rain'  ? 0.0016 + intensity * 0.0028
+                :                    0.00012;
 
 
-    if (type === 'rain')  this._createRain(intensity, wind);
-    if (type === 'snow')  this._createSnow(intensity, wind);
-    if (type === 'storm') this._createRain(Math.min(1, intensity * 1.5), wind); // 暴雨
+    this._precipitation.set(type, intensity, wind, opts.sky);
 
     // 【2026-10-28 雾天天空对齐】three 的 scene.background 不参与 scene.fog（雾只作用于物体
     // 材质），所以大雾时会出现"地上/远景全是雾、天上还是原来的天空"的硬分界。
@@ -482,101 +477,8 @@ class World {
     console.log(`🌤️ 天气切换: ${type} 强度:${Math.round(intensity*100)}% 风力:${Math.round(wind*100)}%`);
   }
 
-  _createRain(intensity = 0.5, wind = 0.2) {
-    const COUNT = Math.round(500 + intensity * 2000); // 500~2500
-    const positions = new Float32Array(COUNT * 3);
-    for (let i = 0; i < COUNT; i++) {
-      positions[i * 3]     = (Math.random() - 0.5) * 200;
-      positions[i * 3 + 1] = Math.random() * 120;
-      positions[i * 3 + 2] = (Math.random() - 0.5) * 200;
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    const mat = new THREE.PointsMaterial({
-      color: 0x9ab8d0,
-      size: 0.12 + intensity * 0.1,
-      transparent: true,
-      opacity: 0.4 + intensity * 0.3,
-      depthWrite: false,
-      sizeAttenuation: true
-    });
-    this._weatherParticles = new THREE.Points(geo, mat);
-    this._weatherParticles.userData.type = 'rain';
-    this._weatherParticles.userData.wind = wind;
-    this._weatherParticles.userData.intensity = intensity;
-    this.scene.add(this._weatherParticles);
-  }
-
-  _createSnow(intensity = 0.5, wind = 0.2) {
-    const COUNT = Math.round(300 + intensity * 1200); // 300~1500
-    const positions = new Float32Array(COUNT * 3);
-    for (let i = 0; i < COUNT; i++) {
-      positions[i * 3]     = (Math.random() - 0.5) * 200;
-      positions[i * 3 + 1] = Math.random() * 100;
-      positions[i * 3 + 2] = (Math.random() - 0.5) * 200;
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    const mat = new THREE.PointsMaterial({
-      color: 0xffffff,
-      size: 0.25 + intensity * 0.25,
-      transparent: true,
-      opacity: 0.7 + intensity * 0.2,
-      depthWrite: false,
-      sizeAttenuation: true
-    });
-    this._weatherParticles = new THREE.Points(geo, mat);
-    this._weatherParticles.userData.type = 'snow';
-    this._weatherParticles.userData.wind = wind;
-    this._weatherParticles.userData.intensity = intensity;
-    this.scene.add(this._weatherParticles);
-  }
-
   _updateWeatherParticles(delta) {
-    if (!this._weatherParticles) return;
-    const pos = this._weatherParticles.geometry.attributes.position;
-    const arr = pos.array;
-    const count = arr.length / 3;
-    const type = this._weatherParticles.userData.type;
-    const wind = this._weatherParticles.userData.wind ?? 0.2;
-    const intensity = this._weatherParticles.userData.intensity ?? 0.5;
-
-    if (type === 'rain') {
-      const speed = 0.4 + intensity * 0.5;
-      const windX = wind * 0.15;
-      for (let i = 0; i < count; i++) {
-        arr[i * 3]     += windX;
-        arr[i * 3 + 1] -= speed;
-        if (arr[i * 3 + 1] < 0) {
-          arr[i * 3 + 1] = 120;
-          arr[i * 3]     = (Math.random() - 0.5) * 200;
-          arr[i * 3 + 2] = (Math.random() - 0.5) * 200;
-        }
-      }
-    } else if (type === 'snow') {
-      this._weatherClock += delta * 0.001;
-      const speed = 0.06 + intensity * 0.1;
-      const windX = wind * 0.06;
-      for (let i = 0; i < count; i++) {
-        arr[i * 3 + 1] -= speed;
-        arr[i * 3]     += windX + Math.sin(this._weatherClock + i * 0.5) * 0.025;
-        if (arr[i * 3 + 1] < 0) {
-          arr[i * 3 + 1] = 100;
-          arr[i * 3]     = (Math.random() - 0.5) * 200;
-          arr[i * 3 + 2] = (Math.random() - 0.5) * 200;
-        }
-      }
-    }
-    pos.needsUpdate = true;
-  }
-
-  _clearWeatherParticles() {
-    if (this._weatherParticles) {
-      this.scene.remove(this._weatherParticles);
-      this._weatherParticles.geometry.dispose();
-      this._weatherParticles.material.dispose();
-      this._weatherParticles = null;
-    }
+    this._precipitation.update(delta);
   }
 
   setupLighting() {
@@ -676,13 +578,11 @@ class World {
     // 避免占位符可见、真模型一替换上来就被裁掉的观感突变
     if (!obj.userData) obj.userData = {};
     obj.userData.__addedAt = (typeof performance !== 'undefined' ? performance.now() : Date.now());
-    // 【2026-09-05 卡顿治理】真模型"预热后显示"：先隐藏 → compileAsync 异步预热
-    // 着色器/纹理 → 下一帧统一显示，消除"模型白闪一下才正常"的首帧观感；
-    // 模型确认可见后再渐缩对应占位方块（removePlaceholder 挂的 600ms 兜底自然失效）。
-    if (window.PlaceholderField && this.renderer.compileAsync) {
+    // 先按帧预算预热着色器和纹理，模型确认可见后再渐缩占位方块。
+    if (window.PlaceholderField && this.renderer.compile) {
       window.PlaceholderField.reveal(obj, this.renderer, this.camera, this.scene, function (o) {
         const wid = o && o.userData && o.userData.worldObjectId;
-        // wid 缺失时交给 removePlaceholder 的 600ms 兜底定时器收盒子
+        // wid 缺失时由 removePlaceholder 的兜底定时器收盒子
         if (wid !== undefined && wid !== null) {
           window.PlaceholderField.fadeOutAndHide(wid);
           // 【进度条】预热完成、模型真实上屏 → 渲染确认
@@ -1106,6 +1006,7 @@ class World {
    * 向Worker发送消息
    */
   sendToWorker(type, data, callback) {
+    if (!this.worker) this.initWorker();
     if (!this.worker) {
       // 如果Worker不可用，直接在主线程处理
       this.handleWorkerFallback(type, data, callback);
@@ -1141,7 +1042,6 @@ class World {
    */
   handleWorldObjectsProcessed(data) {
     console.log('Worker: World objects processed:', data.length);
-    // 这里不再设置this.allWorldObjects，因为已经在sendToWorker的回调函数中完成了
     // 这个方法现在只是用于记录日志
     console.log(`✅ 世界对象处理完成，共 ${data.length} 个对象`);
   }
@@ -1440,27 +1340,29 @@ class World {
   adjustLoadStrategy() {
     const averageFps = this.getAverageFps();
     
+    let target;
     if (averageFps >= this.fpsThresholds.high) {
-      // 高帧率，使用激进的加载策略
-      this.loadDistance = this.baseLoadDistance * 1.2;
+      // 高帧率允许逐步扩至原最大半径
+      target = this.baseLoadDistance * 1.2;
       this.batchSize = Math.min(this.baseBatchSize + 2, 5);
       this.loadInterval = this.baseLoadInterval * 0.8;
     } else if (averageFps >= this.fpsThresholds.medium) {
       // 中帧率，使用默认加载策略
-      this.loadDistance = this.baseLoadDistance;
+      target = this.baseLoadDistance;
       this.batchSize = this.baseBatchSize;
       this.loadInterval = this.baseLoadInterval;
     } else if (averageFps >= this.fpsThresholds.low) {
       // 低帧率，使用保守的加载策略
-      this.loadDistance = this.baseLoadDistance * 0.8;
+      target = this.baseLoadDistance * 0.8;
       this.batchSize = Math.max(this.baseBatchSize - 1, 1);
       this.loadInterval = this.baseLoadInterval * 1.2;
     } else {
       // 极低帧率，使用最保守的加载策略
-      this.loadDistance = this.baseLoadDistance * 0.6;
+      target = this.baseLoadDistance * 0.6;
       this.batchSize = 1;
       this.loadInterval = this.baseLoadInterval * 1.5;
     }
+    this.loadDistance = window.WorldLoadScheduler.radius(this, target, averageFps);
   }
 
   /**
@@ -1546,7 +1448,7 @@ class World {
     const progress = this.loadingStatus.progress;
     
     progressBar.style.width = `${progress}%`;
-    loadingText.textContent = `加载中... ${progress.toFixed(1)}%`;
+    loadingText.textContent = `${PlayerText.t('加载中…')} ${progress.toFixed(1)}%`;
     
     // 如果加载完成，隐藏加载元素
     if (!this.loadingStatus.isLoading) {
@@ -1993,6 +1895,23 @@ class World {
     return maxHeight;
   }
 
+  // 只用于独立创建的对象，不能把共享的模型缓存实例传进来。
+  _ownResources(root) {
+    const owned = new Set();
+    root.traverse(node => {
+      if (node.geometry && !node.isSprite) owned.add(node.geometry);
+      if (node.skeleton) owned.add(node.skeleton);
+      for (const mat of [].concat(node.material || [])) {
+        owned.add(mat);
+        for (const value of Object.values(mat)) if (value?.isTexture) owned.add(value);
+      }
+    });
+    return () => {
+      for (const resource of owned) resource.dispose?.();
+      owned.clear();
+    };
+  }
+
   removePlayer(characterId) {
     const playerData = this.players.get(characterId);
     if (playerData && playerData.group) {
@@ -2001,12 +1920,19 @@ class World {
         try { playerData.group.userData.bonePhysics.dispose(); } catch (e) {}
         playerData.group.userData.bonePhysics = null;
       }
-      // 【2026-09-05 卡顿治理】归还灯池租用的点光（光剑灯等），保持灯数恒定
-      if (window.LightPool) {
-        const _sl = playerData.group.userData && playerData.group.userData.swordLight;
-        if (_sl) window.LightPool.releaseLight(_sl);
-        window.LightPool.release(playerData.group);
+      const ud = playerData.group.userData;
+      clearTimeout(ud.saberAttackTimer);
+      this._releasePlayerWeapon(ud);
+      window.LightPool?.release(playerData.group);
+      for (const mixer of new Set([ud.glbMixer, ud.sharedMixer])) {
+        if (!mixer) continue;
+        mixer.stopAllAction();
+        mixer.uncacheRoot(mixer.getRoot());
       }
+      playerData.releaseBody?.();
+      const label = playerData.nameSprite?.material;
+      label?.map?.dispose();
+      label?.dispose();
       this.scene.remove(playerData.group);
       this.players.delete(characterId);
       // 自己这个角色被移除（下线/换场景）时，脚步循环不会经过 idle 切换，
@@ -2168,129 +2094,8 @@ class World {
     rightLegGroup.add(rightKneeGroup);
     bodyGroup.add(rightLegGroup);
     
-    // 右手武器：仅当 weaponConfig 有效（非 null 且为对象）时才创建
-    const hasWeapon = (typeof weaponConfig === 'object' && weaponConfig !== null);
-    const _wCfg = hasWeapon ? weaponConfig : {};
-    let laserSwordGroup = null;
-    let blade = null, glow = null, swordLight = null;
-    let swordParticles = null;
-
-    if (hasWeapon) {
-      const _bladeColor  = _wCfg.blade_color  ? parseInt(_wCfg.blade_color.replace('#',''), 16) : 0x00ffff;
-      const _glowInt     = _wCfg.glow_intensity  ?? 0.8;
-      const _bladeLen    = _wCfg.blade_length    ?? 0.8;
-      const _hiltColor   = _wCfg.hilt_color   ? parseInt(_wCfg.hilt_color.replace('#',''), 16) : 0x111111;
-      const _lightInt    = _wCfg.point_light_intensity ?? 1.5;
-      const _particleType= _wCfg.particle_type || 'none';
-      // 表头修正：https 页面上的 http:// 资产地址会被浏览器以 Mixed Content 拦截
-      const _weaponGlbUrl = (_wCfg.glb_url && window.fixAssetProtocol)
-        ? window.fixAssetProtocol(_wCfg.glb_url)
-        : (_wCfg.glb_url || null);
-
-      laserSwordGroup = new THREE.Group();
-      laserSwordGroup.position.set(0, -0.3, 0.1);
-      laserSwordGroup.rotation.x = 0;
-      laserSwordGroup.rotation.z = 0;
-
-      if (_weaponGlbUrl) {
-        // GLB 武器：异步加载后挂到 laserSwordGroup
-        const _weaponLoader = new THREE.GLTFLoader();
-        _weaponLoader.setDRACOLoader(this.dracoLoader);
-        _weaponLoader.load(
-          _weaponGlbUrl,
-          (gltf) => {
-            const wModel = gltf.scene;
-            const wSize = _wCfg.size || 1.0;
-            wModel.scale.set(wSize, wSize, wSize);
-            laserSwordGroup.add(wModel);
-            console.log(`⚔️ [weapon] GLB武器已加载: ${_weaponGlbUrl}`);
-          },
-          undefined,
-          (err) => {
-            console.warn(`⚔️ [weapon] GLB武器加载失败，降级内置激光剑: ${err.message}`);
-            _buildBuiltinLaserSword();
-          }
-        );
-      } else {
-        _buildBuiltinLaserSword();
-      }
-
-      // 内置激光剑构建函数（可被 GLB 加载失败降级调用）
-      function _buildBuiltinLaserSword() {
-        // 剑柄
-        const hiltGeometry = new THREE.CylinderGeometry(0.025, 0.025, 0.2, 8);
-        const hiltMaterial = new THREE.MeshStandardMaterial({ 
-          color: _hiltColor,
-          metalness: 0.9,
-          roughness: 0.1
-        });
-        const hilt = new THREE.Mesh(hiltGeometry, hiltMaterial);
-        hilt.rotation.x = Math.PI / 2;
-        hilt.position.z = 0.1;
-        hilt.castShadow = true;
-        laserSwordGroup.add(hilt);
-        
-        // 剑刃（激光效果）
-        const bladeGeometry = new THREE.CylinderGeometry(0.02, 0.02, _bladeLen, 8);
-        const bladeMaterial = new THREE.MeshStandardMaterial({ 
-          color: _bladeColor,
-          emissive: _bladeColor,
-          emissiveIntensity: _glowInt,
-          transparent: true,
-          opacity: 0.9
-        });
-        blade = new THREE.Mesh(bladeGeometry, bladeMaterial);
-        blade.rotation.x = Math.PI / 2;
-        blade.position.z = -(0.1 + _bladeLen / 2);
-        blade.castShadow = true;
-        laserSwordGroup.add(blade);
-        
-        // 发光外晕
-        const glowGeometry = new THREE.CylinderGeometry(0.04, 0.04, _bladeLen, 8);
-        const glowMaterial = new THREE.MeshBasicMaterial({ 
-          color: _bladeColor,
-          transparent: true,
-          opacity: 0.3
-        });
-        glow = new THREE.Mesh(glowGeometry, glowMaterial);
-        glow.rotation.x = Math.PI / 2;
-        glow.position.z = -(0.1 + _bladeLen / 2);
-        laserSwordGroup.add(glow);
-
-        // 点光源（照亮周围环境）
-        // 【2026-09-05 卡顿治理】改走点光灯池：灯数恒定，避免玩家进出触发挥全场景着色器重编译
-        if (window.LightPool) {
-          swordLight = window.LightPool.acquire(laserSwordGroup, {
-            color: _bladeColor,
-            intensity: _lightInt,
-            distance: 3,
-            anchorPos: { z: -(0.1 + _bladeLen / 2) }
-          });
-        }
-        if (!swordLight) {
-          // 灯池不可用时回退旧行为
-          swordLight = new THREE.PointLight(_bladeColor, _lightInt, 3);
-          swordLight.position.z = -(0.1 + _bladeLen / 2);
-          laserSwordGroup.add(swordLight);
-        }
-        // 更新 userData 引用（降级时可能已赋过 null）
-        characterGroup.userData.swordBlade  = blade;
-        characterGroup.userData.swordGlow   = glow;
-        characterGroup.userData.swordLight  = swordLight;
-      }
-      
-      // 将光剑添加到右前臂上（而不是角色组）
-      rightElbowGroup.add(laserSwordGroup);
-
-      // 常态粒子特效（内置激光剑才有粒子）
-      if (!_weaponGlbUrl && _particleType !== 'none') {
-        swordParticles = this._createSwordParticles(_particleType, _bladeLen);
-        if (swordParticles) {
-          swordParticles.position.z = -(0.15 + _bladeLen / 2);
-          laserSwordGroup.add(swordParticles);
-        }
-      }
-    }
+    // 武器在身体资源登记后独立挂载，换装时分别释放。
+    const releaseBody = this._ownResources(bodyGroup);
 
     // Name label（使用评估高度，模型加载后会重新校准）
     const estimatedHeight = parseFloat(localStorage.getItem('selectedTemplateHeight') || '1.8');
@@ -2318,16 +2123,10 @@ class World {
     characterGroup.userData.rightElbow = rightElbowGroup;
     characterGroup.userData.leftKnee = leftKneeGroup;
     characterGroup.userData.rightKnee = rightKneeGroup;
-    characterGroup.userData.laserSword = laserSwordGroup;   // 无武器时为 null
-    characterGroup.userData.weaponGroup = laserSwordGroup;  // 无武器时为 null
-    characterGroup.userData.swordBlade = blade;     // 无武器时为 null
-    characterGroup.userData.swordGlow  = glow;      // 无武器时为 null
-    characterGroup.userData.swordLight = swordLight; // 无武器时为 null
-    characterGroup.userData.swordParticles = swordParticles; // 无武器时为 null
-    characterGroup.userData.weaponConfig = hasWeapon ? _wCfg : null;  // 无武器时存 null，便于后续判断
     characterGroup.userData.isAttacking = false; // 攻击状态
 
     this.players.set(characterId, {
+      releaseBody,
       group: characterGroup,
       name: characterName,
       nameSprite: nameSprite, // Store reference to update later
@@ -2335,6 +2134,7 @@ class World {
       health: 100,
       isFlying: false,
     });
+    this.updatePlayerWeaponConfig(characterId, weaponConfig);
 
     // 如果有远端骨骼/武器配置，提前写入 userData（必须在 _loadPlayerGlb 之前，避免 GLB 缓存时回调先于写入）
     if (boneMapConfig && Object.keys(boneMapConfig).length > 0) {
@@ -2464,55 +2264,50 @@ class World {
     _charLoader.setDRACOLoader(this.dracoLoader);
     _charLoader.load(
       url,
-      (gltf) => {
+      async (gltf) => {
+        const playerEntry = this.players.get(characterId);
+        const releaseBody = this._ownResources(gltf.scene);
+        // 跨域模型通过检查后才替换木棍人，避免先绑定动画和武器再拆除。
+        let usePlaceholder = false;
+        if (!isSelf && window.RemoteModelGuard && new URL(url).origin !== window.location.origin &&
+            !window.SelfContainedChar?.shouldRelaxModelGuard(characterGroup)) {
+          try {
+            const check = await window.RemoteModelGuard.validateLoadedModel(gltf.scene, { characterId, characterGroup, isSelf });
+            usePlaceholder = !check.safe;
+            if (usePlaceholder) console.warn('[World] 玩家模型降级为占位符', characterId, check.reason);
+          } catch (err) {
+            console.warn('[World] 模型守卫验证异常:', err.message);
+          }
+        }
+        if (playerEntry?.group !== characterGroup || this.players.get(characterId) !== playerEntry ||
+            characterGroup.userData._loadingGlbUrl !== url) {
+          releaseBody();
+          return;
+        }
+        playerEntry.releaseBody?.();
+        playerEntry.releaseBody = releaseBody;
         // 加载完成，清除进行中标记
         if (characterGroup.userData._loadingGlbUrl === url) {
           delete characterGroup.userData._loadingGlbUrl;
         }
         // 移除方块人（保留 nameSprite 和 weaponGroup）
         // 先把武器从树中移出，防止被一起删除
-        const savedWeaponGroup = characterGroup.userData.weaponGroup || null;
-        if (savedWeaponGroup && savedWeaponGroup.parent) {
-          savedWeaponGroup.parent.remove(savedWeaponGroup);
-        }
+        characterGroup.userData.weaponGroup?.removeFromParent();
+        characterGroup.userData.isGlbLoaded = false;
+        characterGroup.userData.saberSwingStart = null;
         const toRemove = [];
         characterGroup.traverse(child => {
           if (child !== nameSprite && child !== characterGroup) toRemove.push(child);
         });
         toRemove.forEach(c => characterGroup.remove(c));
+        for (const key of ['blockAvatarBody','movingUntil','running','leftArm','rightArm','leftLeg','rightLeg',
+          'leftElbow','rightElbow','leftKnee','rightKnee']) delete characterGroup.userData[key];
 
         // 独立 loader 每次返回全新的 gltf.scene，无需 clone，材质贴图完整保留
         const model = gltf.scene;
         model.position.set(0,0,0);
         model.rotation.set(0,0,0);
         model.scale.set(1,1,1);
-
-        // 加入场景，静态站立（不播动画）
-        characterGroup.add(model);
-
-        // ===== 远程模型守卫：加载后复杂度验证 =====
-        // 仅对外部跨域模型做复杂度守卫；同源模型（本服务器 UGC 模板）放行
-        const _isSameOrigin = (function() {
-          try {
-            return (new URL(url, window.location.origin)).origin === window.location.origin;
-          } catch(e) { return false; }
-        })();
-        const _relaxMg = window.SelfContainedChar && window.SelfContainedChar.shouldRelaxModelGuard(characterGroup);
-        if (!isSelf && window.RemoteModelGuard && !_isSameOrigin && !_relaxMg) {
-          (async () => {
-            try {
-              // validateLoadedModel 内部会先拉取服务端守卫配置（enabled 未开启时直接放行）
-              const _mgCheck = await window.RemoteModelGuard.validateLoadedModel(model, { characterId, characterGroup, isSelf });
-              if (!_mgCheck.safe) {
-                console.warn('[World] ⛔ 玩家 ' + characterId + ' 模型复杂度过高: ' + _mgCheck.reason + '，降级为占位符');
-                window.RemoteModelGuard.createPlaceholder(characterGroup);
-                // 后续 setup（动画/武器/fitModel）继续执行，占位符兼容
-              }
-            } catch (_mgErr) {
-              console.warn('[World] 模型守卫验证异常:', _mgErr.message);
-            }
-          })();
-        }
 
         // 停止并清除旧的动画 mixers（防止旧 model 的动画继续更新）
         if (characterGroup.userData.animMixers) {
@@ -2528,6 +2323,7 @@ class World {
           characterGroup.userData.sharedMixer.stopAllAction();
           characterGroup.userData.sharedMixer = null;
         }
+        delete characterGroup.userData.isPlaceholder;
         characterGroup.userData.glbModel = model;
         characterGroup.userData.glbMixer = null;
         characterGroup.userData.walkMixer = null;
@@ -2538,6 +2334,28 @@ class World {
         characterGroup.userData.animActions = {};
         characterGroup.userData.currentAnimMode = 'idle';
         characterGroup.userData.boneMap = boneMap; // 使用从localStorage读取的骨骼映射
+
+        const notifyLoaded = () => {
+          if (window.dispatchEvent) window.dispatchEvent(new CustomEvent('modelLoaded', {
+            detail: { characterId, model: characterGroup.userData.glbModel, characterGroup }
+          }));
+        };
+        if (usePlaceholder) {
+          releaseBody();
+          window.RemoteModelGuard.createPlaceholder(characterGroup);
+          const ud = characterGroup.userData;
+          playerEntry.releaseBody = this._ownResources(ud.glbModel);
+          // 替身沿用 GLB 的脚底原点和名牌高度，跳过骨骼、动作文件和模型校准。
+          ud.isGlbLoaded = true;
+          ud.glbGroundOffset = 0;
+          ud.modelHeight = 1.8;
+          this._mountPlayerWeapon(characterGroup);
+          nameSprite.position.y = ud.modelHeight + 0.15;
+          delete ud._pendingAnimUrls;
+          notifyLoaded();
+          return;
+        }
+        characterGroup.add(model);
 
         // ===== 🆕 骨骼平台适配：自动应用平台配置 =====
         // 自包含角色包模式：跳过平台适配，使用源骨骼命名原样播放
@@ -2569,6 +2387,7 @@ class World {
 
         // 用独立临时容器 + 逐mesh包围盒 + 单位自动修正
         const fitModel = () => {
+          if (characterGroup.userData.glbModel !== model || this.players.get(characterId) !== playerEntry) return;
           // 【修复】畸形双骨骼链：GLTFLoader 会给重复骨骼名自动加 _N 去重后缀，
           // 若某个 SkinnedMesh 的 skin.joints 指向了副本链，动画轨道（原始名、无后缀）
           // 就永远驱动不到它，身体会停在 bind pose，表现为「手臂扭曲/变形」。
@@ -2708,87 +2527,8 @@ class World {
             console.log(`📛 [GLB] 昵称高度校准: ${(actualHeight + 0.15).toFixed(2)}（实际高度=${actualHeight.toFixed(2)}米）`);
           }
 
-          // ── 武器挂载：若有 rightHand 映射，把武器 Group 挂到对应骨骼 ──
-          // 兼容两种数据来源：
-          //   1. boneMap.rightHand —— 来自"骨骼绑定"Tab 保存的 selectedTemplateBoneMap
-          //   2. weaponSocketConfig.rightHand.boneName —— 来自"武器插槽"Tab 保存的 selectedTemplateWeaponSocket
-          const rightHandBoneName = boneMap.rightHand || (weaponSocketConfig.rightHand && weaponSocketConfig.rightHand.boneName) || null;
-          if (rightHandBoneName && characterGroup.userData.weaponGroup) {
-            let rightHandBone = null;
-            model.traverse(n => {
-              if (n.isBone && n.name === rightHandBoneName) rightHandBone = n;
-              else if (n.isMesh && n.skeleton && n.skeleton.bones) {
-                const bone = n.skeleton.bones.find(b => b.name === rightHandBoneName);
-                if (bone) rightHandBone = bone;
-              }
-            });
-            if (rightHandBone) {
-              const wg = characterGroup.userData.weaponGroup;
-              // 先重置位置/旋转（原值是 rightElbowGroup 坐标系下的，挂到骨骼后无效）
-              wg.position.set(0, 0, 0);
-              wg.rotation.set(0, 0, 0);
-              rightHandBone.add(wg);
-              
-              // 应用武器插槽调整（支持角色编辑器中的配置结构）
-              if (weaponSocketConfig.rightHand) {
-                // 武器位置调整
-                if (weaponSocketConfig.rightHand.position) {
-                  wg.position.set(
-                    weaponSocketConfig.rightHand.position.x,
-                    weaponSocketConfig.rightHand.position.y,
-                    weaponSocketConfig.rightHand.position.z
-                  );
-                  console.log(`🎯 [GLB] 应用武器插槽位置调整: (${weaponSocketConfig.rightHand.position.x.toFixed(2)}, ${weaponSocketConfig.rightHand.position.y.toFixed(2)}, ${weaponSocketConfig.rightHand.position.z.toFixed(2)})`);
-                }
-                
-                // 武器旋转调整
-                if (weaponSocketConfig.rightHand.rotation) {
-                  wg.rotation.set(
-                    weaponSocketConfig.rightHand.rotation.x * Math.PI / 180,
-                    weaponSocketConfig.rightHand.rotation.y * Math.PI / 180,
-                    weaponSocketConfig.rightHand.rotation.z * Math.PI / 180
-                  );
-                  console.log(`🎯 [GLB] 应用武器插槽旋转调整: (${weaponSocketConfig.rightHand.rotation.x.toFixed(1)}°, ${weaponSocketConfig.rightHand.rotation.y.toFixed(1)}°, ${weaponSocketConfig.rightHand.rotation.z.toFixed(1)}°)`);
-                }
-              }
-              
-              console.log(`⚔️ [GLB] 武器已挂载到右手骨骼「${rightHandBoneName}」`);
-            }
-          } else if (savedWeaponGroup) {
-            // 没有骨骼绑定（如其他玩家），把武器挂回 characterGroup，确保不丢失
-            characterGroup.add(savedWeaponGroup);
-            savedWeaponGroup.position.set(0.38, 0.8, 0.1); // 右手侧大概位置
-            console.log(`⚔️ [GLB] 无骨骼绑定，武器挂回 characterGroup`);
-          }
-
-          // ── GLB 加载完成后重新应用武器颜色（覆盖方块人时期的默认颜色）──
-          const _wCfgFinal = characterGroup.userData.weaponConfig || {};
-          if (characterGroup.userData.swordBlade && _wCfgFinal.blade_color) {
-            const _fc = parseInt(_wCfgFinal.blade_color.replace('#',''), 16);
-            const _fg = _wCfgFinal.glow_intensity ?? 0.8;
-            characterGroup.userData.swordBlade.material.color.setHex(_fc);
-            characterGroup.userData.swordBlade.material.emissive.setHex(_fc);
-            characterGroup.userData.swordBlade.material.emissiveIntensity = _fg;
-            if (characterGroup.userData.swordGlow)  characterGroup.userData.swordGlow.material.color.setHex(_fc);
-            if (characterGroup.userData.swordLight) {
-              characterGroup.userData.swordLight.color.setHex(_fc);
-              characterGroup.userData.swordLight.intensity = _wCfgFinal.point_light_intensity ?? 1.5;
-            }
-            console.log(`⚔️ [GLB] 武器颜色应用: ${_wCfgFinal.blade_color}`);
-          }
-          // ── GLB 加载完成后补建粒子特效（addPlayer 时 weaponConfig 为空未创建）──
-          const _ptFinal = _wCfgFinal.particle_type || 'none';
-          const _blFinal = _wCfgFinal.blade_length ?? 0.8;
-          const _laserSword = characterGroup.userData.laserSword;
-          if (_ptFinal !== 'none' && _laserSword && !characterGroup.userData.swordParticles) {
-            const newParticles = this._createSwordParticles(_ptFinal, _blFinal);
-            if (newParticles) {
-              newParticles.position.z = -(0.15 + _blFinal / 2);
-              _laserSword.add(newParticles);
-              characterGroup.userData.swordParticles = newParticles;
-              console.log(`✨ [GLB] 武器粒子特效已补建: ${_ptFinal}`);
-            }
-          }
+          characterGroup.userData.weaponHand = weaponSocketConfig?.rightHand;
+          this._mountPlayerWeapon(characterGroup);
 
           // ── 摄像机绑定：若有 camera 映射，用于视角跟随 ──
           const cameraBoneName = boneMap.camera;
@@ -2824,15 +2564,7 @@ class World {
         requestAnimationFrame(fitModel);
         
         // 触发模型加载完成事件
-        if (window.dispatchEvent) {
-          window.dispatchEvent(new CustomEvent('modelLoaded', {
-            detail: {
-              characterId: characterId,
-              model: model,
-              characterGroup: characterGroup
-            }
-          }));
-        }
+        notifyLoaded();
 
         // 若有等待中的动画 URL（网络慢时模型比动画重试超时还晚加载），立即补加载
         const pending = characterGroup.userData._pendingAnimUrls;
@@ -2862,6 +2594,7 @@ class World {
     if (!playerData) return;
     const characterGroup = playerData.group;
     const model = characterGroup.userData.glbModel;
+    if (characterGroup.userData.isPlaceholder) return;
     // 模型还未加载完，最多重试20次（每次500ms = 最多等待10秒）
     if (!model) {
       if (_retryCount < 20) {
@@ -2938,8 +2671,9 @@ class World {
 
     // ── 动画处理逻辑（提取为独立函数，避免代码重复） ──
     const _processAnimClip = (gltf) => {
+      if (characterGroup.userData.glbModel !== model) return;
       // 🎬 动画守卫：解析后检查
-      let rawClip = gltf.animations[0];
+      const rawClip = window.AnimRetargetHelper?.selectClip?.(gltf.animations, type) || gltf.animations[0];
       if (window.RemoteAnimGuard) {
         const v = window.RemoteAnimGuard.validateClip(rawClip, gltf, { characterId, animType: type, url: url });
         if (!v.valid) {
@@ -2969,18 +2703,13 @@ class World {
         : null;
       if (scClip) {
         clip = scClip;
+      } else if (window.AnimRetargetHelper?.prepareExternalClip) {
+        clip = window.AnimRetargetHelper.prepareExternalClip(clip, model, type);
       } else {
-        // 现有重定向逻辑
-        if (window.AnimRetargetHelper) {
-          clip = window.AnimRetargetHelper.processAnimClip(clip, model, type) || clip;
-        }
+        // 兼容尚未更新适配器的旧页面。
+        clip = window.AnimRetargetHelper?.processAnimClip?.(clip, model, type) || clip;
         clip.tracks = clip.tracks.filter(t => !t.name.endsWith('.position'));
-        // 骨骼约定托底补偿：模型骨骼 rest 约定与动作库标准不一致时
-        //（如 UpLeg=X180° vs 标准 Z180°，实测 Kipfel 裙子收起+前倾案），
-        // 对 quaternion 轨道逐骨骼做 q'=P×q×K 补偿；标准约定模型零干预
-        if (window.AnimConventionCompensator) {
-          window.AnimConventionCompensator.processClip(clip, model, type);
-        }
+        window.AnimConventionCompensator?.processClip(clip, model, type);
       }
 
       sharedMixer.uncacheClip(clip);
@@ -3013,6 +2742,7 @@ class World {
     };
 
     const _doLoad = () => {
+      if (characterGroup.userData.glbModel !== model) return;
       // 执行加载
       _loadWithAnimLoader(url);
     };
@@ -3024,10 +2754,19 @@ class World {
   _switchPlayerAnim(characterId, mode, { inCombat = false, onFinished = null } = {}) {
     const playerData = this.players.get(characterId);
     if (!playerData) return false;
+    // 挥击跟随本机出手，即使当前角色没有对应的动画也要发声。
     const cg = playerData.group;
+    if (typeof mode === 'string' && mode.startsWith('attack')) {
+      window.CharacterFoley?.swing(characterId, mode);
+      if (cg.userData.rightArm && cg.userData.saberVisual) cg.userData.saberSwingStart = performance.now();
+    }
     const prevMode = cg.userData.currentAnimMode || 'idle';
 
     const actions = cg.userData.animActions || {};
+    // 玩家站立时步态控制器每帧都会请求 idle。让手动挥剑播完，
+    // 走跑、受击和下一段连击仍可立即打断，避免拖尾采到静止的手。
+    if (mode === 'idle' && cg.userData.saberVisual && prevMode.startsWith('attack') &&
+        actions[prevMode]?.isRunning()) return false;
     // 兼容旧字段
     if (!actions.walk && cg.userData.walkAction) actions.walk = cg.userData.walkAction;
     if (!actions.run  && cg.userData.runAction)  actions.run  = cg.userData.runAction;
@@ -3122,11 +2861,10 @@ class World {
     cg.userData.currentAnimMixer = newMixer;
     cg.userData.currentAnimMode  = mode;
 
-    // ── 播放动作音效 ──
-    // 走 / 跑是**持续状态**：本函数只在模式真正切换时执行（prevMode === mode 会早退），
-    // 所以按一次性播放的话，按下 W 只响一下脚步，之后一路静音（2026-11-14 修）。
-    // 改法：本机角色的走/跑改成循环播放，离开该状态时淡出；其余动作仍是一次性音效。
-    if (typeof soundManager !== 'undefined' && soundManager.playAnimSound) {
+    // 新版走跑、起落、挥击和受击按实际事件处理。旧页面保留动画驱动的回退路径。
+    if (window.CharacterFoley) {
+      window.CharacterFoley.animation(characterId, cg, mode);
+    } else if (typeof soundManager !== 'undefined' && soundManager.playAnimSound) {
       const isMoveMode = (mode === 'walk' || mode === 'run');
       const isLocalPlayer = (typeof GAME_STATE !== 'undefined' && characterId === GAME_STATE.characterId);
 
@@ -3155,18 +2893,7 @@ class World {
     const canvas = document.createElement('canvas');
     canvas.width = 256;
     canvas.height = 64;
-    const ctx = canvas.getContext('2d');
-    // 透明背景
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.font = '14px Arial';
-    ctx.textAlign = 'center';
-    // 黑色描边提升可读性
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.8)';
-    ctx.lineWidth = 2;
-    ctx.strokeText(characterName, 128, 36);
-    // 白色文字
-    ctx.fillStyle = 'rgba(255, 255, 255, 1.0)';
-    ctx.fillText(characterName, 128, 36);
+    this._drawPlayerName(canvas, characterName);
 
     const texture = new THREE.CanvasTexture(canvas);
     const spriteMaterial = new THREE.SpriteMaterial({ map: texture, depthTest: false, transparent: true });
@@ -3203,11 +2930,11 @@ class World {
     let displayText, fillColor;
     
     if (mode === 'loading') {
-      // loading 模式：显示 "下载中" + 动画点
+      const downloadText = PortalLocale.t('下载中', 'Loading');
       const dots = '.'.repeat(Math.max(1, Math.min(3, value)));
       displayText = totalBytes && totalBytes > 0
-        ? `下载中${dots} (${formatBytes(totalBytes)})`
-        : `下载中${dots}`;
+        ? `${downloadText}${dots} (${formatBytes(totalBytes)})`
+        : `${downloadText}${dots}`;
       fillColor = '#FFD700';
     } else {
       // bytes 模式：智能格式化，如有 totalBytes 显示 X / Y 格式
@@ -3242,17 +2969,32 @@ class World {
     return sprite;
   }
 
-  // Update player name
+  _drawPlayerName(canvas, name) {
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.font = '14px Arial';
+    ctx.textAlign = 'center';
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.8)';
+    ctx.lineWidth = 2;
+    ctx.strokeText(name, 128, 36);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(name, 128, 36);
+  }
+
   updatePlayerName(characterId, newName) {
     const playerData = this.players.get(characterId);
     if (playerData) {
-      // Update stored name
+      if (playerData.name === newName) return;
       playerData.name = newName;
-      
-      // Remove old name sprite
-      if (playerData.nameSprite) {
-        playerData.group.remove(playerData.nameSprite);
+      const texture = playerData.nameSprite?.material?.map;
+      if (texture?.image?.getContext) {
+        this._drawPlayerName(texture.image, newName);
+        texture.needsUpdate = true;
+        return;
       }
+      if (playerData.nameSprite) playerData.group.remove(playerData.nameSprite);
+      texture?.dispose();
+      playerData.nameSprite?.material?.dispose();
       
       // Create and add new name sprite（保持模型高度比例）
       const modelHeight = playerData.group.userData.modelHeight || 1.8;
@@ -3265,53 +3007,132 @@ class World {
     }
   }
 
-  addMonster(monsterId, monsterType, position = { x: 0, y: 0, z: 0 }, health = null, maxHealth = null) {
+  // 首次进入与断线重连都以完整快照为准，清除离线期间已退场的怪物。
+  syncMonsterSnapshot({ monsters, timestamp }) {
+    if (!Array.isArray(monsters)) return;
+    const serverNow = Date.parse(timestamp);
+    this.monsterTimeOffset = Number.isFinite(serverNow) ? serverNow - Date.now() : 0;
+    const active = new Set(monsters.map(m => m.id));
+    for (const id of this.monsters.keys()) {
+      if (!active.has(id)) this.removeMonster(id, true);
+    }
+    this.nextMonsterExpiry = Infinity;
+    for (const m of monsters) this.syncMonster(m);
+  }
+
+  setupEditableActor(group, kind, id, name, config = {}) {
+    group.userData.worldObjectId = kind + ':' + id;
+    group.userData.name = name;
+    group.actorEdit = {kind, id, collision: config.collision === true, rotated: !!config.rotate};
+    group.rotation.set(...(config.rotate || [0,0,0]));
+    group.scale.fromArray(config.scale || [1,1,1]);
+  }
+
+  syncMonster(data, respawn = false) {
+    const { id, monster_type, health, max_health, geometry_type, geometry_color } = data;
+    if (!id) return;
+    const end = Date.parse(data.activity_ends_at) - (this.monsterTimeOffset || 0);
+    if (data.is_active === false || health === 0 || end <= Date.now()) {
+      this.removeMonster(id, true);
+      return;
+    }
+    // 运行位置已包含地形高度，可为零或负数。只有旧服务器的出生点需要补高度。
+    let pos = data.current_position ?? data.spawn_position;
+    if (typeof pos === 'string') {
+      try { pos = JSON.parse(pos); } catch (_) { return; }
+    }
+    if (!Number.isFinite(pos?.x) || !Number.isFinite(pos.z)) return;
+    if (!Number.isFinite(pos.y) || (!data.current_position && pos.y <= 0)) pos = { ...pos, y: 1 };
+    if (respawn) this.removeMonster(id, true);
+    let m = this.monsters.get(id);
+    if (!m) {
+      this.addMonster(id, monster_type, pos, health, max_health, geometry_type, geometry_color);
+      m = this.monsters.get(id);
+    } else {
+      m.motion = null;
+      m.yaw = null;
+      if (!m.group.actorEdit?.editing) m.position.copy(pos);
+      m.type = monster_type;
+      m.health = health ?? m.health;
+      m.maxHealth = max_health ?? m.maxHealth;
+      m.pendingHit = null;
+      this.setMonsterAppearance(id, geometry_type, geometry_color);
+    }
+    if (!m.group.actorEdit?.editing) {
+      this.setupEditableActor(m.group, 'monster', id, '怪物 · ' + monster_type, data.spawn_position || {});
+    }
+    m.activityEndsAt = Number.isFinite(end) ? end : null;
+    if (m.activityEndsAt) this.nextMonsterExpiry = Math.min(this.nextMonsterExpiry ?? Infinity, end);
+    if (window.player?.combatTarget?.data === m) window.player._showMonsterHud(m);
+  }
+
+  // 断线时仍按服务器校准过的结束时间退场。平时无需每帧遍历所有怪物。
+  expireMonsters(now) {
+    this.nextMonsterExpiry = Infinity;
+    for (const [id, m] of this.monsters) {
+      if (!m.activityEndsAt) continue;
+      if (m.activityEndsAt <= now) this.removeMonster(id, true);
+      else this.nextMonsterExpiry = Math.min(this.nextMonsterExpiry, m.activityEndsAt);
+    }
+  }
+
+  addMonster(monsterId, monsterType, position = { x: 0, y: 1, z: 0 }, health = null, maxHealth = null, shape, color) {
     // 如果已存在则跳过
     if (this.monsters.has(monsterId)) return this.monsters.get(monsterId).group;
 
     const monsterGroup = new THREE.Group();
     monsterGroup.userData.monsterId = monsterId;
 
-    // Monster body (cube with spike appearance)
-    const bodyGeometry = new THREE.BoxGeometry(2, 2, 2);
-    const bodyMaterial = new THREE.MeshStandardMaterial({
-      color: 0xff0000,
-      metalness: 0.6,
-      roughness: 0.3,
-    });
-    const body = new THREE.Mesh(bodyGeometry, bodyMaterial);
-    body.castShadow = true;
-    body.receiveShadow = true;
-    body.userData.monsterId = monsterId;
-    monsterGroup.add(body);
-
-    // Eyes
-    for (let i = -0.3; i <= 0.3; i += 0.6) {
-      const eyeGeometry = new THREE.SphereGeometry(0.2, 16, 16);
-      const eyeMaterial = new THREE.MeshStandardMaterial({ color: 0xffff00 });
-      const eye = new THREE.Mesh(eyeGeometry, eyeMaterial);
-      eye.position.set(i, 0.5, 1.1);
-      eye.userData.monsterId = monsterId;
-      monsterGroup.add(eye);
-    }
-
-    // y坐标：怪物高度2，中心在y=1时底部刚好踩地面；若y<=0一律设为1
-    const px = position.x || 0;
-    const py = (position.y > 0) ? position.y : 1;
-    const pz = position.z || 0;
-
-    monsterGroup.position.set(px, py, pz);
+    // 保留逻辑锚点与战斗坐标，模型统一由独立的实例批次绘制。
+    this.monsterField ||= new MonsterVisuals.Field(this.scene);
+    monsterGroup.position.set(position.x ?? 0, position.y ?? 1, position.z ?? 0);
     this.scene.add(monsterGroup);
 
     this.monsters.set(monsterId, {
       group: monsterGroup,
       type: monsterType,
-      position: { x: px, y: py, z: pz },
+      position: monsterGroup.position,
       health: health !== null ? health : 50,
       maxHealth: maxHealth !== null ? maxHealth : (health !== null ? health : 50),
     });
 
+    this.setMonsterAppearance(monsterId, shape, color);
     return monsterGroup;
+  }
+
+  // 游客、未加载模型的玩家和超限细棍人共用步态。frames 是按 60 fps 折算的帧数。
+  updateBlockGait(rig, moving, running, frames = 1) {
+    if (!rig?.leftKnee) return;
+    if (!moving) {
+      rig.animTime = 0;
+      rig.leftLeg.rotation.x = rig.rightLeg.rotation.x = 0;
+      rig.leftKnee.rotation.x = rig.rightKnee.rotation.x = 0;
+      if (rig.leftArm && !rig.isAttacking) {
+        rig.leftArm.rotation.x = rig.rightArm.rotation.x = 0;
+        rig.leftElbow.rotation.x = rig.rightElbow.rotation.x = 0;
+      }
+      return;
+    }
+
+    // 每一步推进半个周期，走/跑分别对应 33/19 帧。切换速度时保持当前相位。
+    rig.animTime += frames * Math.PI / (running ? 19 : 33);
+    const phase = rig.animTime;
+    const scale = (running ? 1.3 : 1) * Math.min(1, phase * 1.5);
+    const swing = Math.sin(phase) * scale;
+    const forward = Math.cos(phase);
+    // 面向 +Z：只有向前迈的腿屈膝，落脚前平滑伸直。大腿略向前抬，带动小腿离地。
+    const bend = 0.86 * scale * forward * forward;
+    const left = forward > 0 ? bend : 0;
+    const right = forward < 0 ? bend : 0;
+    rig.leftLeg.rotation.x = -0.4 * swing - 0.4 * left;
+    rig.rightLeg.rotation.x = 0.4 * swing - 0.4 * right;
+    rig.leftKnee.rotation.x = left;
+    rig.rightKnee.rotation.x = right;
+    if (rig.leftArm && !rig.isAttacking) {
+      rig.leftArm.rotation.x = 0.6 * swing;
+      rig.rightArm.rotation.x = -0.6 * swing;
+      rig.leftElbow.rotation.x = rig.rightElbow.rotation.x = -0.18 * Math.abs(swing);
+    }
   }
 
   updatePlayerPosition(characterId, position, isMoving = false, animMode = null, rotation = null) {
@@ -3335,8 +3156,8 @@ class World {
         group.rotation.y = rotation;
       }
       
-      // GLB 模型：使用服务端同步的 animMode 切换动画
-      if (group.userData.glbModel) {
+      const ud = group.userData;
+      if (ud.glbModel && !ud.isPlaceholder) {
         if (animMode) {
           this._switchPlayerAnim(characterId, animMode);
         } else {
@@ -3347,59 +3168,71 @@ class World {
         return;
       }
       
-      // 方块人：行走动画（四肢摆动）
-      if (isActuallyMoving && group.userData.leftArm) {
-        // 根据移动速度判断是否冲刺（距离大表示移动快）
-        const isSprinting = distance > 0.05; // 如果移动距离大，认为在冲刺
-        
-        // 更新动画时间（加快）
-        const animSpeed = isSprinting ? 0.45 : 0.3; // 冲刺时更快
-        group.userData.animTime = (group.userData.animTime || 0) + animSpeed;
-        const time = group.userData.animTime;
-        
-        // 摆动幅度（冲刺时幅度也更大）
-        const swingMultiplier = isSprinting ? 1.3 : 1.0;
-        const armSwing = Math.sin(time) * 0.6 * swingMultiplier;  // 手臂摆动角度
-        const legSwing = Math.sin(time) * 0.5 * swingMultiplier;  // 腿部摆动角度
-        
-        // 手臂摆动（前后相反）
-        group.userData.leftArm.rotation.x = armSwing;
-        group.userData.rightArm.rotation.x = -armSwing;
-        
-        // 腿部摆动（前后相反）
-        group.userData.leftLeg.rotation.x = -legSwing;
-        group.userData.rightLeg.rotation.x = legSwing;
-      } else if (group.userData.leftArm) {
-        // 静止时重置姿势
-        group.userData.leftArm.rotation.x = 0;
-        group.userData.rightArm.rotation.x = 0;
-        group.userData.leftLeg.rotation.x = 0;
-        group.userData.rightLeg.rotation.x = 0;
+      // 插值首帧位移可能为 0。位置包只更新走跑状态，由渲染帧推进步态。
+      // 旧客户端始终发 idle，Agent 平滑器到达时原地补帧，都需要按实际位移兜底。
+      const rig = ud.isPlaceholder ? ud.glbModel?.userData : ud;
+      if (!rig?.leftKnee) return;
+      const motion = player.remoteMotion;
+      const moving = motion
+        ? !motion.stopped && (motion.from.x !== motion.to.x || motion.from.z !== motion.to.z)
+        : isActuallyMoving && distance < 5;
+      if (moving && !ud._sleeping) {
+        rig.running = animMode === 'run' || (!animMode && distance > 0.05);
+        rig.movingUntil = (this._lastAnimTime || performance.now()) + 200; // 容忍 15 Hz 同步间隙
+      } else if (rig.movingUntil) {
+        rig.movingUntil = 0;
+        this.updateBlockGait(rig, false);
       }
     }
   }
 
-  updateMonsterPosition(monsterId, position) {
-    if (this.monsters.has(monsterId)) {
-      const monster = this.monsters.get(monsterId);
-      monster.group.position.set(position.x, position.y, position.z);
-      monster.position = position;
-    }
+  setMonsterAppearance(id, shape, color) {
+    const m = this.monsters.get(id);
+    if (!m) return;
+    MonsterVisuals.appearance(m, shape, color);
+    if (m.selectedRing) m.selectedRing.scale.setScalar(Math.max(.73, m.radius));
+    this.monsterField.dirty = true;
   }
 
-  removeMonster(monsterId) {
+  pickMonster(raycaster) {
+    if (!this.monsterField || !this.monsters.size) return null;
+    this.monsterField.update(this.monsters, this.camera, performance.now());
+    return this.monsterField.pick(raycaster);
+  }
+
+  updateMonsterPosition(monsterId, position, now) {
+    const m = this.monsters.get(monsterId);
+    if (!m) return;
+    if (typeof position === 'string') {
+      try { position = JSON.parse(position); } catch (_) { return; }
+    }
+    if (!Number.isFinite(position?.x) || !Number.isFinite(position.z)) return;
+    if (m.group.actorEdit?.editing) return;
+    MonsterVisuals.move(m, position.x, Number.isFinite(position.y) ? position.y : m.position.y, position.z, now);
+    this.monsterField.dirty = true;
+  }
+
+  updateMonsterHealth(id, health, maxHealth) {
+    const m = this.monsters.get(id);
+    if (!m || !Number.isFinite(health)) return;
+    if (health <= 0) return this.removeMonster(id);
+    m.health = health;
+    if (maxHealth > 0) m.maxHealth = maxHealth;
+    if (window.player?.combatTarget?.data === m) window.player._updateMonsterHudHp(m);
+  }
+
+  removeMonster(monsterId, silent = false) {
     if (this.monsters.has(monsterId)) {
       const monster = this.monsters.get(monsterId);
-      // 移除选中光圈（如果存在）
-      if (monster.selectedRing) {
-        monster.group.remove(monster.selectedRing);
-        monster.selectedRing = null;
-      }
+      if (window.player?.combatTarget?.data === monster) window.player.clearCombat();
+      this.hideMonsterSelected(monsterId);
+      this.monsterField.dirty = true;
       this.scene.remove(monster.group);
+      if (monster.group.actorEdit?.editing) this.buildingManager?.deselectObject();
       this.monsters.delete(monsterId);
 
       // Particle effect (death)
-      this.createDeathParticles(monster.position);
+      if (!silent) this.createDeathParticles(monster.position);
     }
   }
 
@@ -3422,6 +3255,7 @@ class World {
     });
     const ring = new THREE.Mesh(ringGeo, ringMat);
     ring.rotation.x = -Math.PI / 2;
+    ring.scale.setScalar(Math.max(.73, monster.radius));
     ring.position.y = -0.9; // 贴近怪物脚底
     monster.group.add(ring);
     monster.selectedRing = ring;
@@ -3460,7 +3294,7 @@ class World {
         (Math.random() - 0.5) * 5,
         Math.random() * 3,
         (Math.random() - 0.5) * 5
-      );
+      ).multiplyScalar(0.001); // 粒子更新使用毫秒，将击杀粒子速度由米/秒换算为米/毫秒。
 
       this.particles.push({
         mesh: particle,
@@ -3502,6 +3336,8 @@ class World {
    * @returns {number} 距离平方
    */
   _surfaceDistSq(obj, px, pz) {
+    const stable = obj?.model_path && window.WorldLodAssets?.surfaceDistSq?.(obj, px, pz);
+    if (Number.isFinite(stable)) return stable;
     const B = (typeof window !== 'undefined') ? window.WorldObjectBounds : null;
     if (B && typeof B.surfaceDistSq === 'function') {
       return B.surfaceDistSq(obj, px, pz);
@@ -3636,6 +3472,8 @@ class World {
         // 模块缺失时自动退回原中心点逻辑。
         const distSq = this._surfaceDistSq(obj, px, pz);
         if (distSq >= loadDistSq) continue;
+        // 已确认没有低成本变体的超大模型只在靠近时入队，远处保留原占位。
+        if (window.WorldLodAssets?.deferHeavy?.(obj, distSq, this)) continue;
 
         needLoad.push({ obj: obj, d: distSq });
       }
@@ -3645,11 +3483,7 @@ class World {
         needLoad.sort((a, b) => a.d - b.d);
       }
 
-      const room = this.maxLoadingQueueSize - this.loadingQueue.length;
-      const take = Math.min(needLoad.length, room);
-      for (let k = 0; k < take; k++) {
-        this.loadingQueue.push(needLoad[k].obj);
-      }
+        window.WorldLoadScheduler.admit(this, needLoad);
       }   // ← 关闭「队列空 + 冷却到期」才补货的条件块（2026-11-18 性能限频）
 
       // 【2026-09-05】媒体对象独立加载通道：按距离直接加载（轻量、无需排队），
@@ -3812,10 +3646,7 @@ class World {
    * 处理加载队列，实现并行加载
    */
   processLoadingQueue(currentTime) {
-    /* 【注意】本方法是"加载泵"本身（4 处 setTimeout(0) 自链靠它续命，一次只启动一个批次），
-       实测给它加 100ms 节流会把几何体加载速度砍到 1/10（366 个几何体 6s → 12s 还没完，
-       连带 WorldReadyGate 迟迟不就绪），因此**不能节流**。这里只把高频日志挂开关：
-       DevTools 打开时每条 console 输出都是同步开销。window.__debugQueueLog = true 可打开。 */
+    // 保留完成回调自链，按当前帧余量决定是否延至下一帧。
     const filteredQueue = this.loadingQueue.filter(obj => !this.loadedObjects.has(obj.id));
     
     if (this._debugQueueLog) {
@@ -3832,116 +3663,12 @@ class World {
       return;
     }
     
-    // 排序策略：几何模型最优先（无模型文件，最快显示），小模型次之，大模型排最后
-    const pp = window.player ? window.player.position : null;
-    filteredQueue.sort((a, b) => {
-      // 第零优先级：几何模型（无模型文件、纯几何体构建）最优先加载
-      const aIsGeom = !a.model_path || a.model_path === '' || (a.type && a.type.startsWith('geometry_'));
-      const bIsGeom = !b.model_path || b.model_path === '' || (b.type && b.type.startsWith('geometry_'));
-      if (aIsGeom && !bIsGeom) return -1;
-      if (!aIsGeom && bIsGeom) return 1;
-      
-      // 第一优先级：按文件大小分层，小模型全部优先于大模型
-      const sizeA = a.file_size || 0;
-      const sizeB = b.file_size || 0;
-      const aIsLarge = sizeA > this.LARGE_MODEL_THRESHOLD;
-      const bIsLarge = sizeB > this.LARGE_MODEL_THRESHOLD;
-      
-      // 大模型例外：已进入加载半径（按模型表面算）的大模型不再被压到队尾，
-      // 否则玩家走到模型跟前，它还在等前面所有小模型加载完（体感"很久才显示"）
-      const nearA = aIsLarge && pp && this._surfaceDistSq(a, pp.x, pp.z) < this.loadDistance * this.loadDistance;
-      const nearB = bIsLarge && pp && this._surfaceDistSq(b, pp.x, pp.z) < this.loadDistance * this.loadDistance;
-      if (nearA && !nearB) return -1;
-      if (!nearA && nearB) return 1;
-      
-      if (!aIsLarge && bIsLarge) return -1;  // a小b大，a优先
-      if (aIsLarge && !bIsLarge) return 1;   // a大b小，b优先
-
-      // 【2026-09-08 面向优先】同层级内：玩家正面(±90°扇区)对象先加载，背后延后
-      if (pp && window.LoadFacing) {
-        const fA = window.LoadFacing.sector(a, pp);
-        const fB = window.LoadFacing.sector(b, pp);
-        if (fA !== fB) return fB - fA;
-      }
-
-      // 同一层级内（两个小模型或两个大模型）按距离排序：近的优先
-      if (pp) {
-        const dax = pp.x - (a.position_x || 0), daz = pp.z - (a.position_z || 0);
-        const dbx = pp.x - (b.position_x || 0), dbz = pp.z - (b.position_z || 0);
-        const distA = dax*dax + daz*daz;
-        const distB = dbx*dbx + dbz*dbz;
-        if (distA !== distB) return distA - distB;
-      }
-      
-      // 同层级同距离，按文件大小升序（小优先）
-      return sizeA - sizeB;
-    });
-    
-    // 根据当前性能调整批次大小 - 智能动态策略 + 大文件阻塞
-    let adjustedBatchSize;
-    
-    // 🔒 大文件阻塞检查：计算当前活跃下载的总大小（仅排除几何体，它无网络IO）
-    const activeDownloadSize = this.loadingBatch.reduce((sum, obj) => {
-      if (obj.loadMethod === 'addGeometryBuilding') {
-        return sum;  // ✅ 只排除几何体（本地生成）
-      }
-      // ✅ 媒体对象也计入下载量（图片/视频也有网络IO）
-      return sum + (obj.fileSize || obj.file_size || 0);
-    }, 0);
-    
-    // 下一个待加载对象的大小
-    const nextObj = filteredQueue[0];
-    const nextObjSize = nextObj ? (nextObj.fileSize || nextObj.file_size || 0) : 0;
-    const nextObjIsLarge = nextObjSize > 15 * 1024 * 1024; // >15MB
-    const nextObjIsSmall = nextObjSize < 2 * 1024 * 1024;   // <2MB 小文件阈值
-    
-    // 阻塞规则（优化版）：
-    // 1. 小文件(<2MB) → 直接放行，不检查阻塞
-    // 2. 如果当前有活跃下载且下一个是大文件(>15MB) → 阻塞等待
-    // 3. 如果当前活跃下载总和超过20MB且下一个不是小文件 → 阻塞
-    const shouldBlockLargeFile = !nextObjIsSmall && (
-      (activeDownloadSize > 0 && nextObjIsLarge) ||
-      (activeDownloadSize > 20 * 1024 * 1024)
-    );
-      
-    if (shouldBlockLargeFile && this.loadingBatch.length > 0) {
-      console.log(`[Queue] ⏸️ 大文件等待: ${nextObj?.name} (${(nextObjSize/1024/1024).toFixed(1)}MB), 当前活跃下载=${(activeDownloadSize/1024/1024).toFixed(1)}MB`);
-      return; // 跳过本轮，等待当前批次完成
-    }
-    
-    // 检查队列中对象的类型
-    const hasGeometryOnly = filteredQueue.every(o => o.loadMethod === 'addGeometryBuilding');
-    const hasSmallGLB = filteredQueue.some(o => {
-      const size = o.fileSize || o.file_size || 0;
-      return size > 0 && size < 5 * 1024 * 1024 && o.loadMethod === 'addUploadedModel';
-    });
-    const hasMediaOnly = filteredQueue.every(o => o.loadMethod === 'addMediaObject');
-    
-    if (hasGeometryOnly) {
-      // 纯几何体队列：批量处理（无网络IO，本地生成即可）
-      adjustedBatchSize = Math.min(8, filteredQueue.length);
-    } else if (hasMediaOnly) {
-      // 纯媒体队列：批量处理（视频/图片加载快）
-      adjustedBatchSize = Math.min(4, filteredQueue.length);
-    } else if (hasSmallGLB && activeDownloadSize < 5 * 1024 * 1024) {
-      // 包含小GLB且当前下载量<5MB：允许2个并行下载
-      adjustedBatchSize = 2;
-    } else {
-      // 大GLB或混合类型：串行加载
-      adjustedBatchSize = 1;
-    }
-    
-    // 计算当前可以处理的对象数量（考虑当前正在加载的批次）
-    const availableSlots = adjustedBatchSize - this.loadingBatch.length;
-    
-    if (availableSlots > 0) {
-      // 一次只取一个对象，确保串行加载（几何体先完成，再加载GLB）
-      const obj = filteredQueue.shift();
-      console.log(`[Queue] ▶ 启动加载: ${obj.name || obj.id} (${obj.loadMethod}), batchSize=${adjustedBatchSize}, loadingBatch=${this.loadingBatch.length}`);
-      if (!obj) return;
+    this.loadingQueue = filteredQueue;
+    const obj = window.WorldLoadScheduler.next(this, filteredQueue);
+    if (obj) {
+      if (this._debugQueueLog) console.log('[Queue] 启动加载', obj.id, obj.loadMethod);
       
       this.loadingBatch.push(obj);
-      this.loadingQueue = filteredQueue;
       
       const loadSingleObject = async (objToLoad) => {
         try {
@@ -4007,7 +3734,7 @@ class World {
           
           // 从加载批次中移除已完成的对象
           this.loadingBatch = this.loadingBatch.filter(o => o.id !== objToLoad.id);
-          console.log(`[Queue] ✓ 加载完成: ${objToLoad.name || objToLoad.id}, 剩余队列=${this.loadingQueue.length}, loadingBatch=${this.loadingBatch.length}`);
+          if (this._debugQueueLog) console.log(`[Queue] ✓ 加载完成: ${objToLoad.name || objToLoad.id}, 剩余队列=${this.loadingQueue.length}, loadingBatch=${this.loadingBatch.length}`);
           
           // 检查是否所有模型都已加载完成，如果是则启动媒体加载
           // this._checkAndStartMediaLoading(); // ✅ 已废弃：媒体现在在主队列中按顺序加载（几何体→媒体→模型）
@@ -4137,11 +3864,14 @@ class World {
    * 卸载对象
    */
   unloadObject(obj) {
+    if (obj.type === 'uploaded_model') window.WorldLodStandalone?.release?.(obj.id);
+    this._pendingBlocks?.delete(obj.id);
     // 清掉存活时间戳，避免 _loadedAt 随反复卸载/重载无限增长
     if (this._loadedAt) this._loadedAt.delete(obj.id);
     
     // 根据对象类型卸载
-    switch (obj.type) {
+    // 与加载端归类一致，所有几何子类型共用同一个卸载路径。
+    switch (obj.type?.startsWith('geometry_') ? 'geometry_building' : obj.type) {
       case 'generated_building':
       case 'uploaded_model':
       case 'geometry_building':
@@ -4156,6 +3886,8 @@ class World {
         if (this.generatedBuildings.has(obj.id)) {
           const building = this.generatedBuildings.get(obj.id);
           if (building && building.model) {
+            this._stopBlock(building);
+            this._releaseModelRig(obj.id, building.model);
             // 若该对象正被建筑编辑器的变换控制器选中，先解绑，
             // 避免 TransformControls 悬空导致每帧报错
             const bm = this.buildingManager;
@@ -4167,6 +3899,10 @@ class World {
             // 从场景中移除
             // 【2026-09-05 卡顿治理】合批对象先从批次中移除实例（真实克隆本就不在场景中）
             const __isBatched = window.GeometryBatcher && window.GeometryBatcher.unregister(obj.id);
+            if (building._lodWarming) window.PlaceholderField?.cancelReveal?.(building._lodWarming);
+            window.WorldInstanceMerger?.cancelPending?.(building.model);
+            window.PlaceholderField?.cancelReveal?.(building.model);
+            if (building.model) window.PreloadSweeper?.cancel?.(building.model);
             this.scene.remove(building.model);
 
             // 移除标签并释放纹理
@@ -4183,7 +3919,12 @@ class World {
             // 如果是占位符：占位方块由 PlaceholderField 管理，直接隐藏即可
             if (building.isPlaceholder) {
               if (window.PlaceholderField) window.PlaceholderField.hide(obj.id);
+            } else if (building.releaseGeometry) {
+              building.releaseGeometry();
+            } else if (building.ownedPortal) {
+              // 默认门由 removePortal 释放整组资源。
             } else if (__isBatched) {
+              window.WorldTextureOptimizer?.releaseInstance(building.model);
               // 【2026-09-05 卡顿治理】合批对象与缓存原件/其他实例共享材质，绝不能 dispose
               // （geometry/材质仍被 InstancedMesh 批次与 modelCache 原件引用）
             } else {
@@ -4196,7 +3937,8 @@ class World {
               // 卸载时：只 dispose material 对象本身（隔离克隆，可安全释放），
               // 不 dispose geometry（避免缓存中原始模型变白）；纹理由引用计数归零时统一释放
               building.model.traverse(child => {
-                if (child.isMesh) {
+                if (child.isInstancedMesh && obj.type === 'uploaded_model') child.dispose?.();
+                if (child.isMesh || (building.isThreejsGenerated && (child.isPoints || child.isLine || child.isSprite))) {
                   if (child.material) {
                     if (Array.isArray(child.material)) {
                       child.material.forEach(mat => mat.dispose());
@@ -4205,7 +3947,7 @@ class World {
                     }
                   }
                   // threejs_code 生成的模型为全新几何体（非上传缓存共享），可安全释放
-                  if (building.isThreejsGenerated && child.geometry && child.geometry.dispose) {
+                  if (building.isThreejsGenerated && !child.isSprite && child.geometry && child.geometry.dispose) {
                     try { child.geometry.dispose(); } catch (e) {}
                   }
                   // 注意：其余类型不 dispose geometry，因为 geometry 被 modelCache 中原始模型共享
@@ -4552,6 +4294,8 @@ class World {
     // 相机转向新位置时对象被误判在视锥外而"消失"（传送门编辑后向上看消失案）。
     // 改为对比 transform 签名（位置/旋转/缩放）触发重算 + 重算前强制刷新世界矩阵
     // （防 clone 后子节点 matrixWorld 陈旧）+ 连续2帧视锥外才隐藏（防瞬态误判）。
+    // 仅为二次复核计时。超预算时保持可见，并在下一轮重试。
+    let reviewMs = 0;
     const cullOne = (model, store) => {
       // 着色器预热中的模型（PlaceholderField.reveal 控制）暂不参与可见性控制，
       // 防止预热期间被此处强制 visible=true 提前暴露首帧白闪
@@ -4590,8 +4334,15 @@ class World {
           // 即将隐藏前复核一次（每个对象每次"进入锥外"只做一次）：缓存盒可能因模型内部
           // 子节点移动而陈旧，重算后仍在外才真正隐藏，杜绝陈旧盒造成的误剔除。
           if (store.__cullMissStreak === 2) {
+            if (reviewMs >= 1) {
+              store.__cullMissStreak = 1;
+              model.visible = true;
+              return;
+            }
+            const reviewStart = performance.now();
             model.updateWorldMatrix(true, true);
-            const freshBox = new THREE.Box3().setFromObject(model);
+            const freshBox = store._cachedBox3.setFromObject(model);
+            reviewMs += performance.now() - reviewStart;
             store._cachedBox3 = freshBox;
             store._cachedSig = sig;
             if (this.frustum.intersectsBox(freshBox)) {
@@ -4606,15 +4357,14 @@ class World {
     };
 
     // 检查所有已加载的建筑（缓存Box3 + 签名失效判定）
+    const idleWarm = this.frameCount % 32 === 0 && window.WorldFrameBudget?.idle() &&
+      !this.buildingManager?.adminMode && !this.buildingManager?.isAdminMode && window.PreloadSweeper;
     this.generatedBuildings.forEach((building, id) => {
       if (building.model) cullOne(building.model, building);
+      if (idleWarm && building.model) idleWarm.consider?.(building, window.player?.position);
     });
 
-    // 检查怪物
-    this.monsters.forEach((monster, id) => {
-      if (monster.group) cullOne(monster.group, monster);
-    });
-
+    // 怪物在 MonsterVisuals.Field 中逐实例剔除。
     // 检查传送门
     this.portals.forEach((portal, id) => {
       if (portal.group) cullOne(portal.group, portal);
@@ -4765,7 +4515,7 @@ class World {
    * @param {string} portalType - 传送门类型 (local/remote)
    * @returns {THREE.Group} 传送门模型组
    */
-  addPortal(portalId, name, sourcePosition, targetPosition, portalType = 'local', targetWorldUrl = null, targetWorldName = null, targetSceneSlug = null) {
+  addPortal(portalId, name, sourcePosition, targetPosition, portalType = 'local', targetWorldUrl = null, targetWorldName = null, targetSceneSlug = null, translations = {}) {
     const portalGroup = new THREE.Group();
 
     // 1. 创建外框 (发光的矩形门框)
@@ -4832,7 +4582,7 @@ class World {
     }
 
     // 5. 创建名称标签
-    const nameSprite = this.createPortalNameSprite(name, portalType);
+    const nameSprite = this.createPortalNameSprite(PortalLocale.field({ name, translations, portalType }), portalType);
     nameSprite.position.y = 3.5;
     portalGroup.add(nameSprite);
 
@@ -4847,8 +4597,11 @@ class World {
     // addPortal 把模型放在 source.y + 2，编辑保存时需减回该偏移（否则每次保存锚点上飘 2m），
     // 传送接近判定也按 group 实时位置减该偏移计算（跟随编辑移动）
     this.portals.set(portalId, {
+      releaseResources: this._ownResources(portalGroup),
       id: portalId,
       name,
+      translations,
+      nameSprite,
       group: portalGroup,
       sourcePosition,
       targetPosition,
@@ -4878,7 +4631,33 @@ class World {
     const canvas = document.createElement('canvas');
     canvas.width = 512;
     canvas.height = 128;
+    this.drawPortalLabel(canvas, name, portalType);
+    const texture = new THREE.CanvasTexture(canvas);
+    const spriteMaterial = new THREE.SpriteMaterial({ map: texture });
+    const sprite = new THREE.Sprite(spriteMaterial);
+    sprite.scale.set(8, 2, 1);
+    return sprite;
+  }
+
+  refreshPortalLabels() {
+    this.generatedBuildings?.forEach(entry => {
+      if (!entry._isAdSlot) return;
+      const texture = entry.adLabel?.material?.map;
+      if (!texture?.image?.getContext) return;
+      this._drawPlayerName(texture.image, PortalLocale.sign(entry.data.name));
+      texture.needsUpdate = true;
+    });
+    this.portals.forEach(portal => {
+      const texture = portal.nameSprite?.material?.map;
+      if (!texture?.image?.getContext) return;
+      this.drawPortalLabel(texture.image, PortalLocale.field(portal), portal.portalType);
+      texture.needsUpdate = true;
+    });
+  }
+
+  drawPortalLabel(canvas, name, portalType) {
     const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     // 背景
     ctx.fillStyle = portalType === 'remote' ? 'rgba(128, 0, 255, 0.8)' : 'rgba(0, 136, 255, 0.8)';
@@ -4894,19 +4673,21 @@ class World {
     ctx.font = 'Bold 48px Arial';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(name, canvas.width / 2, canvas.height / 2 - 10);
+    // Preserve normal aspect ratios for longer English names. The list and
+    // confirmation text always show the complete name.
+    const limit = canvas.width - 32;
+    const size = Math.min(48, Math.max(25, Math.floor(48 * limit / (ctx.measureText(name).width || 1))));
+    ctx.font = 'bold ' + size + 'px Arial, sans-serif';
+    if (ctx.measureText(name).width > limit) {
+      const chars = Array.from(name);
+      while (chars.length && ctx.measureText(chars.join('') + '…').width > limit) chars.pop();
+      name = chars.join('') + '…';
+    }
+    ctx.fillText(name, canvas.width / 2, 47);
 
     // 类型标识
     ctx.font = 'Bold 24px Arial';
-    const typeText = portalType === 'remote' ? '跨服传送门' : (portalType === 'scene' ? '场景入口' : '传送门');
-    ctx.fillText(typeText, canvas.width / 2, canvas.height / 2 + 30);
-
-    const texture = new THREE.CanvasTexture(canvas);
-    const spriteMaterial = new THREE.SpriteMaterial({ map: texture });
-    const sprite = new THREE.Sprite(spriteMaterial);
-    sprite.scale.set(8, 2, 1);
-
-    return sprite;
+    ctx.fillText(PortalLocale.type(portalType), canvas.width / 2, 97);
   }
 
   /**
@@ -4991,6 +4772,7 @@ class World {
     if (portal) {
       // 【2026-09-05 卡顿治理】归还灯池租用的点光
       if (window.LightPool && portal.group) window.LightPool.release(portal.group);
+      portal.releaseResources?.();
       this.scene.remove(portal.group);
       this.portals.delete(portalId);
       console.log(`🚪 传送门已移除: ${portal.name}`);
@@ -5180,11 +4962,7 @@ class World {
     this.camera.fov = vp.fov;
     this.camera.aspect = vp.aspect;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(vp.width, vp.height);
-
-    // 保持固定像素比，提高抗锯齿效果（须在 setSize 之后设置）
-    const fixedRatio = Math.min(window.devicePixelRatio, 1); // 提高像素比以减少锯齿
-    this.renderer.setPixelRatio(fixedRatio);
+    this._resizeResolution(vp);
 
     // 仅在视口真正变化时输出一行，方便真机排查（DevTools 打开时每条 log 都是同步开销）
     const sig = vp.width + 'x' + vp.height + '@' + vp.fov.toFixed(1);
@@ -5193,6 +4971,32 @@ class World {
       const clampNote = vp.rawFov > vp.fov ? `（已按上限钳制，原反推 ${vp.rawFov.toFixed(1)}°）` : '';
       console.log(`🖥️ 视口更新: ${vp.width}x${vp.height} 宽高比 ${vp.aspect.toFixed(2)} → 垂直FOV ${vp.fov.toFixed(1)}°${clampNote}`);
     }
+  }
+
+  // 视口和相机始终使用 CSS 像素。一次更新缓冲区尺寸与像素比，避免旋转时先分配过大的画布。
+  _resizeResolution({ width, height }) {
+    const dpr = window.devicePixelRatio || 1;
+    const old = this._resolution;
+    if (old && old.width === width && old.height === height && old.dpr === dpr) return;
+    const max = Math.min(dpr, CONFIG.MAX_PIXEL_RATIO, this._maxBufferSide / Math.max(width, height),
+      Math.sqrt(CONFIG.MAX_RENDER_PIXELS / (width * height)));
+    const min = Math.min(max, CONFIG.MIN_PIXEL_RATIO);
+    const base = Math.min(max, 1);
+    const previous = this.renderer.getPixelRatio();
+    const ratio = !old || old.probe || previous === old.base ? base : Math.min(max, Math.max(min, previous));
+    this._resolution = { width, height, dpr, min, max, base, nextUp: 0, retryLow: 0 };
+    this.canvas.style.width = width + 'px';
+    this.canvas.style.height = height + 'px';
+    this.renderer.setDrawingBufferSize(width, height, ratio);
+    this._resetFpsSample();
+  }
+
+  _resetFpsSample() {
+    this._fpsCounter = 0;
+    this.lastFPSCheck = performance.now();
+    const s = this._resolution;
+    s.fast = s.slow = 0;
+    s.ignoreUntil = this.lastFPSCheck + 3000;
   }
 
   /**
@@ -5300,58 +5104,9 @@ class World {
         // 清空延迟队列（不再需要延迟加载机制）
         this._pendingMediaObjects = [];
 
-        // 📊 智能优先级排序：[几何体+媒体] > 小GLB > 中GLB > 大GLB（几何体和媒体同级！）
-        allObjects.sort((a, b) => {
-          // 获取对象大小（字节）
-          const sizeA = a.file_size || 0;
-          const sizeB = b.file_size || 0;
-
-          // 判断类型
-          const aIsGeom = (a.loadMethod === 'addGeometryBuilding');
-          const bIsGeom = (b.loadMethod === 'addGeometryBuilding');
-          const aIsMedia = (a.loadMethod === 'loadMediaObject'); // ✨ 新增媒体判断
-          const bIsMedia = (b.loadMethod === 'loadMediaObject');
-          const aIsLarge = sizeA > 15 * 1024 * 1024; // >15MB
-          const bIsLarge = sizeB > 15 * 1024 * 1024;
-          const aIsMedium = sizeA >= 5 * 1024 * 1024 && sizeA <= 15 * 1024 * 1024; // 5-15MB
-          const bIsMedium = sizeB >= 5 * 1024 * 1024 && sizeB <= 15 * 1024 * 1024;
-
-          // ✨ 第1优先级：几何体 + 媒体（合并为同一级别，一起加载！）
-          const aIsPriority1 = aIsGeom || aIsMedia;  // 几何体或媒体都是最高优先级
-          const bIsPriority1 = bIsGeom || bIsMedia;
-          
-          if (aIsPriority1 && !bIsPriority1) return -1;  // 几何体/媒体 排前面
-          if (!aIsPriority1 && bIsPriority1) return 1;   // GLB模型 排后面
-
-          // 第2-4优先级：GLB模型按大小分级
-          const getPriority = (size, isLarge, isMedium) => {
-            if (isLarge) return 4;  // 大型GLB排最后
-            if (isMedium) return 3; // 中型GLB
-            return 2;               // 小型GLB (<5MB)
-          };
-          
-          const priorityA = getPriority(sizeA, aIsLarge, aIsMedium);
-          const priorityB = getPriority(sizeB, bIsLarge, bIsMedium);
-          
-          if (priorityA !== priorityB) return priorityA - priorityB;
-
-          // 【2026-09-08 面向优先】同优先级内：玩家正面(±90°扇区)对象先加载，背后延后
-          if (window.LoadFacing && window.player && window.player.position) {
-            const fA0 = window.LoadFacing.sector(a, window.player.position);
-            const fB0 = window.LoadFacing.sector(b, window.player.position);
-            if (fA0 !== fB0) return fB0 - fA0;
-          }
-
-          // 同级别按大小升序（小文件先加载）
-          return sizeA - sizeB;
-        });
-
-        console.log(`📊 排序完成: 几何体+媒体=${geometryObjects.length + mediaObjects.length}(同优先级), GLB模型=${allObjects.length - geometryObjects.length - mediaObjects.length}`);
-        
-        // 使用Worker处理世界对象数据
-        this.sendToWorker('processWorldObjects', allObjects, (processedObjects) => {
-          // 替换而不是添加，避免对象重复
-          this.allWorldObjects = processedObjects;
+        // 世界清单只登记一次。按距离筛选后再对候选集选档排序，省去全表排序和 Worker 往返复制。
+        {
+          this.allWorldObjects = allObjects;
           console.log(`✅ 已存储 ${this.allWorldObjects.length} 个对象，等待动态加载`);
           
           // 清理已加载的建筑，避免内存泄漏
@@ -5381,6 +5136,7 @@ class World {
             }
           });
           this.generatedBuildings.clear();
+          window.PreloadSweeper?.clear?.();
           this.collisionObjects = [];
           // 【碰撞同步】全世界重建时同步清空胶囊注册表（旧注册引用已销毁的模型实例）
           if (window.CapsuleCollision) window.CapsuleCollision.clear();
@@ -5399,21 +5155,19 @@ class World {
           this.loadedObjects.clear();
           this.loadingBatch = [];
           
-          // 两阶段加载策略（2026-09-05 卡顿治理重构）：
-          // 阶段1：瞬间完成 —— 为【全部】世界对象摆放轻量占位方块（PlaceholderField
+          // 阶段1：按帧分摊占位方块的准备工作（PlaceholderField
           //        InstancedMesh：全图共用 1 个几何体 1 份材质 1 次 draw call，
           //        不再创建名字标签/进度条，旧方案 400+ 占位符自身就是 1200+ draw call）
           // 阶段2：真模型按【玩家-模型表面距离】由 updateObjectLoading 按需入队，
           //        不再一次性全量塞入队列（旧行为绕过了 loadDistance 距离过滤，
           //        导致 800m 外的模型也照样下载/加载/渲染——卡顿主因之一）
           
-          if (window.PlaceholderField && this.allWorldObjects.length > 0) {
-            console.log(`🎯 两阶段加载：预先摆放 ${this.allWorldObjects.length} 个占位方块（InstancedMesh 单次绘制）`);
-            this.allWorldObjects.forEach(obj => {
-              this.addPlaceholderBuilding(obj.id, obj, 'loading');
-            });
+          await window.WorldLoadScheduler.placeholders(this, allObjects);
+          if (this.allWorldObjects !== allObjects) {
+            this.isLoadingBuildings = false;
+            return;
           }
-          // 【首屏诊断】占位方块全部摆完的时间点 = 玩家真正"看见场景"的时刻
+          // 占位批次准备完成，真模型仍按需加载。
           window.__bootTs = window.__bootTs || {};
           window.__bootTs.placeholders = Math.round(performance.now());
           window.__bootTs.total = this.allWorldObjects.length;
@@ -5426,16 +5180,11 @@ class World {
           // 延迟应用位置覆盖（等待所有对象加载完成）
           this._scheduleApplyTransformOverrides();
           
-          // 强制垃圾回收（如果可用）
-          if (window.gc) {
-            window.gc();
-          }
-          
           // 更新加载状态
           this.updateLoadingStatus(0, this.allWorldObjects.length);
           this.showLoadingProgress();
           this.isLoadingBuildings = false;
-        });
+        }
       } else {
         this.isLoadingBuildings = false;
       }
@@ -5632,18 +5381,35 @@ class World {
   }
 
   /** 含蒙皮走 SkeletonUtils.clone，普通模型走原生 clone（更快、材质隔离行为不变） */
+  _releaseModelRig(id, model) {
+    window.NpcAnimator?.releaseRigs?.(model);
+    if (this._modelAnimRecs?.has(id)) this._detachModelAnimation(id);
+    const rigs = this._instanceRigs?.get(model);
+    if (!rigs) return;
+    for (const rig of rigs) rig.dispose();
+    this._instanceRigs.delete(model);
+  }
+
   async _cloneModelPreservingSkin(src) {
+    const track = clone => {
+      window.WorldTextureOptimizer?.retainInstance?.(src, clone);
+      return clone;
+    };
     let hasSkinned = false;
     try {
       src.traverse((o) => { if (o.isSkinnedMesh) hasSkinned = true; });
     } catch (e) { /* ignore */ }
-    if (!hasSkinned) return src.clone();
+    if (!hasSkinned) return track(src.clone());
     try {
       const SU = await this._loadSkeletonUtils();
-      return SU.clone(src);
+      const clone = SU.clone(src);
+      const rigs = new Set();
+      clone.traverse(node => { if (node.isSkinnedMesh && node.skeleton) rigs.add(node.skeleton); });
+      (this._instanceRigs ||= new WeakMap()).set(clone, rigs);
+      return track(clone);
     } catch (e) {
       console.warn('[模型] SkeletonUtils 不可用，回退普通 clone（蒙皮可能错乱）:', e && e.message);
-      return src.clone();
+      return track(src.clone());
     }
   }
 
@@ -5679,11 +5445,13 @@ class World {
     // P1: 通知 worldTextureOptimizer 同步淘汰同名缓存条目——
     //     引用计数归零时真释放 GPU 资源（远离后内存回落的关键）
     if (window.WorldTextureOptimizer) {
-      window.WorldTextureOptimizer.disposeModel(key);
+      window.WorldTextureOptimizer.releaseInstance(item);
+      window.WorldTextureOptimizer.disposeModel(key, item);
     }
   }
 
   async addToModelCache(modelPath, model) {
+    if (this.modelCache.has(modelPath)) this._modelCacheEvict(modelPath);
     // 【2026-09-11 抠门加载】入队前先算字节占用，供预算淘汰使用
     const _entryBytes = this._estimateObj3DBytes(model);
     
@@ -5714,6 +5482,7 @@ class World {
       lastUsed: Date.now(),
       _bytes: _entryBytes
     });
+    window.WorldTextureOptimizer?.retainInstance?.(model, this.modelCache.get(modelPath));
     this._modelCacheBytes += _entryBytes;
     
     // 存储到本地缓存
@@ -5865,6 +5634,8 @@ class World {
       
       // 创建模型的克隆
       const modelClone = model.clone();
+      window.WorldTextureOptimizer?.retainInstance?.(model, modelClone);
+      window.WorldTextureOptimizer?.releaseInstance(model);
       
       // 设置位置
       modelClone.position.set(position_x, position_y, position_z);
@@ -6208,7 +5979,10 @@ class World {
             name,
             (gltf) => {
               // 【2026-09-11 抠门加载】上屏前拦截：下载/解析期间玩家已离开 → 丢弃结果
-              if (this._abortLoadOutOfRange(buildingData)) { resolve(); return; }
+              if (this._abortLoadOutOfRange(buildingData)) {
+                window.WorldTextureOptimizer?.releaseInstance(gltf.scene);
+                resolve(); return;
+              }
               this.removePlaceholder(id);
               gltf.scene.traverse((child) => {
                 if (child.isMesh) {
@@ -6239,7 +6013,10 @@ class World {
             name,
             (gltf) => {
               // 【2026-09-11 抠门加载】上屏前拦截：下载/解析期间玩家已离开 → 丢弃结果
-              if (this._abortLoadOutOfRange(buildingData)) { resolve(); return; }
+              if (this._abortLoadOutOfRange(buildingData)) {
+                window.WorldTextureOptimizer?.releaseInstance(gltf.scene);
+                resolve(); return;
+              }
               this.removePlaceholder(id);
               gltf.scene.traverse((child) => {
                 if (child.isMesh) {
@@ -6313,7 +6090,7 @@ class World {
    * 移除占位符（2026-09-05 重构：代理到 PlaceholderField）
    * 占位方块不立即消失——挂到真模型的 reveal 回调上，模型确认可见后再
    * 渐缩消失（250ms），消除"盒子没了→模型白闪出现"的硬切换观感；
-   * 600ms 兜底超时防模型加载异常时盒子残留。
+   * 由 PlaceholderField 处理超时，避免模型加载异常时盒子残留。
    */
   removePlaceholder(id) {
     const entry = this.generatedBuildings.get(id);
@@ -6681,9 +6458,10 @@ class World {
         ctx.textBaseline = 'middle';
         ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
         ctx.lineWidth = 6;
-        ctx.strokeText('完成', 256, 64);
+        const done = PortalLocale.t('完成', 'Done');
+        ctx.strokeText(done, 256, 64);
         ctx.fillStyle = '#4CAF50';
-        ctx.fillText('完成', 256, 64);
+        ctx.fillText(done, 256, 64);
         const texture = new THREE.CanvasTexture(canvas);
         const spriteMaterial = new THREE.SpriteMaterial({ map: texture, depthTest: false, transparent: true });
         const sprite = new THREE.Sprite(spriteMaterial);
@@ -6760,7 +6538,7 @@ class World {
     title.style.cssText = isMobile
       ? 'font-weight:bold;color:#ff9800;text-align:center;'
       : 'font-weight:bold;margin-bottom:6px;color:#ff9800;';
-    title.textContent = isMobile ? '🖼️ 0/0' : '🖼️ 媒体加载 0/0';
+    title.textContent = isMobile ? '🖼️ 0/0' : '🖼️ ' + PortalLocale.t('媒体加载', 'Loading media') + ' 0/0';
     panel.appendChild(title);
     
     const list = document.createElement('div');
@@ -6814,7 +6592,7 @@ class World {
       }
       const avgPct = Math.round(totalPct / this._mobileMediaProgress.size);
       
-      title.textContent = `🖼️ 加载中 ${avgPct}%`;
+      title.textContent = `🖼️ ${PlayerText.t('加载中…')} ${avgPct}%`;
       return;
     }
     
@@ -6891,7 +6669,7 @@ class World {
       const lastSpan = spans[spans.length - 1];
       return lastSpan && parseInt(lastSpan.textContent) >= 100;
     }).length;
-    title.textContent = `🖼️ 媒体加载 ${completedItems}/${totalItems}`;
+    title.textContent = `🖼️ ${PortalLocale.t('媒体加载', 'Loading media')} ${completedItems}/${totalItems}`;
   }
 
   /**
@@ -7023,7 +6801,7 @@ class World {
         this._mobileMediaProgress.clear();
         setTimeout(() => this._checkMediaProgressPanelEmpty(), 1500);
       } else {
-        title.textContent = `🖼️ 加载中 ${avgPct}%`;
+        title.textContent = `🖼️ ${PlayerText.t('加载中…')} ${avgPct}%`;
       }
     }, 250);
   }
@@ -7033,9 +6811,21 @@ class World {
   /**
    * 添加上传的模型到场景
    */
-  async addUploadedModel(modelData) {
-    const { id, model_path, model_type, position_x, position_y, position_z, 
+  async addUploadedModel(modelData, replacingPreview = null) {
+    const { id, model_path: sourcePath, model_type, position_x, position_y, position_z, 
             rotation_x, rotation_y, rotation_z, scale_x, scale_y, scale_z, name } = modelData;
+    // 只改本次下载和缓存的键。编辑、保存、碰撞和后续距离判定始终保留源模型数据。
+    const lod = window.WorldLodAssets;
+    // 慢网下只给首次选档一次限时等待，避免每个模型都串行等索引。
+    if (!replacingPreview && lod?.whenReady && !this._lodStartup) {
+      this._lodStartup = lod.whenReady(600).catch(() => false);
+    }
+    if (this._lodStartup && !this._lodStartupDone) {
+      await this._lodStartup;
+      this._lodStartupDone = true;
+      if (this._abortLoadOutOfRange(modelData)) return;
+    }
+    const model_path = lod?.initialPath?.(modelData, this) || sourcePath;
 
     console.log(`🔍 [addUploadedModel] id=${id} type=${model_type} path=${model_path}`);
     console.log('[进度调试-0] addUploadedModel 收到modelData keys:', Object.keys(modelData), 'file_size=', modelData.file_size);
@@ -7046,10 +6836,56 @@ class World {
 
     // 检查是否已加载（注意：占位符不算"已加载"，允许替换）
     const existingEntry = this.generatedBuildings.get(id);
-    if (existingEntry && !existingEntry.isPlaceholder) {
+    if (replacingPreview && (existingEntry !== replacingPreview ||
+        (!replacingPreview.model?.userData?.__lodPreview && !lod?.hasHigh(sourcePath)) ||
+        (replacingPreview.model.userData.__lodPreview || sourcePath) === model_path)) return;
+    if (!replacingPreview && existingEntry && !existingEntry.isPlaceholder) {
       console.log('模型已加载，跳过:', id);
       return;
     }
+    const warmSwap = async (model) => {
+      if (!window.PlaceholderField?.prepareSwap || this.generatedBuildings.get(id) !== replacingPreview) return;
+      if (model_path !== sourcePath) model.userData.__lodPreview = model_path;
+      replacingPreview._lodWarming = model;
+      try {
+        // 旧模型和碰撞继续服务，只有新的网格与材质准备好，才在同一任务里交换。
+        await window.PlaceholderField.prepareSwap(model, this.renderer, this.camera, this.scene);
+      } catch (error) {
+        console.warn('[LOD] 预热失败，交由入场流程重试', error);
+      } finally {
+        if (replacingPreview._lodWarming === model) delete replacingPreview._lodWarming;
+      }
+    };
+    const prepareSwap = (model) => {
+      if (replacingPreview) {
+        const bm = this.buildingManager;
+        // 下载期间可能已离开、编辑或删除该实例，旧结果不能覆盖新对象。
+        if (this.generatedBuildings.get(id) !== replacingPreview ||
+            bm?.selectedObject === replacingPreview.model ||
+            bm?.transformControls?.object === replacingPreview.model ||
+            lod.holdSwap(replacingPreview, this) ||
+            lod.initialPath(modelData, this) !== model_path) {
+          window.PlaceholderField?.cancelReveal?.(model);
+          // 仅释放该克隆独占的材质和实例矩阵，几何与贴图按缓存引用计数管理。
+          model.traverse(child => {
+            if (!child.isMesh) return;
+            if (child.isInstancedMesh) child.dispose?.();
+            for (const mat of [].concat(child.material || [])) mat?.dispose?.();
+          });
+          window.WorldTextureOptimizer?.releaseInstance(model);
+          return false;
+        }
+        // 距离升级不改变编辑器保存的变换覆盖。
+        model.position.copy(replacingPreview.model.position);
+        model.quaternion.copy(replacingPreview.model.quaternion);
+        model.scale.copy(replacingPreview.model.scale);
+        // 新网格已可用，再同步移除旧标签、旧碰撞和图形资源。下方同一任务内重建 AABB。
+        this.unloadObject(modelData);
+        this._loadedAt.set(id, Date.now());
+      }
+      if (model_path !== sourcePath) model.userData.__lodPreview = model_path;
+      return true;
+    };
     // 如果是占位符，继续执行，后续会自动移除并替换
 
     // 检查模型缓存中是否存在该模型
@@ -7108,6 +6944,8 @@ class World {
         const __t4 = performance.now();
 
         // 【修复】移除占位符
+        if (replacingPreview) await warmSwap(model);
+        if (!prepareSwap(model)) return;
         this.removePlaceholder(id);
 
         // 添加到场景（预编译着色器）
@@ -7248,6 +7086,8 @@ class World {
       });
 
       // 【修复】移除占位符
+      if (replacingPreview) await warmSwap(modelClone);
+      if (!prepareSwap(modelClone)) return;
       this.removePlaceholder(id);
 
       // 添加到场景（预编译着色器）
@@ -7483,57 +7323,32 @@ class World {
     // 加载GLTF/GLB模型
     else if (isGLTF) {
       console.log('🔄 加载GLTF/GLB模型:', model_path);
-      const isLarge = this.isLargeModel(modelData);
-      
-      if (isLarge) {
-        // 大模型：先放占位符，用真实进度下载
-        this.addPlaceholderBuilding(id, modelData, 'loading');
-        
-        await new Promise((resolve) => {
-          this.loadModelWithRealProgress(
-            model_path,
-            name,
-            (gltf) => {
-              // 【2026-09-11 抠门加载】上屏前拦截：下载/解析期间玩家已离开 → 丢弃结果
-              if (this._abortLoadOutOfRange(modelData)) { resolve(); return; }
-              console.log('✅ 大模型GLTF加载成功:', name);
-              this.removePlaceholder(id);
-              onModelLoaded(gltf.scene, gltf.animations);
-              resolve();
-            },
-            (error) => {
-              console.error('❌ 大模型GLTF加载失败:', error);
-              this.addPlaceholderBuilding(id, modelData, 'failed');
-              resolve();
-            },
-            Math.max(120000, (modelData.file_size || 0) / 1024 / 1024 * 30000)
-          );
-        });
-      } else {
-        // 小模型：显示占位符 + 真实进度下载
-        this.addPlaceholderBuilding(id, modelData, 'loading');
-        
-        await new Promise((resolve) => {
-          this.loadModelWithRealProgress(
-            model_path,
-            name,
-            (gltf) => {
-              // 【2026-09-11 抠门加载】上屏前拦截：下载/解析期间玩家已离开 → 丢弃结果
-              if (this._abortLoadOutOfRange(modelData)) { resolve(); return; }
-              console.log('✅ GLTF模型加载成功');
-              this.removePlaceholder(id);
-              onModelLoaded(gltf.scene, gltf.animations);
-              resolve();
-            },
-            (error) => {
-              console.error('❌ GLTF加载失败:', error);
-              this.addPlaceholderBuilding(id, modelData, 'failed');
-              resolve();
-            },
-            Math.max(120000, (modelData.file_size || 0) / 1024 / 1024 * 30000)
-          );
-        });
+      // 升级过程中保留原有渲染与碰撞，下载失败时仍可使用当前版本。
+      if (!replacingPreview) this.addPlaceholderBuilding(id, modelData, 'loading');
+      let gltf;
+      try {
+        gltf = await new Promise((resolve, reject) => this.loadModelWithRealProgress(
+          model_path, name, resolve, reject,
+          Math.max(120000, (modelData.file_size || 0) / 1024 / 1024 * 30000)
+        ));
+      } catch (error) {
+        if (model_path !== sourcePath) {
+          lod.markBrokenPreview(model_path);
+          if (!replacingPreview && !this._abortLoadOutOfRange(modelData)) {
+            return this.addUploadedModel(modelData);
+          }
+          return;
+        }
+        console.error('❌ GLTF加载失败:', error);
+        if (!replacingPreview) this.addPlaceholderBuilding(id, modelData, 'failed');
+        return;
       }
+      if ((!replacingPreview && this._abortLoadOutOfRange(modelData)) ||
+          (replacingPreview && this.generatedBuildings.get(id) !== replacingPreview)) {
+        window.WorldTextureOptimizer?.releaseInstance(gltf.scene);
+        return;
+      }
+      await onModelLoaded(gltf.scene, gltf.animations);
     }
   }
 
@@ -7598,7 +7413,7 @@ class World {
       }
 
       // 名称标签
-      const nameSprite = this.createNameSprite(name || '广告位');
+      const nameSprite = this.createNameSprite(PortalLocale.sign(name));
       nameSprite.position.y = 2;
       portalGroup.add(nameSprite);
 
@@ -7626,10 +7441,11 @@ class World {
       if (window.LoadingProgress) window.LoadingProgress.confirmRendered(id);
 
       // 注册到 generatedBuildings（用于视锥剔除、管理）
-      this.generatedBuildings.set(id, { model: portalGroup, data: { ...adSlotData, _meta: adMeta }, _isAdSlot: true });
+      this.generatedBuildings.set(id, { model: portalGroup, adLabel: nameSprite, data: { ...adSlotData, _meta: adMeta }, _isAdSlot: true, ownedPortal: true });
 
       // 注册到 portals 集合（复用动画系统）
       this.portals.set(id, {
+        releaseResources: this._ownResources(portalGroup),
         id, name, group: portalGroup, isActive: true,
         portalDisc: disc, frame, particleRing, portalLight: light,
         animationTime: 0, sourcePosition: { x: pos.x, y: pos.y, z: pos.z },
@@ -7687,7 +7503,8 @@ class World {
         if (child.isMesh) { child.castShadow = true; child.receiveShadow = true; }
       });
 
-      const label = this.createNameSprite(name || '广告位');
+      const label = this.createNameSprite(PortalLocale.sign(name));
+      model.userData.label = label;
       label.position.y = 2;
       model.add(label);
 
@@ -7704,7 +7521,7 @@ class World {
       const size = new THREE.Vector3();
       box.getSize(size);
 
-      this.generatedBuildings.set(id, { model, data: { ...adSlotData, _meta: adMeta }, _isAdSlot: true });
+      this.generatedBuildings.set(id, { model, adLabel: label, data: { ...adSlotData, _meta: adMeta }, _isAdSlot: true });
       this.collisionObjects.push({ type: 'box', id: id, position: pos.clone(), size: { width: size.x, height: size.y, depth: size.z } });
 
       console.log(`🚀 广告位模型加载成功: ${name} (${portal_type})`);
@@ -7795,15 +7612,18 @@ class World {
    * 执行广告位操作（link/world/app）
    */
   triggerAdSlotAction(meta) {
-    const { portal_type, target_url, target_world_url, target_world_name, target_world_id, deep_link, name } = meta;
+    const { portal_type, target_url, target_world_url, target_world_name, target_world_id, deep_link } = meta;
+    const name = PortalLocale.sign(meta.name);
 
     // 外部传送门（link/world/app）需要用户确认
     if (['link', 'world', 'app'].includes(portal_type)) {
-      const actionLabel = portal_type === 'link' ? '打开外链' : portal_type === 'world' ? '传送到其他世界' : '拉起应用';
+      const actionLabel = portal_type === 'link' ? PortalLocale.t('即将打开外链', 'Open this link?')
+        : portal_type === 'world' ? PortalLocale.t('即将传送到其他世界', 'Teleport to another world?')
+        : PortalLocale.t('即将拉起应用', 'Open this app?');
       const targetInfo = portal_type === 'link' ? target_url
         : portal_type === 'world' ? (target_world_name || target_world_url)
         : deep_link || target_url;
-      if (!confirm(`即将${actionLabel}\n\n${name}\n${targetInfo || ''}`)) {
+      if (!confirm(`${actionLabel}\n\n${name}\n${targetInfo || ''}`)) {
         return; // 用户取消
       }
     }
@@ -7849,8 +7669,12 @@ class World {
 
     // 触发展示通知
     if (typeof UI !== 'undefined' && UI.addChatMessage) {
-      const actionTexts = { link: '正在打开外链...', world: `正在传送到 ${target_world_name || '目标世界'}...`, app: '正在拉起应用...' };
-      UI.addChatMessage('系统', `🚀 ${name}: ${actionTexts[portal_type] || '未知操作'}`);
+      const actionTexts = {
+        link: PortalLocale.t('正在打开外链…', 'Opening link…'),
+        world: PortalLocale.t('正在传送到 ', 'Teleporting to ') + (target_world_name || PortalLocale.t('目标世界', 'destination')) + '…',
+        app: PortalLocale.t('正在拉起应用…', 'Opening app…')
+      };
+      PortalLocale.system(`🚀 ${name}: ${actionTexts[portal_type] || PortalLocale.t('未知操作', 'Unknown action')}`);
     }
   }
 
@@ -7869,7 +7693,7 @@ class World {
     }
     
     // 检查模型缓存中是否存在该模型
-    const cacheKey = `geometry_${worldObject.name}_${worldObject.type}`;
+    const cacheKey = `geometry_${worldObject.model_path || worldObject.id}_${worldObject.type}`;
     try {
       const cachedModel = await this.getFromModelCache(cacheKey);
       if (cachedModel) {
@@ -7912,6 +7736,7 @@ class World {
         this.generatedBuildings.set(worldObject.id, {
           model: buildingGroup,
           data: worldObject,
+          releaseGeometry: window.GeometryBatcher?.retainModel?.(buildingGroup),
           isGeometry: true
         });
         
@@ -8088,6 +7913,7 @@ class World {
       this.generatedBuildings.set(worldObject.id, {
         model: modelClone,
         data: worldObject,
+        releaseGeometry: window.GeometryBatcher?.retainModel?.(modelClone),
         isGeometry: true
       });
 
@@ -8144,7 +7970,7 @@ class World {
       ctx.fillStyle = '#ffffff';
       ctx.font = 'bold 14px Arial';
       ctx.textAlign = 'center';
-      ctx.fillText('⚠️ 模型加载失败', 128, 25);
+      ctx.fillText(PortalLocale.t('⚠️ 模型加载失败', '⚠️ Could not load model'), 128, 25, 246);
       ctx.fillStyle = '#ffcccc';
       ctx.font = '10px Arial';
       ctx.fillText(errorMsg.slice(0, 50), 128, 45);
@@ -8170,6 +7996,10 @@ class World {
    * 添加Three.js生成的模型到场景
    */
   async addThreeJSModel(modelData) {
+    if (!modelData) return;
+    const pending = this._pendingBlocks ||= new Map();
+    const token = {};
+    let runner, sizeTimer;
     try {
       const { id, threejs_code, position_x, position_y, position_z, 
               rotation_x, rotation_y, rotation_z, scale_x, scale_y, scale_z, name } = modelData;
@@ -8188,6 +8018,7 @@ class World {
         return;
       }
 
+      pending.set(id, token);
       // 检查模型缓存中是否存在该模型
       // 使用代码内容的简单 hash 作为缓存键（避免前缀碰撞）
       let cacheKey = 'threejs_';
@@ -8202,6 +8033,7 @@ class World {
       }
       try {
         const cachedModel = await this.getFromModelCache(cacheKey);
+        if (pending.get(id) !== token) return;
         if (cachedModel && modelData.type !== 'threejs_code') {
           console.log('✅ 从缓存加载Three.js模型');
           const modelGroup = cachedModel.clone();
@@ -8285,7 +8117,7 @@ class World {
         if (window.ThreeJSCodeRunner) {
           // 统一使用 ThreeJSCodeRunner：既支持 createGeometry 约定写法，也支持独立 Demo 风格代码
           try {
-            const result = window.ThreeJSCodeRunner.runThreeJSCode(threejs_code, {
+            const result = runner = window.ThreeJSCodeRunner.runThreeJSCode(threejs_code, {
               mode: 'world', THREE: THREE, renderer: this.renderer, camera: this.camera
             });
             if (result.error) {
@@ -8295,10 +8127,6 @@ class World {
             }
             modelGroup = result.object || null;
             onFrame = result.onFrame || null;
-            if (onFrame) {
-              this._threejsBlockFrames = this._threejsBlockFrames || [];
-              this._threejsBlockFrames.push(onFrame);
-            }
           } catch (e) {
             console.error('❌ ThreeJSCodeRunner 运行失败:', e);
           }
@@ -8369,7 +8197,7 @@ class World {
         // 否则微缩模型/超大场景的自动缩放会完全失效（2026-09-24 城堡 0.18m 不可见即此因）
         if (!_sizeNormalizedNow) {
           let _sizeRetry = 0;
-          const _sizeTimer = setInterval(() => {
+          const _sizeTimer = sizeTimer = setInterval(() => {
             _sizeRetry++;
             let renderables = 0;
             modelGroup.traverse((o) => { if (o.isMesh || o.isPoints || o.isLine || o.isSprite || o.isInstancedMesh) renderables++; });
@@ -8416,8 +8244,11 @@ class World {
           model: modelGroup,
           data: modelData,
           onFrame: onFrame,
+          sizeTimer, disposeBlock: runner?.dispose,
           isThreejsGenerated: true // P6：标记为 Three.js 代码生成，卸载时安全释放几何体
         });
+        if (onFrame) (this._threejsBlockFrames ||= []).push(onFrame);
+        runner = sizeTimer = null;
 
         // 添加碰撞体（仅当 has_collision 为 true 时）
         if (modelData.has_collision === true) {
@@ -8450,13 +8281,43 @@ class World {
       }
     } catch (error) {
       console.error('添加Three.js模型失败:', error);
+    } finally {
+      if (pending.get(modelData.id) === token) pending.delete(modelData.id);
+      if (sizeTimer) clearInterval(sizeTimer);
+      runner?.dispose?.();
     }
+  }
+
+  _stopBlock(building) {
+    if (building.isThreejsGenerated) {
+      // 代码块独立加载的图片。跳过共享的画布粒子贴图与场景环境纹理。
+      const images = new Set();
+      building.model.traverse(node => {
+        for (const mat of [].concat(node.material || [])) {
+          for (const key of ['map','alphaMap','normalMap','roughnessMap','metalnessMap','emissiveMap']) {
+            const tex = mat?.[key];
+            if (tex?.image?.tagName === 'IMG' && !tex.userData?.shared) images.add(tex);
+          }
+        }
+      });
+      for (const image of images) image.dispose();
+    }
+    if (building.onFrame) {
+      const idx = this._threejsBlockFrames?.indexOf(building.onFrame);
+      if (idx >= 0) this._threejsBlockFrames.splice(idx, 1);
+      building.onFrame = null;
+    }
+    if (building.sizeTimer) clearInterval(building.sizeTimer);
+    const dispose = building.disposeBlock;
+    building.sizeTimer = building.disposeBlock = null;
+    dispose?.();
   }
 
   /**
    * 移除生成的建筑
    */
   removeGeneratedBuilding(id) {
+    this._pendingBlocks?.delete(id);
     const building = this.generatedBuildings.get(id);
     if (building) {
       this.scene.remove(building.model);
@@ -8466,12 +8327,12 @@ class World {
         this.scene.remove(building.model.userData.label);
       }
       
-      // 清理 Three.js 代码块动画回调
-      if (building.onFrame && this._threejsBlockFrames) {
-        const idx = this._threejsBlockFrames.indexOf(building.onFrame);
-        if (idx !== -1) this._threejsBlockFrames.splice(idx, 1);
-      }
+      this._stopBlock(building);
+      this._releaseModelRig(id, building.model);
+      if (building.isGeometry) window.GeometryBatcher?.unregister(id);
+      building.releaseGeometry?.();
       
+      window.WorldTextureOptimizer?.releaseInstance(building.model);
       this.generatedBuildings.delete(id);
       
       // 移除碰撞对象
@@ -8495,6 +8356,7 @@ class World {
   resume() {
     this._paused = false;
     this._lastAnimTime = performance.now(); // 恢复后首帧 delta 不跳变
+    this._resetFpsSample();
   }
 
   animate() {
@@ -8505,6 +8367,7 @@ class World {
     const now = performance.now();
     const delta = Math.min((now - (this._lastAnimTime || now)), 100);
     this._lastAnimTime = now;
+    if (this.nextMonsterExpiry <= Date.now()) this.expireMonsters(Date.now());
     
     // ===== 鼠标旋转 + 玩家更新（从 main.js gameLoop 移入，消除双 rAF 竞争）=====
     const playerRef = window.player;
@@ -8599,8 +8462,6 @@ class World {
     this.updateParticles(delta);
     this.updatePortals(delta);
     this._updateWeatherParticles(delta);
-    // 【2026-09-05 卡顿治理】灯池跟随位置同步（渲染前执行）
-    if (window.LightPool) window.LightPool.update();
     
     // 技能系统功能暂时禁用，需要初始化SkillSystem
     // // 渲染技能物品
@@ -8619,14 +8480,27 @@ class World {
     //   });
     // }
 
-    // 更新 GLB 角色动画 mixer（每个玩家只更新共享 mixer）
+    // 更新远端位置、木棍人步态和 GLB 角色动画
     {
       const dt = delta / 1000;
-      this.players.forEach((pd) => {
+      this.players.forEach((pd, id) => {
+        const motion = pd.remoteMotion;
+        if (motion && now >= motion.start) {
+          const t = Math.min(1, Math.max(0, (now - motion.start) / (1000 / 15)));
+          const deltaYaw = (motion.rotation ?? motion.yaw) - motion.yaw;
+          const yaw = motion.yaw + t * Math.atan2(Math.sin(deltaYaw), Math.cos(deltaYaw));
+          this.updatePlayerPosition(id, motion.from.clone().lerp(motion.to, t), false, motion.animMode, yaw);
+          if (t === 1) pd.remoteMotion = null;
+        }
         const ud = pd.group?.userData;
         if (!ud) return;
         // 【休眠】远程角色超距（>80m）时冻结动画/骨骼物理（entitySleepManager.js）
         if (window.EntitySleepManager && window.EntitySleepManager.isSleeping(pd)) return;
+        const rig = ud.isPlaceholder ? ud.glbModel?.userData : ud;
+        if (rig?.movingUntil) {
+          if (now >= rig.movingUntil) rig.movingUntil = 0;
+          this.updateBlockGait(rig, !!rig.movingUntil, rig.running, dt * 60);
+        }
         // 内置 glbMixer（模型自带动画时存在）
         if (ud.glbMixer) ud.glbMixer.update(dt);
         // 共享动画 mixer（所有独立动画 GLB 共用，绑定在角色模型上）
@@ -8635,26 +8509,13 @@ class World {
         if (ud.bonePhysics && typeof ud.bonePhysics.update === 'function') {
           ud.bonePhysics.update(dt);
         }
+        if (ud.saberVisual && ud.weaponGroup.parent) this._updatePlayerSaber(pd.group, now);
       });
     }
-
-    // 光剑脉动动画（每4帧执行一次）
-    if (this.frameCount % 4 === 0) {
-      const now = performance.now();
-      this.players.forEach((playerData, charId) => {
-        const ud = playerData.group?.userData;
-        if (!ud || !ud.swordBlade) return;
-        const wCfg = ud.weaponConfig || {};
-        const baseGlow = wCfg.glow_intensity ?? 0.8;
-        const pulse = 0.85 + Math.sin(now / 500) * 0.15;
-        ud.swordBlade.material.emissiveIntensity = baseGlow * pulse;
-        // 粒子动画（base层 + skill叠加层各自更新）
-        if (ud.swordParticles)      this._animateSwordParticles(ud.swordParticles, now);
-        if (ud.swordParticlesSkill) this._animateSwordParticles(ud.swordParticlesSkill, now);
-      });
-    }
+    // 与拖尾使用同一帧的骨骼变换，避免高速挥击时点光滞后一帧。
+    window.LightPool?.update();
     
-    // FPS 监控（仅统计，不调整质量）
+    // 每秒用实际经过时间计算帧率，主世界分辨率和加载策略共用采样。
     // ⚠️ 不要再用 frameCount 算 FPS 并每秒清零：它同时被 11 处 `frameCount % N === 0`
     //    用作帧节流（N 最大到 600）。一旦每秒归零，计数器永远只在 0~60 之间循环，
     //    `% 120 / % 300 / % 600` 就只在归零那一帧成立 → 设计上「每 10 秒一次」的
@@ -8664,10 +8525,16 @@ class World {
     // 注意：frameCount 仍由此处统一自增，updatePerformanceMonitor 中只读不写
     this.frameCount++;
     this._fpsCounter++;
-    if (now - this.lastFPSCheck >= 1000) {
-      this.currentFPS = this._fpsCounter;
+    const sampleMs = now - this.lastFPSCheck;
+    if (sampleMs >= 1000) {
+      const fps = this._fpsCounter * 1000 / sampleMs;
       this._fpsCounter = 0;
       this.lastFPSCheck = now;
+      if (sampleMs > 1500 || document.hidden) this._resetFpsSample();
+      else {
+        this.currentFPS = Math.round(fps);
+        this.adjustQuality(fps, now);
+      }
     }
 
     // 媒体对象更新（视频距离检测，每60帧执行一次）
@@ -8690,7 +8557,7 @@ class World {
       }
     }
 
-    // 直接渲染（无额外操作）
+    this.monsterField?.update(this.monsters, this.camera, now);
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -8709,39 +8576,46 @@ class World {
     }
   }
   
-  adjustQuality() {
-    const targetFPS = CONFIG.TARGET_FPS || 60;
-    const pixelRatio = this.renderer.getPixelRatio();
-    const isUltrawide = (window.innerWidth / window.innerHeight) > 2.0;
-    
-    // 平衡策略：清晰度优先，但保证流畅
-    const minRatio = isUltrawide ? 0.75 : 1.0; // 带鱼屏最低0.75（保证清晰）
-    const maxRatio = isUltrawide ? 1.5 : (CONFIG.MAX_PIXEL_RATIO || 1.8);
-    
-    // FPS 低于45，适度降低渲染质量
-    if (this.currentFPS < 45 && pixelRatio > minRatio) {
-      const newRatio = Math.max(pixelRatio - 0.15, minRatio);
-      this.renderer.setPixelRatio(newRatio);
-      console.log(`⚡ 自适应降质：像素比 ${pixelRatio.toFixed(2)} → ${newRatio.toFixed(2)}`);
-      
-      // 降低阴影更新频率
-      if (this.shadowUpdateInterval < 5) {
-        this.shadowUpdateInterval++;
-        // 降低阴影更新频率（静默）
+  // 只调整主世界的内部分辨率，不改变模型、阴影、交互坐标或帧率上限。
+  adjustQuality(fps, now) {
+    const s = this._resolution;
+    if (s.dpr !== (window.devicePixelRatio || 1)) return this.onWindowResize();
+    if (this.isLoadingBuildings || window.LoadingMask?.isVisible?.() || window.__renderCost?.__installed) {
+      s.ignoreUntil = now + 3000;
+      s.fast = s.slow = 0;
+      return;
+    }
+    if (now < s.ignoreUntil || s.min === s.max) return;
+    const current = this.renderer.getPixelRatio();
+    const target = CONFIG.TARGET_FPS;
+    let next = current;
+
+    // 低于 1 倍只做有收益的降采样。锁帧、CPU 瓶颈等场景若没有改善，恢复清晰度。
+    if (s.probe) {
+      s.probe.total += fps;
+      if (++s.probe.count < 3) return;
+      if (s.probe.total / 3 < s.probe.before * 1.1) {
+        next = s.base;
+        s.retryLow = now + 60000;
+      }
+      s.probe = null;
+    } else {
+      s.fast = fps >= target * 0.95 ? s.fast + 1 : 0;
+      s.slow = fps < target * (current > s.base ? 0.8 : 0.7) ? s.slow + 1 : 0;
+      s.slowTotal = s.slow > 1 ? s.slowTotal + fps : fps;
+      if (s.slow >= 2 && current > s.base) {
+        next = Math.max(s.base, current - 0.25);
+      } else if (s.slow >= 3 && current === s.base && current > s.min && now >= s.retryLow) {
+        s.probe = { before: s.slowTotal / s.slow, total: 0, count: 0 };
+        next = s.min;
+      } else if (s.fast >= 5 && current < s.max && now >= s.nextUp) {
+        next = Math.min(s.max, current + 0.25);
       }
     }
-    // FPS 稳定高于58，可以尝试提升质量
-    else if (this.currentFPS > 58 && pixelRatio < maxRatio) {
-      const newRatio = Math.min(pixelRatio + 0.1, maxRatio);
-      this.renderer.setPixelRatio(newRatio);
-      console.log(`✨ 自适应提质：像素比 ${pixelRatio.toFixed(2)} → ${newRatio.toFixed(2)}`);
-      
-      // 提升阴影更新频率（但保持至少每2帧更新）
-      if (this.shadowUpdateInterval > 2 && this.currentFPS > 58) {
-        this.shadowUpdateInterval--;
-        // 提升阴影更新频率（静默）
-      }
-    }
+    if (next === current) return;
+    this.renderer.setPixelRatio(next);
+    s.fast = s.slow = 0;
+    if (next < current) s.nextUp = now + 20000;
   }
 
   getCamera() {
@@ -8752,181 +8626,182 @@ class World {
     return this.scene;
   }
   
-  // 粒子配置表
-  _particleConfig(type) {
-    const cfgs = {
-      spark:     { count:20, color:0xffffaa, size:0.03, speed:0.06, spread:0.08, life:30 },
-      fire:      { count:30, color:0xff5500, size:0.05, speed:0.05, spread:0.06, life:25 },
-      ice:       { count:25, color:0xaaddff, size:0.03, speed:0.03, spread:0.05, life:40 },
-      lightning: { count:15, color:0xffff44, size:0.04, speed:0.08, spread:0.10, life:15 },
-      dark:      { count:20, color:0x8800cc, size:0.05, speed:0.03, spread:0.07, life:50 },
-      holy:      { count:25, color:0xffffcc, size:0.04, speed:0.04, spread:0.06, life:35 },
-      poison:    { count:20, color:0x44cc44, size:0.04, speed:0.03, spread:0.06, life:45 },
-    };
-    return cfgs[type] || null;
-  }
-
-  _createSwordParticles(type, bladeLen = 0.8) {
-    const cfg = this._particleConfig(type);
-    if (!cfg) return null;
-    const group = new THREE.Group();
-    group.userData.particleType = type;
-    group.userData.particles = [];
-    for (let i = 0; i < cfg.count; i++) {
-      const geo = new THREE.SphereGeometry(cfg.size * (0.5 + Math.random() * 0.5), 4, 4);
-      const mat = new THREE.MeshBasicMaterial({ color: cfg.color, transparent: true, opacity: 0.8 });
-      const p = new THREE.Mesh(geo, mat);
-      p.userData.life = Math.floor(Math.random() * cfg.life);
-      p.userData.maxLife = cfg.life;
-      p.userData.vx = (Math.random() - 0.5) * cfg.spread;
-      p.userData.vy = (Math.random() - 0.5) * cfg.speed + cfg.speed * 0.5;
-      p.userData.vz = (Math.random() - 0.5) * cfg.spread;
-      p.position.set(
-        (Math.random() - 0.5) * 0.08,
-        (Math.random() - 0.5) * bladeLen * 0.5,
-        (Math.random() - 0.5) * 0.08
-      );
-      group.add(p);
-      group.userData.particles.push(p);
-    }
-    group.userData.bladeLen = bladeLen;
-    group.userData.cfg = cfg;
-    return group;
-  }
-
-  _animateSwordParticles(group, now) {
-    if (!group || !group.userData.particles) return;
-    const cfg = group.userData.cfg;
-    const bladeLen = group.userData.bladeLen || 0.8;
-    group.userData.particles.forEach(p => {
-      p.userData.life++;
-      const t = p.userData.life / p.userData.maxLife;
-      p.material.opacity = 0.8 * (1 - t);
-      p.position.x += p.userData.vx;
-      p.position.y += p.userData.vy;
-      p.position.z += p.userData.vz;
-      if (p.userData.life >= p.userData.maxLife) {
-        // 重置粒子
-        p.userData.life = 0;
-        p.material.opacity = 0.8;
-        p.position.set(
-          (Math.random() - 0.5) * 0.08,
-          (Math.random() - 0.5) * bladeLen * 0.5,
-          (Math.random() - 0.5) * 0.08
-        );
-        p.userData.vx = (Math.random() - 0.5) * cfg.spread;
-        p.userData.vy = (Math.random() - 0.5) * cfg.speed + cfg.speed * 0.5;
-        p.userData.vz = (Math.random() - 0.5) * cfg.spread;
+  // 模型初始化和换装均走同一个挂点。只在模型缩放、校准完成后再挂入武器，
+  // 否则长剑会参与角色包围盒计算，导致手持者身高发生变化。
+  _mountPlayerWeapon(group) {
+    const ud = group.userData;
+    const weapon = ud.weaponGroup;
+    if (!weapon) return;
+    weapon.rotation.set(0, 0, 0);
+    weapon.scale.setScalar(1);
+    if (ud.rightElbow) {
+      ud.rightElbow.add(weapon);
+      if (ud.saberVisual) {
+        // 方块人朝向 +Z，握柄中心在武器局部 +Z 0.1 处。
+        weapon.rotation.y = Math.PI;
+        weapon.position.set(0, -0.45, 0.1);
+      } else {
+        weapon.position.set(0, -0.3, 0.1);
       }
+      return;
+    }
+
+    if (!ud.isGlbLoaded) return;
+    const hand = ud.weaponHand;
+    const name = ud.boneMap?.rightHand || hand?.boneName;
+    let bone;
+    if (name && !ud.isPlaceholder) {
+      ud.glbModel.traverse(node => {
+        if (bone) return;
+        if (node.isBone && node.name === name) bone = node;
+        else if (node.skeleton) bone = node.skeleton.getBoneByName(name);
+      });
+    }
+    if (!bone) {
+      // 无骨骼或旧模板映射失效，沿用右手侧兜底位置。
+      group.add(weapon);
+      weapon.position.set(0.38, 0.8, 0.1);
+      return;
+    }
+
+    bone.add(weapon);
+    const pos = hand?.position;
+    const rot = hand?.rotation;
+    weapon.position.set(pos?.x ?? 0, pos?.y ?? 0, pos?.z ?? 0);
+    weapon.rotation.set(
+      THREE.MathUtils.degToRad(rot?.x ?? 0),
+      THREE.MathUtils.degToRad(rot?.y ?? 0),
+      THREE.MathUtils.degToRad(rot?.z ?? 0)
+    );
+    if (ud.saberVisual) window.SaberVisual.fitSocket(ud.saberVisual.group, weapon);
+  }
+
+  _releasePlayerWeapon(ud) {
+    clearTimeout(ud._fxTimer);
+    ud._fxTimer = null;
+    ud.saberSkillGlow = null;
+    if (ud.saberSwingStart != null && ud.rightArm) {
+      ud.rightArm.rotation.x = ud.rightElbow.rotation.x = 0;
+    }
+    ud.saberSwingStart = null;
+    const weapon = ud.weaponGroup;
+    if (weapon) {
+      // 灯池可将同一盏灯转租他人，释放时只按挂载对象匹配。
+      if (ud.saberVisual) window.LightPool?.release(ud.saberVisual.group);
+      ud.saberFX?.dispose();
+      ud.saberVisual?.dispose();
+      ud.releaseWeaponModel?.();
+      weapon.removeFromParent();
+    }
+    ud.weaponGroup = ud.laserSword = ud.weaponConfig = null;
+    ud.saberFX = ud.saberVisual = ud.releaseWeaponModel = null;
+    ud.swordBlade = ud.swordGlow = ud.swordLight = null;
+  }
+
+  updatePlayerWeaponConfig(characterId, config) {
+    const group = this.players.get(characterId)?.group;
+    if (!group) return;
+    const ud = group.userData;
+    this._releasePlayerWeapon(ud);
+    if (!config || typeof config !== 'object' || Array.isArray(config) || !Object.keys(config).length) return;
+
+    const cfg = ud.weaponConfig = { ...config };
+    const weapon = ud.weaponGroup = ud.laserSword = new THREE.Group();
+    const buildSaber = () => {
+      if (!window.SaberVisual || ud.weaponGroup !== weapon) return;
+      cfg.blade_length = THREE.MathUtils.clamp(Number(cfg.blade_length) || 0.8, 0.3, 2);
+      const visual = ud.saberVisual = window.SaberVisual.create(THREE, cfg);
+      weapon.add(visual.group);
+      ud.swordBlade = visual.blade;
+      ud.swordGlow = visual.glow;
+      this._mountPlayerWeapon(group);
+      ud.saberFX = window.SaberFX?.create(THREE, visual.group, cfg);
+
+      const intensity = THREE.MathUtils.clamp(Number(cfg.point_light_intensity ?? 1.5) || 0, 0, 3);
+      if (intensity <= 0) return;
+      const color = new THREE.Color(cfg.blade_color ?? 0x00ffff).getHex();
+      const z = -(0.1 + cfg.blade_length / 2);
+      const pool = window.LightPool;
+      const stats = pool?.stats();
+      // 满池时只保留剑身自发光，避免新玩家入场抢走传送门、其他玩家的灯。
+      if (stats && stats.inUse >= stats.size) return;
+      ud.swordLight = pool?.acquire(visual.group, { color, intensity, distance: 3, anchorPos: { z } });
+      if (!ud.swordLight) {
+        ud.swordLight = new THREE.PointLight(color, intensity, 3);
+        ud.swordLight.position.z = z;
+        visual.group.add(ud.swordLight);
+      }
+    };
+
+    if (!cfg.glb_url) {
+      buildSaber();
+      return;
+    }
+    this._mountPlayerWeapon(group);
+    const url = window.fixAssetProtocol ? window.fixAssetProtocol(cfg.glb_url) : cfg.glb_url;
+    const loader = new THREE.GLTFLoader();
+    loader.setDRACOLoader(this.dracoLoader);
+    loader.load(url, ({ scene }) => {
+      // 换装或离开后，延迟到达的资源不再属于当前武器。
+      if (ud.weaponGroup !== weapon) {
+        this._ownResources(scene)();
+        return;
+      }
+      ud.releaseWeaponModel = this._ownResources(scene);
+      scene.scale.setScalar(Number(cfg.size) || 1);
+      weapon.add(scene);
+    }, undefined, err => {
+      if (ud.weaponGroup !== weapon) return;
+      console.warn('[weapon] GLB 武器加载失败，改用内置光剑', err.message);
+      buildSaber();
     });
   }
 
-  // 技能触发：临时切换光剑外观，duration ms 后自动还原
-  // 改造：粒子双层架构（base层常驻，skill层独立叠加，互不干扰）
-  triggerSkillWeaponFx(characterId, skillFx) {
-    const playerData = this.players.get(characterId);
-    if (!playerData) return;
-    const ud = playerData.group?.userData;
-    if (!ud || !ud.swordBlade) return;
+  _updatePlayerSaber(group, now) {
+    const ud = group.userData;
+    const detail = group.position.distanceToSquared(this.camera.position) < 24 * 24;
+    if (!detail && this.frameCount % 4 !== 0 && ud.saberSwingStart == null) return;
 
-    const duration   = parseInt(skillFx.fx_duration) || 2000;
-    const fxColor    = skillFx.fx_blade_color;
-    const fxGlow     = skillFx.fx_glow_intensity;
-    const fxParticle = skillFx.fx_particle_type;
-    const wCfg       = ud.weaponConfig || {};
-
-    // 切换剑刃颜色（临时）
-    if (fxColor) {
-      const c = parseInt(fxColor.replace('#',''), 16);
-      ud.swordBlade.material.color.setHex(c);
-      ud.swordBlade.material.emissive.setHex(c);
-      if (ud.swordGlow) ud.swordGlow.material.color.setHex(c);
-      if (ud.swordLight) ud.swordLight.color.setHex(c);
-    }
-    if (fxGlow != null) {
-      ud.swordBlade.material.emissiveIntensity = parseFloat(fxGlow);
+    // 普攻、七段连击与技能分别来自点击、战斗状态机、技能管理器。
+    const mode = ud.currentAnimMode;
+    let swinging = mode?.startsWith('attack') && ud.animActions?.[mode]?.isRunning();
+    if (ud.saberSwingStart != null && ud.rightArm) {
+      // 方块人没有动作文件，沿用肘部握点，肩肘先蓄力再挥下。
+      const t = Math.min(1, Math.max(0, (now - ud.saberSwingStart) / 620));
+      const lift = Math.sin(Math.PI * t);
+      const cut = Math.sin(2 * Math.PI * t);
+      ud.rightArm.rotation.x = -0.56 * lift - 0.7 * cut;
+      ud.rightElbow.rotation.x = -0.36 * lift - 0.3 * cut;
+      swinging = t > 0.2 && t < 0.8;
+      if (t === 1) ud.saberSwingStart = null;
     }
 
-    // 【双层粒子】skill层：独立叠加，不影响 base层(swordParticles)
-    if (fxParticle && fxParticle !== 'none') {
-      // 移除上一个技能粒子层（如果还在）
-      if (ud.swordParticlesSkill) {
-        ud.laserSword.remove(ud.swordParticlesSkill);
-        ud.swordParticlesSkill = null;
-      }
-      const bladeLen = wCfg.blade_length ?? 0.8;
-      const skillParticles = this._createSwordParticles(fxParticle, bladeLen);
-      if (skillParticles) {
-        skillParticles.position.y = 0.3 + bladeLen / 2;
-        ud.laserSword.add(skillParticles);
-        ud.swordParticlesSkill = skillParticles;  // skill层单独存储
-      }
-    }
-
-    // 到期：只还原颜色和skill层粒子，base层(swordParticles)保持不变
-    clearTimeout(ud._fxTimer);
-    ud._fxTimer = setTimeout(() => {
-      const origColor = wCfg.blade_color ? parseInt(wCfg.blade_color.replace('#',''), 16) : 0x00ffff;
-      const origGlow  = wCfg.glow_intensity ?? 0.8;
-      // 还原颜色
-      ud.swordBlade.material.color.setHex(origColor);
-      ud.swordBlade.material.emissive.setHex(origColor);
-      if (ud.swordGlow) ud.swordGlow.material.color.setHex(origColor);
-      if (ud.swordLight) ud.swordLight.color.setHex(origColor);
-      ud.swordBlade.material.emissiveIntensity = origGlow;
-      // 仅移除 skill层粒子，base层完整保留
-      if (ud.swordParticlesSkill) {
-        ud.laserSword.remove(ud.swordParticlesSkill);
-        ud.swordParticlesSkill = null;
-      }
-    }, duration);
+    const seconds = now / 1000;
+    ud.saberVisual.update(seconds, ud.saberSkillGlow ?? ud.weaponConfig.glow_intensity);
+    ud.saberFX?.update(seconds, !!swinging, detail);
   }
 
-  // 实时更新角色武器配置（服务器数据回来后调用，刷新内置激光剑颜色+粒子）
-  updatePlayerWeaponConfig(characterId, weaponConfig) {
-    const playerData = this.players.get(characterId);
-    if (!playerData) return;
-    const ud = playerData.group?.userData;
-    if (!ud) return;
-    // 保存新的武器配置
-    ud.weaponConfig = weaponConfig;
-    const cfg = weaponConfig || {};
-    // 若是内置激光剑（有 swordBlade），直接更新颜色
-    if (ud.swordBlade) {
-      const color = cfg.blade_color ? parseInt(cfg.blade_color.replace('#',''), 16) : 0x00ffff;
-      const glow  = cfg.glow_intensity ?? 0.8;
-      ud.swordBlade.material.color.setHex(color);
-      ud.swordBlade.material.emissive.setHex(color);
-      ud.swordBlade.material.emissiveIntensity = glow;
-      if (ud.swordGlow) ud.swordGlow.material.color.setHex(color);
-      if (ud.swordLight) {
-        ud.swordLight.color.setHex(color);
-        ud.swordLight.intensity = cfg.point_light_intensity ?? 1.5;
+  // 技能仅临时覆盖发光、配色及技能粒子，常态层与武器配置不变。
+  triggerSkillWeaponFx(characterId, skillFx) {
+    const ud = this.players.get(characterId)?.group.userData;
+    if (!ud?.saberVisual || !skillFx) return;
+    clearTimeout(ud._fxTimer);
+    const apply = fx => {
+      const color = fx?.fx_blade_color ?? ud.weaponConfig.blade_color ?? 0x00ffff;
+      ud.saberSkillGlow = fx?.fx_glow_intensity ?? null;
+      ud.saberVisual.setColor(color);
+      ud.saberVisual.update(performance.now() / 1000, ud.saberSkillGlow ?? ud.weaponConfig.glow_intensity);
+      ud.saberFX?.setSkill(fx?.fx_particle_type ?? null, fx?.fx_blade_color ?? null);
+      const light = ud.swordLight;
+      if (light && (!light.__poolLight || window.LightPool?.owns?.(ud.saberVisual.group, light))) {
+        light.color.set(color);
       }
-      console.log(`⚔️ [weapon] 武器颜色已更新 #${color.toString(16).padStart(6,'0')} (${cfg.blade_color})`);
-    }
-    // 更新 base 层粒子（支持类型切换：先移除旧的，再创建新的）
-    const ptType = cfg.particle_type || 'none';
-    const blLen  = cfg.blade_length ?? 0.8;
-    const oldPtType = ud.swordParticles?.userData?.particleType || 'none';
-    if (ud.laserSword && ptType !== oldPtType) {
-      // 移除旧粒子
-      if (ud.swordParticles) {
-        ud.laserSword.remove(ud.swordParticles);
-        ud.swordParticles = null;
-        console.log(`✨ [weapon] 移除旧粒子: ${oldPtType}`);
-      }
-      // 创建新粒子
-      if (ptType !== 'none') {
-        const newP = this._createSwordParticles(ptType, blLen);
-        if (newP) {
-          newP.position.z = -(0.15 + blLen / 2);
-          ud.laserSword.add(newP);
-          ud.swordParticles = newP;
-          console.log(`✨ [weapon] 武器粒子特效已更新: ${ptType}`);
-        }
-      }
-    }
+    };
+    apply(skillFx);
+    ud._fxTimer = setTimeout(() => {
+      ud._fxTimer = null;
+      apply(null);
+    }, Number(skillFx.fx_duration) || 2000);
   }
 
   // 触发角色砍杀动作（传奇世界风格 - 三连击）
@@ -8949,16 +8824,17 @@ class World {
     // 使用动画系统播放普攻动画（会触发 attack1 音效）
     this._switchPlayerAnim(characterId, 'attack1');
     
-    // ── 播放武器挥砍音效 ──
-    if (typeof soundManager !== 'undefined' && soundManager.playWeaponSound) {
+    // 新版已由出手事件播放一次，旧页面才使用额外的武器挥砍。
+    if (!window.CharacterFoley && typeof soundManager !== 'undefined' && soundManager.playWeaponSound) {
       soundManager.playWeaponSound('swing');
     }
     
     // 攻击动画结束后重置状态
-    setTimeout(() => {
+    userData.saberAttackTimer = setTimeout(() => {
+      userData.saberAttackTimer = null;
       userData.isAttacking = false;
-      // 恢复待机状态
-      this._switchPlayerAnim(characterId, 'idle');
+      // 若已被其他动作打断，不要用过时的计时器覆盖当前动作。
+      if (userData.currentAnimMode === 'attack1') this._switchPlayerAnim(characterId, 'idle');
     }, 1000); // 假设普攻动画时长为1秒
   }
   

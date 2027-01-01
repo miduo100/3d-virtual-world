@@ -45,19 +45,8 @@ CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires_at ON admin_sessions(expir
 CREATE INDEX IF NOT EXISTS idx_admin_action_logs_admin_user_id ON admin_action_logs(admin_user_id);
 CREATE INDEX IF NOT EXISTS idx_admin_action_logs_created_at ON admin_action_logs(created_at);
 
--- 5. 插入默认管理员账号
--- 默认账号: admin
--- 默认密码: admin123456
--- 密码哈希使用 bcryptjs，轮数为10
--- 注意：下面的哈希值需要在运行初始化脚本时生成
--- 临时使用的哈希（密码：admin123456）
-INSERT INTO admin_users (username, password_hash, email, full_name)
-VALUES (
-  'admin',
-  '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy',  -- admin123456
-  'admin@virtualworld.com',
-  '系统管理员'
-) ON CONFLICT (username) DO NOTHING;
+-- 5. 历史脚本，程序不会自动执行（建表和种子以 database/ 目录为准）。
+-- 本发行版不设默认密码：请用 npm run init-admin 生成一次性随机密码。
 
 -- 6. 验证插入
 SELECT id, username, email, full_name, is_active, created_at 
@@ -68,10 +57,5 @@ WHERE username = 'admin';
 -- 初始化完成
 -- ====================================
 
--- 默认管理员登录信息：
--- 用户名：admin
--- 密码：admin123456
--- 
--- ⚠️ 重要：请在首次登录后立即修改密码！
---
--- 登录地址：http://localhost:3000/admin_login.html
+-- 管理员密码由 npm run init-admin 随机生成并打印在终端，
+-- 本脚本不包含任何默认口令。登录地址：http://localhost:3002/admin_login.html

@@ -12,7 +12,9 @@
     "init-admin": "node src/init_admin_users.js",
     "init-ai-scenes": "node src/init_ai_scenes_db.js",
     "sync:samples": "node scripts/syncAgentSamples.js",
-    "check:samples": "node scripts/syncAgentSamples.js --check"
+    "check:samples": "node scripts/syncAgentSamples.js --check",
+    "check:i18n": "node scripts/check-bilingual.js",
+    "test:i18n": "npm run check:i18n && node --test scripts/test-world-language.js scripts/test-language-preferences.js scripts/test-portal-localization.js scripts/test-translation-panel.js scripts/test-translation-routes.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1135.0",
@@ -33,6 +35,7 @@
     "express": "^4.18.2",
     "gltfpack": "^0.24.0",
     "image-size": "^1.2.1",
+    "ipaddr.js": "1.9.1",
     "jsonwebtoken": "^9.0.3",
     "lucide-react": "^0.294.0",
     "multer": "^2.1.1",

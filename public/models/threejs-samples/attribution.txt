@@ -1,0 +1,42 @@
+Three.js 代码库示例模型来源与署名
+
+Fox.glb  ·  狐狸思考
+来源 https://z2586300277.github.io/3d-file-server/files/model/Fox.glb
+文件内注明的许可为 CC BY 4.0（https://creativecommons.org/licenses/by/4.0/）。
+按模型内的版权信息署名
+  PixelMannen  https://opengameart.org/content/fox-and-shiba
+  @tomkranis  https://sketchfab.com/3d-models/low-poly-fox-by-pixelmannen-animated-371dea88d7e04a76af5763f2a36866bc
+  @AsoboStudio 和 @scurest  https://github.com/KhronosGroup/glTF-Sample-Models/pull/150#issuecomment-406300118
+本地副本与来源文件完全一致。
+
+modern_city.glb  ·  一个小区
+原作 Modern City Block，作者 akselmot（https://sketchfab.com/akselmot）
+原作页面 https://sketchfab.com/3d-models/modern-city-block-c80dba249d9547cbb48d00828d23cfa7
+来源 https://z2586300277.github.io/3d-file-server/models/modern_city.glb
+文件内注明的许可为 CC BY 4.0（https://creativecommons.org/licenses/by/4.0/）。
+来源文件由 glTF-Transform v4.0.2 生成。本地副本使用 draco3d 和
+glTF-Transform v4.5.1 解码 Draco 几何并重新封装为 GLB，移除了对
+KHR_draco_mesh_compression 的依赖。保留原模型的署名、许可、节点、材质与 WebP 贴图。
+
+zhanguan.glb  ·  展台
+来源 https://z2586300277.github.io/3d-file-server/models/glb/zhanguan.glb
+本地副本与来源文件完全一致。文件未提供独立的作者署名或许可声明。
+上述两份模型的 CC BY 4.0 许可不适用于此文件。公开发布、再分发或商用前请向权利人确认授权。
+
+rac_advanced_sample_project.glb  ·  教学楼
+示例页面 https://threejs.org/examples/webgl_loader_ifc.html
+来源 https://threejs.org/examples/models/ifc/rac_advanced_sample_project.ifc
+使用 web-ifc 0.0.77 和 glTF-Transform 将 IFC2X3 示例转为静态 GLB。
+沿用示例的原点和比例，将构件变换和颜色烘焙至顶点，按透明度分组后再分区。
+合并重复顶点，以 16 位位置和 8 位法线量化网格，并保留易折叠细节的原始精度。
+IFC 文件未注明模型作者或单独的模型使用许可。公开发布、再分发或商用前请向权利人确认授权。
+
+textures/  ·  飞线、狐狸思考、草地、光柱、代码云
+以下贴图按代码库已有引用原样保存。来源目录为 https://z2586300277.github.io/3d-file-server/
+  threeExamples/application/flyLine/point.png
+  images/drei/roughness.jpg
+  images/drei/normal.jpg
+  threeExamples/shader/cloud.jpg
+  images/channels/lightMap.png
+  threeExamples/application/codeCloud/1.png 至 9.png
+未核实贴图的单独使用许可，公开发布、再分发或商用前请确认授权。

@@ -1,0 +1,11 @@
+.od-detail .ul-preview {display:grid;place-items:center;inset:46px 6px 34px;color:#536782;font-size:13px;text-align:center;grid-template:minmax(0,1fr)/minmax(0,1fr)}
+.od-detail .ul-preview img {width:100%;height:100%;object-fit:contain;mix-blend-mode:multiply}
+.od-detail .ul-preview canvas {min-height:0;min-width:0}
+.od-detail .ul-variants {top:10px}
+.od-detail .ul-facts dl+p {margin-top:8px;padding-bottom:0}
+.od-detail .ul-facts dd {overflow-wrap:anywhere}
+.od-detail footer {flex-wrap:wrap}
+@media(max-width:620px){
+  .od-detail footer {gap:6px;padding:10px}
+  .od-detail footer button {font-size:12px;padding:6px 9px}
+}

@@ -156,27 +156,29 @@ class GeometryRenderer {
    */
   static renderFromComponents(components, THREE) {
     const group = new THREE.Group();
+    // Per-model lifetime. Leaves and stems usually differ only in their transforms.
+    const shapes = new Map();
+    function shared(Shape, ...dims) {
+      if (!shapes.has(Shape)) shapes.set(Shape, new Map());
+      const bySize = shapes.get(Shape);
+      const key = dims.join(',');
+      if (!bySize.has(key)) bySize.set(key, new Shape(...dims));
+      return bySize.get(key);
+    }
 
     for (const comp of components) {
       let geometry;
 
       switch (comp.type) {
         case 'box':
-          geometry = new THREE.BoxGeometry(
-            comp.width || 1,
-            comp.height || 1,
-            comp.depth || 1
-          );
+          geometry = shared(THREE.BoxGeometry, 1, 1, 1);
           break;
         case 'sphere':
-          geometry = new THREE.SphereGeometry(
-            comp.radius || 1,
-            comp.widthSegments || 12,
-            comp.heightSegments || 8
-          );
+          geometry = shared(THREE.SphereGeometry, comp.radius || 1,
+            comp.widthSegments || 12, comp.heightSegments || 8);
           break;
         case 'cylinder':
-          geometry = new THREE.CylinderGeometry(
+          geometry = shared(THREE.CylinderGeometry,
             comp.radiusTop !== undefined ? comp.radiusTop : comp.radius || 1,
             comp.radiusBottom !== undefined ? comp.radiusBottom : comp.radius || 1,
             comp.height || 1,
@@ -189,20 +191,16 @@ class GeometryRenderer {
             const rBottom = comp.radiusBottom !== undefined ? comp.radiusBottom : (comp.radius || 1);
             const rTop = comp.radiusTop !== undefined ? comp.radiusTop : 0;
             if (rTop > 0) {
-              geometry = new THREE.CylinderGeometry(rTop, rBottom, comp.height || 2, comp.radialSegments || 8);
+              geometry = shared(THREE.CylinderGeometry, rTop, rBottom, comp.height || 2, comp.radialSegments || 8);
             } else {
-              geometry = new THREE.ConeGeometry(rBottom, comp.height || 2, comp.radialSegments || 8);
+              geometry = shared(THREE.ConeGeometry, rBottom, comp.height || 2, comp.radialSegments || 8);
             }
           }
           break;
         case 'torus':
           // Phase 5（P4-12）：well 模板的井口（旧实现静默丢弃）
-          geometry = new THREE.TorusGeometry(
-            comp.radius || 1,
-            comp.tube || 0.4,
-            comp.radialSegments || 16,
-            comp.tubularSegments || 32
-          );
+          geometry = shared(THREE.TorusGeometry, comp.radius || 1, comp.tube || 0.4,
+            comp.radialSegments || 16, comp.tubularSegments || 32);
           break;
         default:
           console.warn('⚠️ renderFromComponents 未知类型:', comp.type);
@@ -238,6 +236,11 @@ class GeometryRenderer {
           comp.scale.y || 1,
           comp.scale.z || 1
         );
+      }
+      if (comp.type === 'box') {
+        mesh.scale.x *= comp.width || 1;
+        mesh.scale.y *= comp.height || 1;
+        mesh.scale.z *= comp.depth || 1;
       }
 
       mesh.castShadow = true;

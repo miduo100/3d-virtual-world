@@ -1,0 +1,139 @@
+/* 主世界玩法。入口的位置与外观由 UI 控件管理接管。 */
+#wi-fab {
+  position: fixed; top: 70px; right: 14px; z-index: 880;
+  background: rgba(10,20,35,.85); color: #cfe8ff;
+  border: 1px solid #78b4ff66; border-radius: 20px; padding: 6px 12px;
+  cursor: pointer; font-size: 12px;
+}
+
+#wi-panel, #wi-tracker, #wi-prompt, #wi-toast {
+  --wi-accent: #7ae6d7;
+  --wi-soft: #a9bfd1;
+  position: fixed;
+  color: #edf8ff;
+  background: rgba(11,26,40,.97);
+  border: 1px solid #72beda65;
+  border-radius: 15px;
+  box-shadow: 0 12px 36px #020b1666;
+  font: 14px/1.55 "Segoe UI", "Microsoft YaHei", sans-serif;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+#wi-panel[hidden], #wi-panel [hidden], #wi-tracker[hidden], #wi-prompt[hidden], #wi-toast[hidden] { display: none; }
+#wi-panel {
+  display: flex;
+  flex-direction: column;
+  z-index: 2100;
+  overflow: hidden;
+}
+#wi-panel header, #wi-panel .wi-head, #wi-panel .wi-guide {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+#wi-panel header { padding: 9px 10px 4px 17px; }
+#wi-panel h2 { font-size: 18px; }
+#wi-panel h3 { font-size: 13px; color: var(--wi-soft); margin: 16px 3px 7px; }
+#wi-panel h3:first-child { margin-top: 0; }
+#wi-panel h3 span { font-weight: 400; color: var(--wi-accent); margin-left: 3px; }
+#wi-panel h4 { font-size: 16px; line-height: 1.4; }
+#wi-panel button, #wi-tracker button {
+  min-height: 34px;
+  background: var(--wi-accent); color: #08212a;
+  border: none; border-radius: 9px;
+  padding: 6px 14px;
+  font-size: 13px; line-height: 1.35;
+  font-family: inherit; font-weight: 600;
+  cursor: pointer; touch-action: manipulation;
+}
+#wi-panel button:enabled:hover, #wi-tracker button:hover { filter: brightness(1.13); }
+#wi-panel button:disabled { background: #344959; color: var(--wi-soft); cursor: default; }
+#wi-panel :focus-visible, #wi-tracker :focus-visible, #wi-prompt:focus-visible {
+  outline: 2px solid #fff; outline-offset: -2px;
+}
+#wi-panel .wi-close, #wi-tracker .wi-close {
+  flex: none; padding: 0; width: 35px; color: var(--wi-soft); background: transparent; font: 22px/1 sans-serif;
+}
+#wi-panel .wi-close:hover, #wi-tracker .wi-close:hover { color: #fff; background: #ffffff16; }
+#wi-panel nav { display: flex; margin: 0 14px; border-bottom: 1px solid #9accff30; }
+#wi-panel nav button {
+  flex: 1; color: var(--wi-soft); background: none; padding: 7px 4px 10px;
+  border-radius: 0; border-bottom: 2px solid transparent; font-size: 14px;
+}
+#wi-panel nav button[aria-pressed="true"] { color: var(--wi-accent); border-color: currentColor; }
+#wi-list, #wi-redeem {
+  min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y;
+  scrollbar-width: thin; scrollbar-color: #53697a transparent; padding: 14px;
+}
+#wi-panel .wi-item {
+  padding: 13px; border: 1px solid #9accff26; background: #aacfff0a; border-radius: 12px;
+}
+#wi-panel .wi-item + .wi-item { margin-top: 10px; }
+#wi-panel .tracked { border-color: #7ae6d777; background: #7ae6d70d; }
+#wi-panel .wi-head span { flex: none; color: var(--wi-accent); font-size: 12px; }
+#wi-panel p { color: #c7d8e6; font-size: 13px; margin-top: 5px; white-space: pre-wrap; }
+#wi-panel .wi-item > button { width: 100%; margin-top: 12px; }
+#wi-panel button.wi-secondary { color: var(--wi-accent); background: #74dfd41c; }
+#wi-panel .wi-reward {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  margin-top: 10px; padding: 8px 10px; border-radius: 9px;
+  background: #ffd08010; color: #ffdc95; font-size: 13px;
+}
+#wi-panel .wi-reward span { flex: 1 1 120px; min-width: 0; }
+#wi-panel .wi-reward button { background: #ffda90; color: #392706; }
+#wi-panel .wi-reward strong { color: var(--wi-accent); }
+#wi-panel ol { list-style: none; padding-top: 12px; }
+#wi-panel li { display: flex; position: relative; gap: 10px; font-size: 13px; color: #c9dae5; }
+#wi-panel li:not(:last-child) { padding-bottom: 13px; }
+#wi-panel li:not(:last-child)::before {
+  content: ""; position: absolute; left: 11px; top: 25px; bottom: 2px; border-left: 1px solid #567182;
+}
+#wi-panel .wi-num {
+  flex: none; display: grid; place-items: center;
+  width: 23px; height: 23px; border-radius: 50%; border: 1px solid #567182; font-size: 12px;
+}
+#wi-panel .past .wi-num { color: var(--wi-accent); border-color: #7ae6d789; }
+#wi-panel .current .wi-num { color: #08212a; background: var(--wi-accent); border-color: var(--wi-accent); }
+#wi-panel li > div { min-width: 0; flex: 1; }
+#wi-panel .current strong { color: #fff; }
+#wi-panel small { display: block; color: var(--wi-soft); font-size: 12px; }
+#wi-panel .wi-guide { margin-top: 6px; flex-wrap: wrap; }
+#wi-panel .wi-guide strong { color: var(--wi-accent); }
+#wi-panel .wi-note {
+  background: #0a1929; border-left: 2px solid var(--wi-accent); padding: 7px 10px; color: #e4f5fd;
+}
+#wi-panel .wi-empty { padding: 28px 8px; text-align: center; font-size: 13px; color: var(--wi-soft); }
+#wi-panel .wi-empty strong { display: block; font-size: 16px; color: #edf8ff; margin-bottom: 5px; }
+#wi-panel .wi-error { color: #ffd197; margin: 0 0 10px; }
+#wi-code {
+  width: 100%; padding: 10px; margin: 10px 0;
+  border: 1px solid #567182; border-radius: 9px; background: #081421; color: white; font-size: 16px;
+}
+#wi-redeem button { width: 100%; }
+#wi-tracker, #wi-prompt, #wi-toast { left: 50%; transform: translateX(-50%); max-width: 90vw; }
+#wi-tracker {
+  display: flex; align-items: center; padding: 3px; z-index: 879;
+  top: calc(62px + env(safe-area-inset-top)); background: #0c1c2ce8; width: max-content;
+}
+#wi-tracker .wi-target { min-width: 0; background: none; color: #fff; text-align: left; padding: 5px 11px; }
+#wi-tracker strong, #wi-tracker span {
+  display: block; max-width: min(270px, 62vw); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#wi-tracker span { color: var(--wi-accent); font-size: 12px; margin-top: 3px; }
+#wi-prompt { z-index: 880; bottom: 18%; padding: 10px 17px; cursor: pointer; }
+#wi-prompt b { color: #08212a; background: var(--wi-accent); padding: 2px 7px; border-radius: 5px; margin-right: 8px; }
+#wi-toast {
+  top: max(14%, 126px); max-height: 62vh; overflow-y: auto; overscroll-behavior: contain;
+  z-index: 2105; background: #0c2a32f8; max-width: min(510px, 90vw); padding: 12px 17px; cursor: pointer;
+}
+#wi-toast .wi-inspect { display: block; white-space: pre-wrap; line-height: 1.7; margin-top: 6px; }
+@media (max-width: 700px) {
+  #wi-tracker { top: auto; bottom: calc(18% + 56px); }
+  #wi-list, #wi-redeem { padding: 10px; }
+  #wi-panel button { min-height: 39px; }
+  #wi-toast, #wi-prompt { width: max-content; }
+}
+@media (max-height: 500px) {
+  #wi-panel header { padding: 2px 7px 0 13px; }
+  #wi-panel nav button { min-height: 30px; padding: 3px 4px 6px; }
+  #wi-tracker { top: auto; bottom: calc(18% + 56px); }
+  #wi-toast { top: 12px; }
+}

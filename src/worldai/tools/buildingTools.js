@@ -98,7 +98,7 @@ function registerAll() {
         ok: true, deduped: r.deduped,
         result: { entityId: r.entityId, strategy: r.strategy, reason: r.reason, notes: r.notes, objects: (r.createdObjectIds || []).length },
         afterState: { entityId: r.entityId, name: r.entity.name, mode: r.entity.visual && r.entity.visual.mode },
-        undo: r.undo, undoable: true,
+        undo: r.undo, undoable: r.undoable !== false,
       };
     },
   });
@@ -125,7 +125,7 @@ function registerAll() {
         ok: true, deduped: r.deduped,
         result: { entityId: r.entityId, strategy: r.strategy, objects: (r.createdObjectIds || []).length },
         afterState: { entityId: r.entityId },
-        undo: r.undo, undoable: true,
+        undo: r.undo, undoable: r.undoable !== false,
       };
     },
   });
@@ -146,67 +146,78 @@ function registerAll() {
       // 展开部件计划；模板部件按 (templateId+params) 共享一条 geometry_buildings 行（合批友好）
       const plans = [];
       (p.parts || []).forEach((raw, i) => plans.push(...expandPartPlan(raw, i)));
-      const geoCache = new Map();
-      const parts = [];
-      for (const plan of plans) {
-        let modelPath = plan.assetPath ? String(plan.assetPath) : null;
-        let assetRef = { kind: 'asset', ref: modelPath };
-        if (!modelPath) {
-          if (!plan.templateId) return { ok: false, code: 'PART_INVALID', reason: '部件 ' + plan.partKey + ' 缺 templateId 或 assetPath' };
-          const key = plan.templateId + '|' + JSON.stringify(plan.params || {});
-          if (!geoCache.has(key)) {
-            const built = specCompiler.compile({ parts: [{ templateId: plan.templateId, params: plan.params }], seed: p.seed, name: plan.partKey });
-            if (!built.ok) return { ok: false, code: built.code, reason: (built.errors && JSON.stringify(built.errors).slice(0, 200)) || built.hint, errors: built.errors, hint: built.hint };
-            const val = assetValidator.validateComponents(built.components, {});
-            if (!val.ok) return { ok: false, code: 'ASSET_VALIDATOR_DENY', errors: val.errors, hint: val.hint };
-            const ins = await query(
-              `INSERT INTO geometry_buildings (user_id, name, template_id, geometry_data, category, description)
-               VALUES (0, $1, $2, $3::jsonb, 'building', 'World AI assemble_building 共享几何') RETURNING id`,
-              [String(built.name).slice(0, 200), String(plan.templateId).slice(0, 100), JSON.stringify({ name: built.name, components: built.components, specSource: 'world_ai' })]
-            );
-            geoCache.set(key, ins.rows[0].id);
+      const context = { ...ctx, regionKey };
+      const specForHash = builderRuntime.placementSpec(context,
+        { name: p.name || 'assemble', parts: (p.parts || []), x: p.x, z: p.z }, p.x, p.z, p.rotationY);
+      return builderRuntime.runPlacement(context, specForHash, plans.map(item => item.partKey),
+        build, entity => ({
+          ok: true, deduped: true, undoable: false,
+          result: { entityId: entity.id, parts: plans.length, objects: 0 },
+          afterState: { entityId: entity.id, partCount: plans.length },
+        }));
+
+      async function build(baseY) {
+        const geoCache = new Map();
+        const parts = [];
+        for (const plan of plans) {
+          let modelPath = plan.assetPath ? String(plan.assetPath) : null;
+          let assetRef = { kind: 'asset', ref: modelPath };
+          if (!modelPath) {
+            if (!plan.templateId) return { ok: false, code: 'PART_INVALID', reason: '部件 ' + plan.partKey + ' 缺 templateId 或 assetPath' };
+            const key = plan.templateId + '|' + JSON.stringify(plan.params || {});
+            if (!geoCache.has(key)) {
+              const built = specCompiler.compile({ parts: [{ templateId: plan.templateId, params: plan.params }], seed: p.seed, name: plan.partKey });
+              if (!built.ok) return { ok: false, code: built.code, reason: (built.errors && JSON.stringify(built.errors).slice(0, 200)) || built.hint, errors: built.errors, hint: built.hint };
+              const val = assetValidator.validateComponents(built.components, {});
+              if (!val.ok) return { ok: false, code: 'ASSET_VALIDATOR_DENY', errors: val.errors, hint: val.hint };
+              const ins = await query(
+                `INSERT INTO geometry_buildings (user_id, name, template_id, geometry_data, category, description)
+                 VALUES (0, $1, $2, $3::jsonb, 'building', 'World AI assemble_building 共享几何') RETURNING id`,
+                [String(built.name).slice(0, 200), String(plan.templateId).slice(0, 100), JSON.stringify({ name: built.name, components: built.components, specSource: 'world_ai' })]
+              );
+              geoCache.set(key, ins.rows[0].id);
+            }
+            modelPath = 'geometry_building:' + geoCache.get(key);
+            assetRef = { kind: 'template', ref: plan.templateId, params: plan.params, geometryId: geoCache.get(key) };
           }
-          modelPath = 'geometry_building:' + geoCache.get(key);
-          assetRef = { kind: 'template', ref: plan.templateId, params: plan.params, geometryId: geoCache.get(key) };
+          parts.push({
+            partKey: plan.partKey, partRole: plan.partRole, assetRef,
+            localTransform: { position: plan.position, rotationY: plan.rotationY },
+            objectParams: {
+              type: modelPath.startsWith('geometry_building:') ? 'geometry_building' : 'uploaded_model',
+              name: (p.name || 'AI 装配') + '_' + plan.partKey,
+              model_path: modelPath,
+              position_x: (Number(p.x) || 0) + (Number(plan.position.x) || 0),
+              position_y: baseY + (Number(plan.position.y) || 0),
+              position_z: (Number(p.z) || 0) + (Number(plan.position.z) || 0),
+              rotation_y: plan.rotationY,
+              has_collision: plan.partRole !== 'roof',
+            },
+          });
         }
-        parts.push({
-          partKey: plan.partKey, partRole: plan.partRole, assetRef,
-          localTransform: { position: plan.position, rotationY: plan.rotationY },
-          objectParams: {
-            type: modelPath.startsWith('geometry_building:') ? 'geometry_building' : 'uploaded_model',
-            name: (p.name || 'AI 装配') + '_' + plan.partKey,
-            model_path: modelPath,
-            position_x: (Number(p.x) || 0) + (Number(plan.position.x) || 0),
-            position_y: Number(plan.position.y) || 0,
-            position_z: (Number(p.z) || 0) + (Number(plan.position.z) || 0),
-            rotation_y: plan.rotationY,
-            has_collision: plan.partRole !== 'roof',
-          },
+        const r = await entityAssembler.assembleEntity({
+          worldId: ctx.worldId, regionKey, missionId: ctx.missionId, actor: ctx.actor,
+          effectiveAutonomy: ctx.effectiveAutonomy,
+          entityType: 'building', name: p.name || 'AI 装配建筑', purpose: null,
+          visual: { mode: 'composite', parts: parts.map((x) => ({ partKey: x.partKey, partRole: x.partRole, ref: x.assetRef.ref })) },
+          physical: { hasCollision: true, footprint: { width: Math.max(1, parts.length), depth: 1 }, height: 3, bounds: null, anchorOffsetY: 0 },
+          spec: specForHash, parts,
         });
+        if (!r.ok) return { ok: false, code: r.code, reason: r.reason };
+        try {
+          const eventLog = require('../perception/eventLog');
+          await eventLog.log({ worldId: ctx.worldId, type: 'entity_created', actorType: 'ai', actorId: ctx.actor,
+            entityId: r.entity.id, x: p.x, z: p.z,
+            payload: { name: String(r.entity.name).slice(0, 60), mode: 'composite', strategy: 'assemble', parts: parts.length, objects: (r.createdObjectIds || []).length } });
+        } catch (e) { /* 静默 */ }
+        return {
+          ok: true, deduped: r.deduped,
+          result: { entityId: r.entity.id, parts: parts.length, objects: (r.createdObjectIds || []).length },
+          afterState: { entityId: r.entity.id, partCount: parts.length },
+          undo: { kind: 'remove_entity', worldId: String(ctx.worldId), entityId: r.entity.id },
+          undoable: true,
+        };
       }
-      const specForHash = { name: p.name || 'assemble', parts: (p.parts || []), x: p.x, z: p.z };
-      const r = await entityAssembler.assembleEntity({
-        worldId: ctx.worldId, regionKey, missionId: ctx.missionId, actor: ctx.actor,
-        effectiveAutonomy: ctx.effectiveAutonomy,
-        entityType: 'building', name: p.name || 'AI 装配建筑', purpose: null,
-        visual: { mode: 'composite', parts: parts.map((x) => ({ partKey: x.partKey, partRole: x.partRole, ref: x.assetRef.ref })) },
-        physical: { hasCollision: true, footprint: { width: Math.max(1, parts.length), depth: 1 }, height: 3, bounds: null, anchorOffsetY: 0 },
-        spec: specForHash, parts,
-      });
-      if (!r.ok) return { ok: false, code: r.code, reason: r.reason };
-      try {
-        const eventLog = require('../perception/eventLog');
-        await eventLog.log({ worldId: ctx.worldId, type: 'entity_created', actorType: 'ai', actorId: ctx.actor,
-          entityId: r.entity.id, x: p.x, z: p.z,
-          payload: { name: String(r.entity.name).slice(0, 60), mode: 'composite', strategy: 'assemble', parts: parts.length, objects: (r.createdObjectIds || []).length } });
-      } catch (e) { /* 静默 */ }
-      return {
-        ok: true, deduped: r.deduped,
-        result: { entityId: r.entity.id, parts: parts.length, objects: (r.createdObjectIds || []).length },
-        afterState: { entityId: r.entity.id, partCount: parts.length },
-        undo: { kind: 'remove_entity', worldId: String(ctx.worldId), entityId: r.entity.id },
-        undoable: true,
-      };
     },
   });
 

@@ -1,182 +1,190 @@
 /**
- * 国际化（i18n）核心库
- * 支持中英文切换
- * 
- * 特性：
- * - 语言切换器显示对方语言（中文界面显示"Language"，英文界面显示"语言"）
- * - 管理员在后台切换语言后全局生效（通过服务器 API 持久化）
- * - 前端从服务器获取语言设置，自动同步
- * 
- * 济宁米多信息科技有限公司 版权所有
+ * 个人语言与站点默认值分开。旧 locale 是服务器缓存，不能用它推断用户偏好。
+ * 公共入口、作品外壳共享玩家选择，后台与各编辑器共享管理员选择。
  */
 class I18n {
   constructor() {
-    this.currentLocale = 'zh-CN';
+    this.admin = /\/(?:admin(?:_login)?|world_editor|ui_controls_editor|ai_motion_factory|character_editor|subscription)\.html$/i.test(location.pathname);
+    this.baseKey = 'genesis.locale.' + (this.admin ? 'admin' : 'player');
     this.translations = {};
-    this.initialized = false;
     this.callbacks = [];
-    this._initPromise = null;
+    this.initialized = false;
+    this._revision = 0;
+    this.currentLocale = this.getStoredLocale() || this.browserLocale() || 'zh-CN';
+    this.pending = {};
   }
 
-  /**
-   * 获取存储的语言设置（仅本地缓存）
-   */
+  valid(value) { return ['zh-CN', 'en-US'].includes(value); }
+  read(key) { try { return localStorage.getItem(key); } catch (_) { return null; } }
+
+  account() {
+    try {
+      const token = this.read(this.admin ? 'adminToken' : 'token');
+      const id = this.admin ? JSON.parse(this.read('adminUser') || '{}').id : this.read('userId');
+      if (token && id) return {
+        key: this.baseKey + '.' + id, token,
+        path: '/api/language-preferences/' + (this.admin ? 'admin' : 'player')
+      };
+    } catch (_) { /* 游客或登录信息尚未就绪 */ }
+    return null;
+  }
+
   getStoredLocale() {
-    try {
-      return localStorage.getItem('locale');
-    } catch (e) {
-      return null;
-    }
+    const account = this.account();
+    const saved = account && this.read(account.key);
+    if (this.valid(saved)) return saved;
+    const value = this.read(this.baseKey);
+    return this.valid(value) ? value : null;
   }
 
-  /**
-   * 从服务器获取系统语言设置（权威来源）
-   */
-  async fetchLocaleFromServer() {
+  browserLocale() {
+    for (const tag of (navigator.languages?.length ? navigator.languages : [navigator.language])) {
+      if (/^zh(?:-|$)/i.test(tag)) return 'zh-CN';
+      if (/^en(?:-|$)/i.test(tag)) return 'en-US';
+    }
+    return null;
+  }
+
+  async _readRemote(url, token) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 1800);
     try {
-      const response = await fetch('/api/config/language');
-      if (response.ok) {
-        const data = await response.json();
-        if (data.language && ['zh-CN', 'en-US'].includes(data.language)) {
-          this.currentLocale = data.language;
-          try { localStorage.setItem('locale', this.currentLocale); } catch (e) { /* ignore */ }
-          console.log('[i18n] 从服务器获取语言:', this.currentLocale);
-          return this.currentLocale;
-        }
+      const res = await fetch(url, { cache: 'no-store', signal: controller.signal,
+        headers: token ? { Authorization: 'Bearer ' + token } : {} });
+      if (res.ok) {
+        const locale = (await res.json()).language;
+        if (this.valid(locale)) return locale;
       }
-    } catch (error) {
-      console.warn('[i18n] 从服务器获取语言失败，使用本地缓存:', error.message);
-    }
-    
-    // 降级：使用本地缓存或默认中文
-    const cached = this.getStoredLocale();
-    this.currentLocale = cached || 'zh-CN';
-    console.log('[i18n] 使用缓存/默认语言:', this.currentLocale);
-    return this.currentLocale;
+    } catch (_) { /* 离线也可以使用本地偏好 */ }
+    finally { clearTimeout(timeout); }
+    return null;
   }
 
-  /**
-   * 初始化 i18n：获取语言设置 + 加载语言包
-   */
-  async init() {
-    if (this.initialized) return Promise.resolve();
-    
-    if (this._initPromise) return this._initPromise;
-    
-    this._initPromise = (async () => {
-      // 1. 从服务器获取语言设置
-      await this.fetchLocaleFromServer();
-      
-      // 2. 加载对应的语言包
-      await this._loadTranslations(this.currentLocale);
-      
-      this.initialized = true;
-      console.log('[i18n] 初始化完成, locale:', this.currentLocale);
-      return;
-    })();
-    
+  sameAccount(snapshot) {
+    const current = this.account();
+    return current?.key === snapshot?.key && current?.token === snapshot?.token;
+  }
+
+  async fetchLocaleFromServer(account, revision) {
+    if (account) {
+      // 上次离线或在登录页刚选过语言，优先保留本地选择并重试同步。
+      const queued = this.read(account.key + '.pending');
+      const cached = this.read(account.key);
+      if (this.valid(queued) && queued === cached) {
+        this._queueSave(account, queued);
+        return queued;
+      }
+      const remote = await this._readRemote(account.path, account.token);
+      if (remote && revision === this._revision && this.sameAccount(account) &&
+          this.read(account.key) === cached && !this.read(account.key + '.pending')) {
+        try { localStorage.setItem(account.key, remote); } catch (_) {}
+        return remote;
+      }
+    }
+    return this.getStoredLocale() || this.browserLocale() ||
+      await this._readRemote('/api/config/language') || 'zh-CN';
+  }
+
+  init() {
+    if (this.initialized) return Promise.resolve(true);
+    if (!this._initPromise) {
+      this._initPromise = this.syncAccount().finally(() => { this._initPromise = null; });
+    }
     return this._initPromise;
   }
 
-  /**
-   * 加载语言包 JSON
-   */
-  async _loadTranslations(locale) {
-    // 如果已缓存则跳过
-    if (this.translations[locale]) return;
-
-    try {
-      const response = await fetch(`/i18n/${locale}.json`, { cache: 'no-store' });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      this.translations[locale] = await response.json();
-      console.log('[i18n] 语言包加载完成:', locale);
-    } catch (error) {
-      console.error('[i18n] 加载语言包失败:', error);
-      // 降级：尝试加载另一语言
-      const fallback = locale === 'en-US' ? 'zh-CN' : 'en-US';
-      if (!this.translations[fallback]) {
-        try {
-          const fbResp = await fetch(`/i18n/${fallback}.json`, { cache: 'no-store' });
-          if (fbResp.ok) {
-            this.translations[fallback] = await fbResp.json();
-            this.currentLocale = fallback;
-            console.warn('[i18n] 已降级到:', fallback);
-          }
-        } catch (e) {
-          console.error('[i18n] 降级也失败:', e);
-        }
-      }
+  // 无刷新登录/退出时重新读取对应账号偏好。过期请求不能替新账号设置语言。
+  async syncAccount() {
+    const revision = ++this._revision;
+    const account = this.account();
+    let locale = await this.fetchLocaleFromServer(account, revision);
+    if (!await this._loadTranslations(locale)) {
+      locale = locale === 'zh-CN' ? 'en-US' : 'zh-CN';
+      if (!await this._loadTranslations(locale)) return false;
     }
+    if (this.contentReady) await this.contentReady;
+    if (!this.sameAccount(account)) {
+      if (!this.initialized && revision === this._revision) return this.syncAccount();
+      return this.initialized;
+    }
+    if (!this.initialized || (revision === this._revision && locale !== this.currentLocale)) this._activate(locale);
+    return this.initialized;
   }
 
-  /**
-   * 管理员在后台切换语言 → 保存到服务器，全局生效
-   * @param {string} locale - 'zh-CN' 或 'en-US'
-   * @returns {Promise<boolean>} 是否成功
-   */
-  async setLocaleToServer(locale) {
-    if (!['zh-CN', 'en-US'].includes(locale)) {
-      console.error('[i18n] 无效的语言:', locale);
-      return false;
+  async _loadTranslations(locale) {
+    if (this.translations[locale]) return true;
+    if (!this.pending[locale]) {
+      this.pending[locale] = (async () => {
+        const response = await fetch('/i18n/' + locale + '.json', { cache: 'no-store' });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const pack = await response.json();
+        if (!pack || typeof pack !== 'object' || !pack.language_switch) throw new Error('Invalid locale');
+        this.translations[locale] = pack;
+        return true;
+      })().catch(err => {
+        console.warn('[i18n]', locale, err.message);
+        return false;
+      }).finally(() => { delete this.pending[locale]; });
     }
+    return this.pending[locale];
+  }
 
+  _activate(locale) {
+    this.currentLocale = locale;
+    this.initialized = true;
+    document.documentElement.lang = locale;
+    this.callbacks.slice().forEach(cb => {
+      try { cb(locale); } catch (e) { console.error('[i18n] callback error:', e); }
+    });
+    window.dispatchEvent(new CustomEvent('genesis:locale', { detail: { locale } }));
+  }
+
+  _queueSave(account, locale) {
+    // 同一页内按顺序提交，避免快速连点时较慢的旧请求覆盖新选择。
+    this._save = (this._save || Promise.resolve()).then(async () => {
+      if (!this.sameAccount(account) || this.read(account.key) !== locale) return;
+      const res = await fetch(account.path, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + account.token },
+        body: JSON.stringify({ language: locale }), keepalive: true
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      if (this.sameAccount(account) && this.read(account.key + '.pending') === locale) {
+        localStorage.removeItem(account.key + '.pending');
+      }
+    }).catch(e => console.warn('[i18n] Preference saved locally only', e.message));
+  }
+
+  async setLocaleLocal(locale, { persist = true } = {}) {
+    if (!this.valid(locale)) return false;
+    const account = this.account();
+    const revision = ++this._revision;
+    if (!await this._loadTranslations(locale) || revision !== this._revision || !this.sameAccount(account)) return false;
+    if (persist) {
+      try {
+        if (account) {
+          localStorage.setItem(account.key, locale);
+          localStorage.setItem(account.key + '.pending', locale);
+        }
+        if (!account || this.admin) localStorage.setItem(this.baseKey, locale);
+        if (this.admin) localStorage.setItem('adminLoginLang', locale === 'zh-CN' ? 'zh' : 'en');
+      } catch (_) {}
+      if (account) this._queueSave(account, locale);
+    }
+    if (!this.initialized || locale !== this.currentLocale) this._activate(locale);
+    return true;
+  }
+
+  // 仅供后台站点默认语言设置调用。
+  async setLocaleToServer(locale) {
+    const token = this.read('adminToken');
+    if (!this.valid(locale) || !token) return false;
     try {
-      const token = localStorage.getItem('adminToken');
-      const headers = { 'Content-Type': 'application/json' };
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-
-      const response = await fetch('/api/config/language', {
-        method: 'PUT',
-        headers,
+      const res = await fetch('/api/config/language', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
         body: JSON.stringify({ language: locale })
       });
-
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.error || `HTTP ${response.status}`);
-      }
-
-      // 保存成功后本地切换
-      this.currentLocale = locale;
-      try { localStorage.setItem('locale', locale); } catch (e) { /* ignore */ }
-      this.initialized = false;
-      this._initPromise = null;
-      // 清除旧的语言包缓存，强制重新加载（确保最新翻译生效）
-      delete this.translations[locale];
-      await this._loadTranslations(locale);
-      this.initialized = true;
-
-      // 触发所有回调
-      this.callbacks.forEach(cb => {
-        try { cb(this.currentLocale); } catch (e) { console.error('[i18n] callback error:', e); }
-      });
-
-      console.log('[i18n] 语言已切换到:', locale);
-      return true;
-    } catch (error) {
-      console.error('[i18n] 保存语言到服务器失败:', error);
-      return false;
-    }
-  }
-
-  /**
-   * 前端本地切换语言（仅刷新当前页面，不持久化到服务器）
-   * 用于前端 index.html 收到 WebSocket 广播后切换
-   */
-  async setLocaleLocal(locale) {
-    if (!['zh-CN', 'en-US'].includes(locale)) return;
-    if (this.currentLocale === locale && this.initialized) return;
-
-    this.currentLocale = locale;
-    try { localStorage.setItem('locale', locale); } catch (e) { /* ignore */ }
-    this.initialized = false;
-    this._initPromise = null;
-    await this._loadTranslations(locale);
-    this.initialized = true;
-
-    this.callbacks.forEach(cb => {
-      try { cb(this.currentLocale); } catch (e) { console.error('[i18n] callback error:', e); }
-    });
+      return res.ok;
+    } catch (_) { return false; }
   }
 
   /**
@@ -220,7 +228,7 @@ class I18n {
     let text = this.t(key);
     if (params && typeof text === 'string') {
       Object.keys(params).forEach(param => {
-        text = text.replace(`{{${param}}}`, params[param]);
+        text = text.split(`{{${param}}}`).join(String(params[param]));
       });
     }
     return text;

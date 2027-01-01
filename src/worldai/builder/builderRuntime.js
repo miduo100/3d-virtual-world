@@ -21,6 +21,45 @@ const tagMapper = require('./canonicalTagMapper');
 function num(v, d) { const n = Number(v); return isFinite(n) ? n : d; }
 function r2(v) { return Math.round(Number(v) * 100) / 100; }
 
+const pendingPlans = new Map();
+
+// 直接请求和经 JSONB 保存再批准的委托可能只有字段顺序不同，部件数组仍保留原顺序。
+function orderedSpec(value) {
+  if (Array.isArray(value)) return value.map(orderedSpec);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, orderedSpec(value[key])]));
+}
+
+// MCP 可在不同地块和坐标复用同一规格。旧的世界大脑委托仍沿用原有 spec 和地面基准。
+function placementSpec(ctx, spec, x, z, rotationY) {
+  if (!String(ctx.actor || '').startsWith('builder:')) return spec;
+  return orderedSpec({ ...spec, placement: { x: num(x, 0), z: num(z, 0), rotationY: num(rotationY, 0), regionKey: ctx.regionKey } });
+}
+
+// 写入 geometry_buildings 前先检查同案是否已经装配完成。残缺实体仍由 assembler 补齐。
+async function runPlacement(ctx, spec, partKeys, build, reuse) {
+  if (!spec.placement) return build(0);
+  const hash = entityAssembler.specHash(spec);
+  const key = String(ctx.worldId) + ':' + hash;
+  const previous = pendingPlans.get(key);
+  const run = (async () => {
+    if (previous) await previous.catch(() => {});
+    const found = await query('SELECT id FROM world_entities WHERE world_id=$1 AND spec_hash=$2 LIMIT 1', [ctx.worldId, hash]);
+    if (found.rows.length) {
+      const entity = await entityAssembler.getEntity(ctx.worldId, found.rows[0].id);
+      const keys = new Set(entity?.parts.filter(p => p.worldObjectId && p.objectType).map(p => p.partKey));
+      if (entity && partKeys.every(k => keys.has(k))) return reuse(entity);
+    }
+    const { x, z } = spec.placement;
+    const y = await require('../assembly/terrainGround').groundAt(x, z);
+    return build(y ?? 0);
+  })();
+  pendingPlans.set(key, run);
+  try { return await run; } finally {
+    if (pendingPlans.get(key) === run) pendingPlans.delete(key);
+  }
+}
+
 /** components → 物理摘要（bounds/height/footprint，供 world_entities.physical 与碰撞） */
 function physicalOf(components, fallbackFootprint) {
   let minX = 0, maxX = 0, minY = 0, maxY = 0, minZ = 0, maxZ = 0, has = false;
@@ -107,6 +146,16 @@ async function buildFromSpec(o) {
     return { ok: false, code: strat.code || 'STRATEGY_UNSUPPORTED', strategy: 'unsupported',
       suggest: strat.suggest || [], reason: strat.reason || '该生成路径不可用' };
   }
+  const spec = placementSpec(ctxCommon, { ...s, strategy: strat.strategy }, x, z, ry);
+  return runPlacement(ctxCommon, spec, ['main'],
+    baseY => buildSelected({ opt, s, x, z, ry, ctxCommon, strat, spec, baseY }),
+    entity => ({
+      ok: true, entity, entityId: entity.id, deduped: true, createdObjectIds: [],
+      strategy: strat.strategy, reason: '已存在同一位置的相同建筑，复用原实体', notes: [], undoable: false,
+    }));
+}
+
+async function buildSelected({ opt, s, x, z, ry, ctxCommon, strat, spec, baseY }) {
   let parts = [];
   let visual = null;
   let physical = null;
@@ -121,7 +170,7 @@ async function buildFromSpec(o) {
       localTransform: { position: { x: 0, y: 0, z: 0 } },
       objectParams: {
         type: 'uploaded_model', name: s.name || a.name, model_path: a.modelPath,
-        position_x: x, position_y: 0, position_z: z, rotation_y: ry, has_collision: true,
+        position_x: x, position_y: baseY, position_z: z, rotation_y: ry, has_collision: true,
       },
     }];
     visual = { mode: 'asset', modelPath: a.modelPath, modelId: a.modelId, name: a.name };
@@ -140,7 +189,7 @@ async function buildFromSpec(o) {
         localTransform: { position: { x: r2(-w / 2 + step * (i + 0.5)), y: 0, z: r2(-(num(s.footprint.depth, 6) / 2)) } },
         objectParams: {
           type: 'uploaded_model', name: (s.name || '建筑') + '_wall_' + (i + 1), model_path: wall.modelPath,
-          position_x: x + (-w / 2 + step * (i + 0.5)), position_y: 0, position_z: z - num(s.footprint.depth, 6) / 2,
+          position_x: x + (-w / 2 + step * (i + 0.5)), position_y: baseY, position_z: z - num(s.footprint.depth, 6) / 2,
           rotation_y: ry, has_collision: true,
         },
       });
@@ -151,7 +200,7 @@ async function buildFromSpec(o) {
       localTransform: { position: { x: 0, y: num(wall.grid[1], 3), z: 0 } },
       objectParams: {
         type: 'uploaded_model', name: (s.name || '建筑') + '_roof', model_path: roof.modelPath,
-        position_x: x, position_y: num(wall.grid[1], 3), position_z: z, rotation_y: ry, has_collision: false,
+        position_x: x, position_y: baseY + num(wall.grid[1], 3), position_z: z, rotation_y: ry, has_collision: false,
       },
     });
     visual = { mode: 'composite', parts: parts.map((p) => ({ partKey: p.partKey, partRole: p.partRole, ref: p.assetRef.ref })) };
@@ -159,20 +208,22 @@ async function buildFromSpec(o) {
     notes.push('L1 零件装配：wall=' + wall.partKey + ' roof=' + roof.partKey);
   } else {
     // L2：程序化兜底（P4-4：写 memory「缺少 X 类资产」）
-    const built = await buildProceduralPart(s, x, 0, z);
+    const built = await buildProceduralPart(s, x, baseY, z);
     if (!built.ok) return built;
     parts = [built.part];
     visual = { mode: 'components', geometryDataId: null, fallbackTemplateId: String(s.buildingType || ''), componentsMeta: built.compiled.meta };
     physical = built.physical;
-    const missingTags = strat.tags.length ? strat.tags.join('/') : String(s.buildingType || '');
-    try {
-      await require('../memory/memoryService').write({
-        worldId: ctxCommon.worldId, scope: 'world', kind: 'fact', source: 'planner',
-        subject_id: 'asset_gap:' + missingTags, importance: 2, tags: strat.tags.slice(0, 5),
-        content: '缺少 ' + missingTags + ' 类资产：「' + (s.name || s.buildingType) + '」已降级程序化生成（P4-4），建议补充零件库后重建',
-      });
-      notes.push('memory: 缺少 ' + missingTags + ' 类资产');
-    } catch (e) { /* 记忆失败不阻断建设 */ }
+    if (s.assembly !== 'procedural_only') {
+      const missingTags = strat.tags.length ? strat.tags.join('/') : String(s.buildingType || '');
+      try {
+        await require('../memory/memoryService').write({
+          worldId: ctxCommon.worldId, scope: 'world', kind: 'fact', source: 'planner',
+          subject_id: 'asset_gap:' + missingTags, importance: 2, tags: strat.tags.slice(0, 5),
+          content: '缺少 ' + missingTags + ' 类资产：「' + (s.name || s.buildingType) + '」已降级程序化生成（P4-4），建议补充零件库后重建',
+        });
+        notes.push('memory: 缺少 ' + missingTags + ' 类资产');
+      } catch (e) { /* 记忆失败不阻断建设 */ }
+    }
   }
 
   // ② 装配 Entity
@@ -181,7 +232,7 @@ async function buildFromSpec(o) {
     name: s.name || strat.asset && strat.asset.name || String(s.buildingType || 'AI 建筑'),
     purpose: s.purpose,
     visual, physical,
-    spec: Object.assign({}, s, { strategy: strat.strategy }),
+    spec,
     parts,
     interactions: opt.interactions || [],
   }));
@@ -245,4 +296,4 @@ async function preview(o) {
   };
 }
 
-module.exports = { buildFromSpec, preview, physicalOf, buildProceduralPart };
+module.exports = { buildFromSpec, preview, physicalOf, buildProceduralPart, placementSpec, runPlacement };

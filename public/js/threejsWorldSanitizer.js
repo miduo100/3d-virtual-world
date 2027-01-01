@@ -134,7 +134,16 @@
   // 这里按 r185 ShaderChunk（USE_LOGARITHMIC_DEPTH_BUFFER / logDepthBufFC / vFragDepth）等价注入，
   // 全部包在 #ifdef 里：渲染器未开 logdepth（如 admin 预览）时编译为空，零副作用。
   function patchShaderLogDepth(mat) {
-    if (!mat.isShaderMaterial || mat.isRawShaderMaterial) return;
+    if (!mat.isShaderMaterial) return;
+    // r185 在真正编译时自行写入版本行，原始 GLSL 的版本标记不能再留在正文内。
+    const version = /^\s*#version\s+300\s+es\b[^\n]*(?:\n|$)/;
+    if (version.test(mat.vertexShader) || version.test(mat.fragmentShader)) {
+      mat.vertexShader = mat.vertexShader.replace(version, '');
+      mat.fragmentShader = mat.fragmentShader.replace(version, '');
+      mat.glslVersion = (global.THREE || THREE).GLSL3;
+      mat.needsUpdate = true;
+    }
+    if (mat.isRawShaderMaterial) return;
     const vs = mat.vertexShader || '';
     const fs = mat.fragmentShader || '';
     // 已自带对数深度处理的直接跳过。

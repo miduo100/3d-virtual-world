@@ -71,7 +71,10 @@ const CONFIG = {
   MAX_VERTICAL_FOV: 68,
   // 性能配置
   TARGET_FPS: 60,
-  MAX_PIXEL_RATIO: 1.0,
+  // 主世界 3D 画布。高分屏按实测帧率逐步提高清晰度，最高到原生 2 倍、4K 像素量。
+  MIN_PIXEL_RATIO: 0.75,
+  MAX_PIXEL_RATIO: 2,
+  MAX_RENDER_PIXELS: 3840 * 2160,
   WORLD_SIZE: 1000
 };
 

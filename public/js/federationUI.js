@@ -220,9 +220,9 @@ class FederationUI {
     let errorMessage = this._t('operationFailed', '操作失败');
 
     if (error.message) {
-      errorMessage = error.message;
+      errorMessage = PlayerText.message(error.message, error.code);
     } else if (error.error) {
-      errorMessage = error.error;
+      errorMessage = PlayerText.message(error.error, error.code);
     } else if (typeof error === 'string') {
       errorMessage = error;
     }
@@ -323,7 +323,9 @@ class FederationUI {
     // 创建传送门按钮
     const teleportButton = document.createElement('button');
     teleportButton.id = 'federation-teleport-btn';
-    teleportButton.innerHTML = '<span style="font-size:13px;">🌍 联邦传送</span><br><span style="font-size:10px;opacity:0.7;">Federation Teleport</span>';
+    // 语言刷新只更新文字，保留图标和按钮上的状态。
+    teleportButton.innerHTML = '<span class="wpb-icon" aria-hidden="true">🌍 </span><span></span>';
+    PlayerText.bind(teleportButton.lastElementChild, '联邦传送');
     teleportButton.style.cssText = `
       position: fixed;
       top: 200px;
@@ -341,16 +343,6 @@ class FederationUI {
       line-height: 1.3;
     `;
     
-    teleportButton.addEventListener('mouseenter', () => {
-      teleportButton.style.transform = 'translateY(-2px)';
-      teleportButton.style.boxShadow = '0 6px 20px rgba(0, 255, 0, 0.6)';
-    });
-    
-    teleportButton.addEventListener('mouseleave', () => {
-      teleportButton.style.transform = 'translateY(0)';
-      teleportButton.style.boxShadow = '0 4px 15px rgba(0, 255, 0, 0.4)';
-    });
-    
     teleportButton.addEventListener('click', () => this.showTeleportMenu());
     
     document.body.appendChild(teleportButton);
@@ -364,13 +356,14 @@ class FederationUI {
 
     // 响应式调整：移动端缩小
     const adjustTeleportBtnSize = () => {
+      if (teleportButton.classList.contains('g-btn')) return;
       const isMobile = window.innerWidth <= 768;
       if (isMobile) {
         teleportButton.style.padding = '6px 8px';
-        teleportButton.innerHTML = '<span style="font-size:11px;">🌍 联邦传送</span><br><span style="font-size:9px;opacity:0.7;">Teleport</span>';
+        teleportButton.style.fontSize = '11px';
       } else {
         teleportButton.style.padding = '8px 12px';
-        teleportButton.innerHTML = '<span style="font-size:13px;">🌍 联邦传送</span><br><span style="font-size:10px;opacity:0.7;">Federation Teleport</span>';
+        teleportButton.style.fontSize = '13px';
       }
     };
     adjustTeleportBtnSize();
@@ -406,10 +399,10 @@ class FederationUI {
 
     menu.innerHTML = `
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-        <h2 style="margin: 0; color: var(--green);">${this._t('federationTitle', '🌍 世界传送门')}</h2>
+        <h2 style="margin: 0; color: var(--green);"><span data-i18n="world.federationTitle">${this._t('federationTitle', '🌍 世界传送门')}</span></h2>
         <div style="display: flex; align-items: center; gap: 16px;">
           <div style="text-align: right;">
-            <div style="font-size: 11px; color: var(--muted); line-height: 1;">${this._t('currentWorld', '当前所在世界')}</div>
+            <div style="font-size: 11px; color: var(--muted); line-height: 1;"><span data-i18n="world.currentWorld">${this._t('currentWorld', '当前所在世界')}</span></div>
             <div style="font-size: 16px; font-weight: bold; color: var(--green); line-height: 1.3;" id="current-world-name">${this._t('loading', '加载中...')}</div>
           </div>
           <button id="close-teleport-menu" style="
@@ -432,7 +425,7 @@ class FederationUI {
         </div>
       </div>
 
-      <h3 style="color: var(--green); margin-bottom: 15px;">${this._t('availableWorlds', '可传送的世界')}</h3>
+      <h3 style="color: var(--green); margin-bottom: 15px;"><span data-i18n="world.availableWorlds">${this._t('availableWorlds', '可传送的世界')}</span></h3>
       
       <div id="worlds-list" style="margin-bottom: 20px;">
         <!-- 世界列表将动态插入这里 -->
@@ -497,8 +490,8 @@ class FederationUI {
       worldsList.innerHTML = `
         <div style="text-align: center; padding: 40px; color: var(--muted);">
           <div style="font-size: 48px; margin-bottom: 10px;">🌐</div>
-          <div>${this._t('noConnectedWorlds', '还没有连接其他世界')}</div>
-          <div style="font-size: 14px; margin-top: 5px;">${this._t('connectHint', '在下方输入其他世界的URL来建立连接')}</div>
+          <div><span data-i18n="world.noConnectedWorlds">${this._t('noConnectedWorlds', '还没有连接其他世界')}</span></div>
+          <div style="font-size: 14px; margin-top: 5px;"><span data-i18n="world.connectHint">${this._t('connectHint', '在下方输入其他世界的URL来建立连接')}</span></div>
         </div>
       `;
       return;
@@ -543,7 +536,7 @@ class FederationUI {
                 font-weight: bold;
                 cursor: pointer;
               " onclick="federationUI.previewWorld('${world.worldId}', '${world.worldName}')">
-                ${this._t('preview', '预览')}
+                <span data-i18n="world.preview">${this._t('preview', '预览')}</span>
               </button>
               <button style="
                 background: var(--green);
@@ -554,7 +547,7 @@ class FederationUI {
                 font-weight: bold;
                 cursor: pointer;
               " onclick="federationUI.teleportToWorld('${world.worldId}', '${world.worldName}')">
-                ${this._t('teleportToWorld', '传送 →')}
+                <span data-i18n="world.teleportToWorld">${this._t('teleportToWorld', '传送 →')}</span>
               </button>
             </div>
           </div>
@@ -626,7 +619,7 @@ class FederationUI {
       // 显示加载中状态
       modal.innerHTML = `
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-          <h2 style="margin: 0; color: var(--green);">${this._t('worldPreview', '🌍 世界预览')}: ${worldName}</h2>
+          <h2 style="margin: 0; color: var(--green);"><span data-i18n="world.worldPreview">${this._t('worldPreview', '🌍 世界预览')}</span>: ${worldName}</h2>
           <button id="close-preview-modal" style="
             background: none;
             border: none;
@@ -637,7 +630,7 @@ class FederationUI {
         </div>
         <div style="text-align: center; padding: 40px; color: var(--muted);">
           <div style="font-size: 32px; margin-bottom: 10px;">🔄</div>
-          <div>${this._t('loading', '加载中...')}</div>
+          <div><span data-i18n="world.loading">${this._t('loading', '加载中...')}</span></div>
         </div>
       `;
 
@@ -671,7 +664,7 @@ class FederationUI {
         // 更新模态框内容
         modal.innerHTML = `
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-            <h2 style="margin: 0; color: var(--green);">${this._t('worldPreview', '🌍 世界预览')}: ${worldInfo.worldName}</h2>
+            <h2 style="margin: 0; color: var(--green);"><span data-i18n="world.worldPreview">${this._t('worldPreview', '🌍 世界预览')}</span>: ${worldInfo.worldName}</h2>
             <button id="close-preview-modal" style="
               background: none;
               border: none;
@@ -682,30 +675,30 @@ class FederationUI {
           </div>
           
           <div style="background: var(--green); padding: 20px; border-radius: 12px; margin-bottom: 20px; color: #000;">
-            <div style="font-size: 14px; opacity: 0.9; margin-bottom: 5px;">${this._t('worldInfo', '世界信息')}</div>
+            <div style="font-size: 14px; opacity: 0.9; margin-bottom: 5px;"><span data-i18n="world.worldInfo">${this._t('worldInfo', '世界信息')}</span></div>
             <div style="font-size: 24px; font-weight: bold; margin-bottom: 10px;">${worldInfo.worldName}</div>
             <div style="font-size: 14px; opacity: 0.9;">${worldInfo.worldDescription || this._t('noDescription', '暂无描述')}</div>
           </div>
           
           <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 15px; margin-bottom: 20px;">
             <div style="background: rgba(0,0,0,0.3); padding: 15px; border: 1px solid var(--border); border-radius: 8px; text-align: center;">
-              <div style="font-size: 12px; color: var(--muted); margin-bottom: 5px;">${this._t('onlineUsers', '在线人数')}</div>
+              <div style="font-size: 12px; color: var(--muted); margin-bottom: 5px;"><span data-i18n="world.onlineUsers">${this._t('onlineUsers', '在线人数')}</span></div>
               <div style="font-size: 20px; font-weight: bold; color: var(--text);">${worldInfo.onlineUsers || 0}</div>
             </div>
             <div style="background: rgba(0,0,0,0.3); padding: 15px; border: 1px solid var(--border); border-radius: 8px; text-align: center;">
-              <div style="font-size: 12px; color: var(--muted); margin-bottom: 5px;">${this._t('portalCount', '传送门数量')}</div>
+              <div style="font-size: 12px; color: var(--muted); margin-bottom: 5px;"><span data-i18n="world.portalCount">${this._t('portalCount', '传送门数量')}</span></div>
               <div style="font-size: 20px; font-weight: bold; color: var(--text);">${worldInfo.portalCount || 0}</div>
             </div>
             <div style="background: rgba(0,0,0,0.3); padding: 15px; border: 1px solid var(--border); border-radius: 8px; text-align: center;">
-              <div style="font-size: 12px; color: var(--muted); margin-bottom: 5px;">${this._t('connectionStatus', '连接状态')}</div>
+              <div style="font-size: 12px; color: var(--muted); margin-bottom: 5px;"><span data-i18n="world.connectionStatus">${this._t('connectionStatus', '连接状态')}</span></div>
               <div style="font-size: 20px; font-weight: bold; color: ${worldInfo.status === 'online' ? 'var(--green)' : 'var(--red)'};">
-                ${worldInfo.status === 'online' ? this._t('online', '在线') : this._t('offline', '离线')}
+                <span data-i18n="world.${worldInfo.status === 'online' ? 'online' : 'offline'}">${worldInfo.status === 'online' ? this._t('online', '在线') : this._t('offline', '离线')}</span>
               </div>
             </div>
           </div>
           
           <div style="margin-bottom: 20px;">
-            <h3 style="color: var(--green); margin-bottom: 10px;">${this._t('worldLink', '🌐 世界链接')}</h3>
+            <h3 style="color: var(--green); margin-bottom: 10px;"><span data-i18n="world.worldLink">${this._t('worldLink', '🌐 世界链接')}</span></h3>
             <div style="background: rgba(0,0,0,0.3); padding: 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 14px; word-break: break-all; color: var(--text);">
               ${worldInfo.worldUrl}
             </div>
@@ -721,7 +714,7 @@ class FederationUI {
               cursor: pointer;
               font-weight: bold;
             " onclick="federationUI.teleportToWorld('${worldId}', '${worldName}')">
-              ${this._t('teleportToThisWorld', '传送到此世界')}
+              <span data-i18n="world.teleportToThisWorld">${this._t('teleportToThisWorld', '传送到此世界')}</span>
             </button>
           </div>
         `;
@@ -740,7 +733,7 @@ class FederationUI {
       if (modal) {
         modal.innerHTML = `
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-            <h2 style="margin: 0; color: var(--green);">${this._t('worldPreview', '🌍 世界预览')}</h2>
+            <h2 style="margin: 0; color: var(--green);"><span data-i18n="world.worldPreview">${this._t('worldPreview', '🌍 世界预览')}</span></h2>
             <button id="close-preview-modal" style="
               background: none;
               border: none;
@@ -751,7 +744,7 @@ class FederationUI {
           </div>
           <div style="text-align: center; padding: 40px; color: var(--red);">
             <div style="font-size: 32px; margin-bottom: 10px;">❌</div>
-            <div>${this._t('previewFailed', '预览失败')}</div>
+            <div><span data-i18n="world.previewFailed">${this._t('previewFailed', '预览失败')}</span></div>
             <div style="font-size: 14px; margin-top: 10px;">${error.message}</div>
           </div>
         `;
@@ -859,7 +852,7 @@ class FederationUI {
 
       // token 失效兜底：弹出登录框，重登成功后用新 token 重试一次（与 api.js 同口径）
       if (!res.ok) {
-        const msg = (res.body && res.body.error) || ('传送请求失败 (' + res.status + ')');
+        const msg = (res.body && res.body.error) || (PlayerText.t('传送请求失败') + ' (' + res.status + ')');
         const tokenInvalid = (res.status === 403 && msg.indexOf('无效的token') !== -1)
           || (res.status === 401 && /token/i.test(msg));
         if (tokenInvalid && window.AuthPrompt) {
@@ -936,6 +929,7 @@ class FederationUI {
       if (data.success) {
         // 保存本地Token
         localStorage.setItem('token', data.token);
+        if (typeof rememberPetVisit === 'function') rememberPetVisit(data.pets);
         localStorage.setItem('userInfo', JSON.stringify(data.user));
         
         // ── 保存跨世界传送带的角色配置（glbUrl/武器/骨骼/动画/校准）──

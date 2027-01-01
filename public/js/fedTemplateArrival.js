@@ -183,8 +183,8 @@
       // ── 提示一次（非阻塞；red line：这里绝不能用 alert）──
       try {
         if (window.UI && typeof window.UI.showNotification === 'function') {
-          window.UI.showNotification('角色资源加载失败',
-            cc.glbUrl ? '已用简化外观进入世界（动画可能缺失）' : '已用默认角色进入世界', 4000);
+          window.UI.showNotification(PlayerText.t("角色资源加载失败"),
+            cc.glbUrl ? PlayerText.t("已用简化外观进入世界（动画可能缺失）") : PlayerText.t("已用默认角色进入世界"), 4000);
         }
       } catch (_) { /* ignore */ }
       return { mode: cc.glbUrl ? 'glb' : 'none', error: String(code) };

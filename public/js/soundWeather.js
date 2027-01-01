@@ -89,7 +89,7 @@
       S.sounds = sd.sounds || [];
     } catch (e) {
       var box = $('sw-grid');
-      if (box) box.innerHTML = '<div style="padding:20px;color:#ff6b6b">加载失败：' + esc(e.message) + '</div>';
+      if (box) box.innerHTML = '<div style="padding:20px;color:#ff6b6b">' + adminLabel('加载失败：', 'Could not load settings: ') + esc(e.message) + '</div>';
       return;
     }
     renderSummary();
@@ -110,7 +110,7 @@
   function setPlayLabel(key, on) {
     var b = $('sw-' + key + '-play');
     if (!b) return;
-    b.textContent = on ? '停止' : '试听';
+    b.innerHTML = on ? adminLabel('停止', 'Stop') : adminLabel('试听', 'Preview');
     if (on) b.classList.add('sw-play-on'); else b.classList.remove('sw-play-on');
   }
 
@@ -149,7 +149,7 @@
     var pick = url
       || ((S.config[key] || {}).url || '')
       || (($('sw-' + key + '-add') || {}).value || '');
-    if (!pick) { alert('先在下拉框里选一段声音，再点试听'); return; }
+    if (!pick) { alert(adminText('先在下拉框里选一段声音，再点试听', 'Select a sound from the list before previewing it.')); return; }
     var u = pick;
 
     var ctx = ensureCtx();
@@ -182,7 +182,7 @@
         setPlayLabel(key, true);
         if (key === 'thunder') src.onended = function () { if (P.src === src) stopPreview(); };
       })
-      .catch(function (e) { alert('试听失败：' + e.message); });
+      .catch(function (e) { alert(adminText('试听失败：', 'Preview failed: ') + e.message); });
   }
 
   // ─── 上传（天气面板里直接传，不用跳去音效库）──────────────────
@@ -197,11 +197,10 @@
   function onPickFile(key, input) {
     var f = input.files && input.files[0];
     if (!f) return;
-    if (!window.SoundWeatherUpload) { alert('缺少 soundWeatherUpload.js，暂时无法上传'); return; }
+    if (!window.SoundWeatherUpload) { alert(adminText('缺少 soundWeatherUpload.js，暂时无法上传', 'Upload unavailable. The soundWeatherUpload.js module is missing.')); return; }
 
     var btn = document.querySelector('[data-upload="' + key + '"]');
-    var lastTxt = btn ? btn.textContent : '';
-    if (btn) { btn.textContent = '上传中…'; btn.disabled = true; }
+    if (btn) { btn.innerHTML = adminLabel('上传中…', 'Uploading…'); btn.disabled = true; }
 
     collectAll();   // 先把卡片里正在编辑的数字收回内存，后面 render 才不会丢
 
@@ -216,13 +215,13 @@
         if (cfg.candidates.indexOf(url) < 0) cfg.candidates.push(url);
         cfg.url = url;
         render();
-        toast('已上传并设为当前：' + nm + '（' + Math.round((d.size || 0) / 1024) + 'KB），记得点「保存全部」');
+        toast(adminText('已上传并设为当前：', 'Uploaded and set as the current sound: ') + nm + adminText('（', ' (') + Math.round((d.size || 0) / 1024) + adminText('KB），记得点「保存全部」', ' KB). Click “Save all” to apply.'));
       })
-      .catch(function (e) { alert('上传失败：' + e.message); })
+      .catch(function (e) { alert(adminText('上传失败：', 'Upload failed: ') + e.message); })
       .then(function () {
         // render() 重建过整块 DOM，原来那个按钮节点已经不在文档里，得重新取一个复位
         var b2 = document.querySelector('[data-upload="' + key + '"]');
-        if (b2) { b2.textContent = lastTxt || '⬆ 上传'; b2.disabled = false; }
+        if (b2) { b2.innerHTML = adminLabel('⬆ 上传', '⬆ Upload'); b2.disabled = false; }
         input.value = '';   // 清空，同一个文件才能重复选
       });
   }
@@ -242,50 +241,50 @@
     var grid = $('sw-grid');
     if (!grid) return;
     grid.innerHTML =
-      card('wind', '风', '风速 0→100 驱动音量，频率随速度升高（风越急越尖）',
+      card('wind', adminLabel('风', 'Wind'), adminLabel('风速 0→100 驱动音量，频率随速度升高（风越急越尖）', 'As wind speed increases from 0 to 100, the sound gets louder and higher in pitch.'),
         poolHtml('wind') +
-        '<button class="btn btn-secondary btn-sm" id="sw-wind-play">试听</button>' +
+        '<button class="btn btn-secondary btn-sm" id="sw-wind-play">' + adminLabel('试听', 'Preview') + '</button>' +
         '<div class="sw-r2" style="margin-top:7px">' +
-          '<div class="sw-fld"><label>最大音量</label><input id="sw-wind-vol" type="number" min="0" max="1" step="0.05" value="' + c.wind.maxVolume + '"></div>' +
-          '<div class="sw-fld"><label>频率范围 Hz</label><input id="sw-wind-freq" type="text" value="' + c.wind.freqFrom + '-' + c.wind.freqTo + '"></div>' +
+          '<div class="sw-fld"><label>' + adminLabel('最大音量', 'Max volume') + '</label><input id="sw-wind-vol" type="number" min="0" max="1" step="0.05" value="' + c.wind.maxVolume + '"></div>' +
+          '<div class="sw-fld"><label>' + adminLabel('频率范围 Hz', 'Frequency range (Hz)') + '</label><input id="sw-wind-freq" type="text" value="' + c.wind.freqFrom + '-' + c.wind.freqTo + '"></div>' +
         '</div>', c.wind.enabled) +
 
-      card('rain', '雨', '雨强 0→100 驱动雨声音量；雨越大越密',
+      card('rain', adminLabel('雨', 'Rain'), adminLabel('雨强 0→100 驱动雨声音量；雨越大越密', 'Rain sounds louder and denser as intensity increases from 0 to 100.'),
         poolHtml('rain') +
-        '<button class="btn btn-secondary btn-sm" id="sw-rain-play">试听</button>' +
-        '<div class="sw-fld" style="margin-top:7px"><label>最大音量</label><input id="sw-rain-vol" type="number" min="0" max="1" step="0.05" value="' + c.rain.maxVolume + '"></div>',
+        '<button class="btn btn-secondary btn-sm" id="sw-rain-play">' + adminLabel('试听', 'Preview') + '</button>' +
+        '<div class="sw-fld" style="margin-top:7px"><label>' + adminLabel('最大音量', 'Max volume') + '</label><input id="sw-rain-vol" type="number" min="0" max="1" step="0.05" value="' + c.rain.maxVolume + '"></div>',
         c.rain.enabled) +
 
-      card('snow', '雪', '雪是安静的，只加极轻的风噪',
+      card('snow', adminLabel('雪', 'Snow'), adminLabel('雪是安静的，只加极轻的风噪', 'Snow adds just a faint sound of wind.'),
         poolHtml('snow') +
-        '<button class="btn btn-secondary btn-sm" id="sw-snow-play">试听</button>' +
-        '<div class="sw-fld" style="margin-top:7px"><label>最大音量</label><input id="sw-snow-vol" type="number" min="0" max="1" step="0.05" value="' + c.snow.maxVolume + '"></div>',
+        '<button class="btn btn-secondary btn-sm" id="sw-snow-play">' + adminLabel('试听', 'Preview') + '</button>' +
+        '<div class="sw-fld" style="margin-top:7px"><label>' + adminLabel('最大音量', 'Max volume') + '</label><input id="sw-snow-vol" type="number" min="0" max="1" step="0.05" value="' + c.snow.maxVolume + '"></div>',
         c.snow.enabled) +
 
-      card('fog', '雾', '雾天专属的环境声 + 全场变闷（低通）',
+      card('fog', adminLabel('雾', 'Fog'), adminLabel('雾天专属的环境声 + 全场变闷（低通）', 'Add fog ambience and muffle scene audio with a low-pass filter.'),
         poolHtml('fog') +
-        '<button class="btn btn-secondary btn-sm" id="sw-fog-play">试听</button>' +
+        '<button class="btn btn-secondary btn-sm" id="sw-fog-play">' + adminLabel('试听', 'Preview') + '</button>' +
         '<div class="sw-r2" style="margin-top:7px">' +
-          '<div class="sw-fld"><label>雾声音量</label><input id="sw-fog-vol" type="number" min="0" max="1" step="0.05" value="' + c.fog.maxVolume + '"></div>' +
-          '<div class="sw-fld"><label>晴天高频上限 Hz</label><input id="sw-fog-from" type="number" min="500" max="22050" value="' + c.fog.lowpassFrom + '"></div>' +
-          '<div class="sw-fld"><label>浓雾降到 Hz</label><input id="sw-fog-to" type="number" min="200" max="22050" value="' + c.fog.lowpassTo + '"></div>' +
+          '<div class="sw-fld"><label>' + adminLabel('雾声音量', 'Fog volume') + '</label><input id="sw-fog-vol" type="number" min="0" max="1" step="0.05" value="' + c.fog.maxVolume + '"></div>' +
+          '<div class="sw-fld"><label>' + adminLabel('晴天高频上限 Hz', 'Clear sky cutoff (Hz)') + '</label><input id="sw-fog-from" type="number" min="500" max="22050" value="' + c.fog.lowpassFrom + '"></div>' +
+          '<div class="sw-fld"><label>' + adminLabel('浓雾降到 Hz', 'Dense fog cutoff (Hz)') + '</label><input id="sw-fog-to" type="number" min="200" max="22050" value="' + c.fog.lowpassTo + '"></div>' +
         '</div>' +
-        '<div class="sw-note">雾浓度在两个频率之间连续插值；雾专属声音的音量随雾浓度升高。不想听雾的声音就别选。</div>', c.fog.enabled) +
+        '<div class="sw-note">' + adminLabel('雾浓度在两个频率之间连续插值；雾专属声音的音量随雾浓度升高。不想听雾的声音就别选。', 'As fog thickens, the cutoff shifts between the two frequencies and the fog sound gets louder. Leave the sound unset to use only the filter.') + '</div>', c.fog.enabled) +
 
-      card('thunder', '雷', '雷暴天气随机播放滚雷，带延迟（远处的雷先看到闪电再听到）',
+      card('thunder', adminLabel('雷', 'Thunder'), adminLabel('雷暴天气随机播放滚雷，带延迟（远处的雷先看到闪电再听到）', 'Thunder rolls at random intervals during storms, with a delay after distant lightning.'),
         poolHtml('thunder') +
-        '<button class="btn btn-secondary btn-sm" id="sw-thunder-play">试听</button>' +
+        '<button class="btn btn-secondary btn-sm" id="sw-thunder-play">' + adminLabel('试听', 'Preview') + '</button>' +
         '<div class="sw-r2" style="margin-top:7px">' +
-          '<div class="sw-fld"><label>间隔最短 秒</label><input id="sw-thunder-min" type="number" min="2" max="120" value="' + c.thunder.minGap + '"></div>' +
-          '<div class="sw-fld"><label>最长 秒</label><input id="sw-thunder-max" type="number" min="3" max="300" value="' + c.thunder.maxGap + '"></div>' +
+          '<div class="sw-fld"><label>' + adminLabel('间隔最短 秒', 'Min interval (s)') + '</label><input id="sw-thunder-min" type="number" min="2" max="120" value="' + c.thunder.minGap + '"></div>' +
+          '<div class="sw-fld"><label>' + adminLabel('最长 秒', 'Max interval (s)') + '</label><input id="sw-thunder-max" type="number" min="3" max="300" value="' + c.thunder.maxGap + '"></div>' +
         '</div>' +
-        '<div class="sw-fld"><label>音量</label><input id="sw-thunder-vol" type="number" min="0" max="1" step="0.05" value="' + c.thunder.volume + '"></div>',
+        '<div class="sw-fld"><label>' + adminLabel('音量', 'Volume') + '</label><input id="sw-thunder-vol" type="number" min="0" max="1" step="0.05" value="' + c.thunder.volume + '"></div>',
         c.thunder.enabled) +
 
       '<div style="grid-column:1/-1" class="sw-acts">' +
-        '<button class="btn btn-sm" id="sw-save">保存全部</button>' +
+        '<button class="btn btn-sm" id="sw-save">' + adminLabel('保存全部', 'Save all') + '</button>' +
         '<span class="sw-busy" id="sw-busy"></span>' +
-        '<span style="font-size:11px;color:var(--muted)">试听按「最大音量」播放；世界里由风速/雨强实时压低，所以实际会更轻</span>' +
+        '<span style="font-size:11px;color:var(--muted)">' + adminLabel('试听按「最大音量」播放；世界里由风速/雨强实时压低，所以实际会更轻', 'Previews use the maximum volume. In the world, wind speed and rain intensity can reduce the volume.') + '</span>' +
       '</div>';
 
     bind();
@@ -304,7 +303,7 @@
       b.addEventListener('click', function () {
         var k = b.getAttribute('data-trysel');
         var u = ($('sw-' + k + '-add') || {}).value;
-        if (!u) { alert('素材库里没有别的声音可试听了'); return; }
+        if (!u) { alert(adminText('素材库里没有别的声音可试听了', 'No other sounds are available to preview.')); return; }
         preview(k, u);
       });
     });
@@ -360,7 +359,7 @@
         var k = b.getAttribute('data-add');
         var sel = $('sw-' + k + '-add');
         var u = sel && sel.value;
-        if (!u) { alert('素材库里没有可加的音频了，试试「再生成 3 个」'); return; }
+        if (!u) { alert(adminText('素材库里没有可加的音频了，试试「再生成 3 个」', 'No more sounds to add. Try “Generate 3 more”.')); return; }
         collectAll();
         var cfg = S.config[k];
         if (cfg.candidates.indexOf(u) < 0) cfg.candidates.push(u);
@@ -426,8 +425,8 @@
       S.config = Object.assign({}, c, cfg);
       renderSummary();
       if (window.SoundWeatherPanel) window.SoundWeatherPanel.closeModal('weather');   // 存完就收，别挡着下面的广播按钮
-      toast('已保存');
-    } catch (e) { alert('保存失败：' + e.message); }
+      toast(adminText('已保存', 'Saved'));
+    } catch (e) { alert(adminText('保存失败：', 'Save failed: ') + e.message); }
   }
 
   function toast(msg) {
@@ -448,7 +447,7 @@
       S.mounted = true;
     }
     if (!window.SoundWeatherPanel) {
-      container.innerHTML = '<div style="color:#ff6b6b;font-size:12px">缺少 soundWeatherPanel.js，声音配置无法展开</div>';
+      container.innerHTML = '<div style="color:#ff6b6b;font-size:12px">' + adminLabel('缺少 soundWeatherPanel.js，声音配置无法展开', 'Cannot open sound settings. The soundWeatherPanel.js module is missing.') + '</div>';
       return;
     }
     // 页面上只留一行摘要，四张卡片挪进弹窗——否则会把天气控制页撑高七八百像素
@@ -482,25 +481,24 @@
   /** 一行摘要：风 ✓ env-wind · 雨 ✓ env-water · 雪 — · 雷 — */
   function renderSummary() {
     if (!S.config || !window.SoundWeatherPanel) return;
-    var names = { wind: '风', rain: '雨', snow: '雪', fog: '雾', thunder: '雷' };
+    var names = { wind: adminLabel('风', 'Wind'), rain: adminLabel('雨', 'Rain'), snow: adminLabel('雪', 'Snow'), fog: adminLabel('雾', 'Fog'), thunder: adminLabel('雷', 'Thunder') };
     // 雾单独在后面拼（它可能只开低通没声音），所以这里先滤掉
     var bits = SOUNDED.filter(function (k) { return k !== 'fog'; }).map(function (k) {
       var c = S.config[k] || {};
       if (!c.url) return names[k] + ' <b>—</b>';
-      if (c.enabled === false) return names[k] + ' <b>（停用）</b>' + esc(baseName(c.url));
+      if (c.enabled === false) return names[k] + ' <b>' + adminLabel('（停用）', '(Disabled) ') + '</b>' + esc(baseName(c.url));
       return names[k] + ' <i>' + esc(baseName(c.url)) + '</i>';
     });
     var fog = S.config.fog || {};
     var fogTxt = fog.url
-      ? (fog.enabled === false ? '<b>（停用）</b>' + esc(baseName(fog.url)) : '<i>' + esc(baseName(fog.url)) + '</i>')
-      : (fog.enabled === false ? '<b>关</b>' : '<i>低通</i>');
-    window.SoundWeatherPanel.setSummary(bits.join('　·　') + '　·　雾 ' + fogTxt);
+      ? (fog.enabled === false ? '<b>' + adminLabel('（停用）', '(Disabled) ') + '</b>' + esc(baseName(fog.url)) : '<i>' + esc(baseName(fog.url)) + '</i>')
+      : (fog.enabled === false ? '<b>' + adminLabel('关', 'Off') + '</b>' : '<i>' + adminLabel('低通', 'Low-pass filter') + '</i>');
+    window.SoundWeatherPanel.setSummary(bits.join('　·　') + '　·　' + adminLabel('雾', 'Fog') + ' ' + fogTxt);
   }
 
   window.SoundWeather = { mount: mount };
 
-  // 自动挂载：页面里存在 #weather-sound-host 就挂上去（天气控制子页就是这么接的），
-  // 这样 admin.html 只需要一个空 div + 一个 script 标签，不用改那边的业务代码。
+  // The admin panel mounts on first visit to the weather tab.
   function autoMount() {
     var host = document.getElementById('weather-sound-host');
     if (host && !host.getAttribute('data-mounted')) {
@@ -508,7 +506,9 @@
       mount(host);
     }
   }
-  if (document.readyState === 'loading') {
+  if (document.getElementById('page-world')) {
+    window.SoundWeather.ensureMounted = autoMount;
+  } else if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', autoMount);
   } else {
     setTimeout(autoMount, 0);

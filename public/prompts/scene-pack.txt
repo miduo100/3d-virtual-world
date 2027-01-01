@@ -92,6 +92,8 @@ zip 里绝对不要有：node_modules/、.git/、src/、package.json、tsconfig�
 
 在作品脚本最前面：
     const ctx = await Genesis.ready;      // 等平台完成登录、角色、场景配置
+
+给作品的操作界面、加载状态、错误提示和场景内的地名、门牌、交互提示准备中英文。用 ctx.locale 初始化显示语言，支持 zh-CN、en-US，缺译回退原文。实现 applyLocale 后用 Genesis.on('locale', applyLocale) 响应平台切换，重绘 Canvas 文字并更新纹理。保留玩家输入、相机位置、进度、任务键、奖励键和链接。不要把聊天消息或用户数据发送给翻译服务。
 加载过程中分阶段报进度：
     Genesis.loading({ stage: '加载城市', progress: 0.3 });   // progress 0~1
 出错时：
@@ -211,6 +213,7 @@ zip 里绝对不要有：node_modules/、.git/、src/、package.json、tsconfig�
 □ 双击解压后的 index.html 能进，能玩，控制台无 error
 □ genesis.scene.json 在包根，字段名和上面模板完全一致，能被 JSON.parse
 □ 加载过程调了 Genesis.loading，能调通 Genesis.ready，出错会调 Genesis.error
+□ 在作品中将中文切到英文再切回中文，界面和场景文字同步更新，角色位置和进度保留
 □ 接了同场（network.mode=sdk-realtime）：调了 Genesis.sync.join，每帧上报自己位置，画了别人的替身（胶囊体+名字）
 □ 若配了奖励：位置按管理员描述摆放，奖励点坐标集中成 REWARD_POINTS 常量，引 /sdk/genesis-pickup.js 调 GenesisPickup.start（或自行实现走近点击调 Genesis.reward.request(ruleKey)），已领隐藏、游客提示登录，不在作品里画确认领取/入包 UI
 □ 场景里没有自己写的登录 / 存档 / WebSocket / fetch('/api/...')

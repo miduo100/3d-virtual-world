@@ -3,7 +3,7 @@
 > 🌐 [English](./README.md) | 简体中文
 
 [![License](https://img.shields.io/badge/License-Subscription-blue.svg)](./LICENSE)
-[![Node.js](https://img.shields.io/badge/Node.js-≥18-green.svg)](https://nodejs.org)
+[![Node.js](https://img.shields.io/badge/Node.js-22.12%2B-green.svg)](https://nodejs.org)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-≥17-blue.svg)](https://www.postgresql.org)
 [![Three.js](https://img.shields.io/badge/Three.js-0.185-black.svg)](https://threejs.org)
 [![MCP](https://img.shields.io/badge/MCP-%2Fmcp%20%2B%20%2Fmcp%2Fbuild-7F77DD.svg)](./docs/MCP能做什么.md)
@@ -186,11 +186,17 @@
 
 | 软件 | 最低版本 | 推荐版本 |
 |------|---------|---------|
-| Node.js | 18.x | 20.x |
+| Node.js | 22.12 | 24.x |
 | PostgreSQL | 17 | 18.1 |
 | 端口 | 3002（应用 + WebSocket 共用）| - |
 
-> **完整部署流程**（环境配置 / .env 详解 / 数据库导入 / Nginx / PM2 / 联邦系统）请参阅独立部署文档：
+**初次安装**请先建一个 UTF-8 空库，并限制安装页仅管理员可访问。
+
+1. 将源码复制到独立运行目录。只在这个新目录中移走仓库自带的示例 `.env`，执行 `npm ci --omit=dev`。Linux x64 glibc 版完整安装包已含依赖，可跳过这一步。
+2. 执行 `node src/server.js`，本机打开 `http://127.0.0.1:3002/install`。测试数据库连接，填写世界名称、网址和管理员账号密码，点「开始安装」。向导自动建表，无需手工导入。
+3. 向导退出后，如未自动重启，再执行一次启动命令。妥善保管生成的 `.env`，不要提交到 Git。使用第三方 AI 或云服务前，在管理后台配置自己的 API 密钥。
+
+**已有世界**请先备份站点和数据库，再按增量升级包内的说明升级。不要重新导入新装模板或运行安装向导。
 
 | 文档 | 说明 |
 |------|------|
@@ -207,10 +213,9 @@
 | 3D 主世界 | `http://localhost:3002/world` | 主世界直达，不受首页设置影响 |
 | 托管作品直达 | `http://localhost:3002/play/<slug>` | 任一个已启用的 AI 作品（slug 见后台「AI 作品接入」） |
 | 管理后台 | `http://localhost:3002/admin.html` | 含「AI 作品接入」「MCP 搭建」 |
-| 管理员登录页 | `http://localhost:3002/admin_login.html` | |
+| 管理员登录页 | `http://localhost:3002/admin_login.html` | 使用安装时设置的账号和密码 |
 | MCP 端点 | `http://localhost:3002/mcp` / `http://localhost:3002/mcp/build` | 前者给访客 AI 逛世界，后者给创建者 AI 搭世界；见 [MCP 能做什么](./docs/MCP能做什么.md) |
 | Agent 发现页 | `http://localhost:3002/agents/` | 给 AI Agent 看的入口说明页 |
-| 默认管理员账号 | `admin / admin123456` | **请立即修改！** |
 
 ---
 
@@ -269,7 +274,7 @@
 ├── database/                         # SQL 迁移脚本
 ├── docs/                             # 设计文档：AI 作品接入规范、MCP 能力说明、开发规划
 ├── examples/mcp-server/              # agent-virtual-world npm 包源码（独立发布的 MCP stdio 客户端）
-├── db_export.sql                     # 完整数据库导出
+├── db_export.sql                     # 新装模板，与 database/00_init_all.sql 相同
 ├── Dockerfile                        # Docker 构建配置
 ├── docker-compose.yml                # Docker Compose 编排
 ├── package.json                      # 项目依赖
@@ -500,7 +505,7 @@ taskkill /PID <进程ID> /F
 
 ### 启动报错：`column "xxx" does not exist`
 
-数据库缺少字段，执行迁移脚本或重新导入 `db_export.sql`。
+先核对连接的数据库和启动日志。已有站点请备份后排查缺失的增量迁移与数据库权限，切勿重导全量模板。详见[数据库安装与升级](./数据库导入.md)。
 
 ### 前端报错：`Failed to fetch`
 

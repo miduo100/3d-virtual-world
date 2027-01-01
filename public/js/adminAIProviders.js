@@ -2,519 +2,387 @@
  * 济宁米多信息科技有限公司 版权所有
  * 如需获取软件授权请联系：888@miduo100.com / 15660440944
  */
-// AI提供商管理功能
+// 按用途管理 AI 服务，列表读取经遮蔽的配置值。
+(function () {
+  'use strict';
 
-// i18n 兜底：未初始化时返回 key 本身
-const _tcfg = (k) => (window.i18n && window.i18n.t) ? window.i18n.t(k) : k;
-const _tcfgp = (k, p) => (window.i18n && window.i18n.tp) ? window.i18n.tp(k, p) : k;
-
-let aiProviders = [];
-
-// 加载AI提供商列表
-async function loadAIProviders() {
-  const container = document.getElementById('ai-providers-list');
-  
-  try {
-    const response = await fetch('/api/ai-providers/providers');
-    const data = await response.json();
-    
-    if (data.success && data.providers) {
-      aiProviders = data.providers;
-      renderAIProviders(data.providers);
-    } else {
-      container.innerHTML = `
-        <div style="text-align: center; padding: 40px; color: #ff0000;">
-          <div style="font-size: 48px; margin-bottom: 15px;">❌</div>
-          <div>${_tcfg('adminSystem.loadFailed')}</div>
-        </div>
-      `;
-    }
-  } catch (error) {
-    console.error('加载AI提供商失败:', error);
-    container.innerHTML = `
-      <div style="text-align: center; padding: 40px; color: #ff0000;">
-        <div style="font-size: 48px; margin-bottom: 15px;">❌</div>
-        <div>${_tcfgp('adminSystem.loadFailedMsg', { message: error.message })}</div>
-      </div>
-    `;
-  }
-}
-
-// 渲染AI提供商列表
-function renderAIProviders(providers) {
-  const container = document.getElementById('ai-providers-list');
-  
-  if (!providers || providers.length === 0) {
-    container.innerHTML = `
-      <div style="text-align: center; padding: 40px; color: #888;">
-        <div style="font-size: 48px; margin-bottom: 15px;">🤖</div>
-        <div>${_tcfg('adminSystem.empty')}</div>
-      </div>
-    `;
-    return;
-  }
-  
-  // 按类型分组（支持多类型provider_type用逗号分隔）
-  const groupedProviders = {};
-  providers.forEach(provider => {
-    // 支持多类型，如 "chat,image_to_3d"
-    const types = provider.provider_type.split(',').map(t => t.trim());
-    
-    types.forEach(type => {
-      if (!groupedProviders[type]) {
-        groupedProviders[type] = [];
-      }
-      // 避免重复添加
-      if (!groupedProviders[type].find(p => p.id === provider.id)) {
-        groupedProviders[type].push(provider);
-      }
-    });
-  });
-  
-  const typeNames = {
-    'chat': _tcfg('adminSystem.typeChat'),
-    'image_to_3d': _tcfg('adminSystem.typeImgTo3d'),
-    'text_to_3d': _tcfg('adminSystem.typeTextTo3d'),
-    'tts': _tcfg('adminSystem.typeTts'),
-    'stt': _tcfg('adminSystem.typeStt'),
-    'sfx': _tcfg('adminSystem.typeSfx')
+  const root = document.getElementById('ai-providers-list');
+  const t = (zh, en) => window.adminText(zh, en);
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c =>
+    ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'})[c]);
+  const api = '/api/ai-providers/providers';
+  const services = {
+    chat: ['AI 对话', 'AI chat', '用于角色对话和文本生成', 'Character conversations and text generation', 'M4 4h16v13H9l-5 4V4Z M8 9h8 M8 13h5'],
+    model3d: ['3D 生成', '3D modeling', '用图片或文字生成 3D 模型', 'Generate 3D models from images or text', 'm12 2 9 5v10l-9 5-9-5V7Z M3 7l9 5 9-5 M12 12v10'],
+    sfx: ['音效生成', 'Sound effects', '用文字描述生成音效和环境声', 'Generate sound effects and ambience from text', 'M3 10v4 M7 6v12 M12 2v20 M17 6v12 M21 10v4'],
+    tts: ['语音合成', 'Speech synthesis', '将文字读成语音', 'Read text aloud'],
+    stt: ['语音识别', 'Speech recognition', '将语音转成文字', 'Convert speech to text'],
+    embedding: ['文本向量', 'Embeddings', '将文本转换成向量', 'Convert text into vectors']
   };
-  
-  container.innerHTML = Object.entries(groupedProviders).map(([type, typeProviders]) => `
-    <div style="margin-bottom: 30px;">
-      <h4 style="color: #667eea; margin-bottom: 15px; font-size: 18px;">
-        ${typeNames[type] || type}
-      </h4>
-      <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;">
-        ${typeProviders.map(provider => renderProviderCard(provider)).join('')}
-      </div>
-    </div>
-  `).join('');
-}
-
-// 渲染单个提供商卡片
-function renderProviderCard(provider) {
-  const statusColor = provider.is_enabled ? '#00ff00' : '#888';
-  const statusText = provider.is_enabled ? _tcfg('adminSystem.cardEnabled') : _tcfg('adminSystem.cardDisabled');
-  const isDefault = provider.is_default ? `<span style="background: #ffc107; color: #000; padding: 2px 8px; border-radius: 3px; font-size: 11px; margin-left: 8px;">${_tcfg('adminSystem.cardDefault')}</span>` : '';
-  
-  // 多功能标签
-  const types = provider.provider_type.split(',').map(t => t.trim());
-  const typeLabels = {
-    'chat': _tcfg('adminSystem.badgeChat'),
-    'image_to_3d': _tcfg('adminSystem.badgeImgTo3d'),
-    'text_to_3d': _tcfg('adminSystem.badgeTextTo3d'),
-    'tts': _tcfg('adminSystem.badgeTts'),
-    'stt': _tcfg('adminSystem.badgeStt'),
-    'sfx': _tcfg('adminSystem.badgeSfx')
+  const feature = key => {
+    const [name, nameEn, detail, detailEn, icon] = Object.hasOwn(services, key) ? services[key] : [key,key,key,key];
+    return { name:t(name,nameEn), description:t(detail,detailEn), icon:icon || 'M5 5h14v14H5z M9 9h6v6H9z' };
   };
-  const featureBadges = types.length > 1 
-    ? `<div style="margin-top: 6px;">${types.map(t => 
-        `<span style="background: rgba(102, 126, 234, 0.3); color: #667eea; padding: 2px 6px; border-radius: 3px; font-size: 10px; margin-right: 4px;">${typeLabels[t] || t}</span>`
-      ).join('')}</div>` 
-    : '';
-  
-  // 获取配置状态
-  const configs = provider.configs || [];
-  const configuredCount = configs.filter(c => c.has_value).length;
-  const totalCount = configs.length;
-  const configStatus = configuredCount === totalCount && totalCount > 0 
-    ? `<span style="color: #00ff00;">${_tcfg('adminSystem.cardConfigured')}</span>` 
-    : `<span style="color: #ffa500;">${_tcfgp('adminSystem.cardNotConfigured', { configured: configuredCount, total: totalCount })}</span>`;
-  
-  return `
-    <div style="
-      background: rgba(0, 0, 0, 0.4);
-      border: 2px solid ${provider.is_enabled ? '#00ff00' : '#444'};
-      border-radius: 8px;
-      padding: 14px;
-    ">
-      <div style="display: flex; justify-content: space-between; align-items: start; margin-bottom: 10px;">
-        <div style="flex: 1; min-width: 0;">
-          <div style="display: flex; align-items: center; margin-bottom: 6px;">
-            <h4 style="color: #00ff00; margin: 0; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${provider.display_name}</h4>
-            ${isDefault}
-          </div>
-          <div style="color: #888; font-size: 12px; margin-bottom: 6px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;">${provider.description || ''}</div>
-          ${featureBadges}
-          <div style="font-size: 11px; margin-top: 6px;">
-            <span style="color: ${statusColor};">${statusText}</span>
-            <span style="margin-left: 10px;">${configStatus}</span>
-          </div>
-        </div>
-        <div style="display: flex; gap: 8px; align-items: center; flex-shrink: 0;">
-          <label class="switch">
-            <input type="checkbox" 
-                   ${provider.is_enabled ? 'checked' : ''} 
-                   onchange="toggleProvider(${provider.id}, this.checked)">
-            <span class="slider"></span>
-          </label>
-        </div>
-      </div>
-      
-      <div style="display: grid; gap: 8px; margin-top: 10px;">
-        <button onclick="showProviderConfig(${provider.id})" style="
-          padding: 8px 10px;
-          background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-          color: white;
-          border: none;
-          border-radius: 5px;
-          cursor: pointer;
-          font-weight: bold;
-          font-size: 13px;
-        ">${_tcfg('adminSystem.cardConfigure')}</button>
-        
-        ${provider.is_enabled ? `
-          <button onclick="testProviderConnection(${provider.id})" style="
-            padding: 8px 10px;
-            background: #00cc00;
-            color: white;
-            border: none;
-            border-radius: 5px;
-            cursor: pointer;
-            font-weight: bold;
-            font-size: 13px;
-          ">${_tcfg('adminSystem.cardTest')}</button>
-        ` : ''}
-        
-        ${!provider.is_default ? `
-          <button onclick="setDefaultProvider(${provider.id})" style="
-            padding: 8px 10px;
-            background: #ffc107;
-            color: #000;
-            border: none;
-            border-radius: 5px;
-            cursor: pointer;
-            font-weight: bold;
-            font-size: 13px;
-          ">${_tcfg('adminSystem.cardSetDefault')}</button>
-        ` : ''}
-      </div>
-    </div>
-  `;
-}
+  const svg = path => `<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"><path d="${path}"/></svg>`;
+  const types = p => String(p.provider_type || t('其他','Other')).split(',').map(k=>k.trim()).filter(Boolean);
+  const scope = p => types(p).map(k => {
+    if (k === 'image_to_3d') return t('图生 3D','Image to 3D');
+    if (k === 'text_to_3d') return t('文生 3D','Text to 3D');
+    return feature(k).name;
+  }).join(' · ');
+  const groupKey = key => ['image_to_3d','text_to_3d'].includes(key) ? 'model3d' : key;
+  const fields = p => Array.isArray(p.config_schema?.fields) ? p.config_schema.fields : [];
+  const config = (p, f) => p.configs?.find(c=>c.key === f.key);
+  const missing = p => fields(p).filter(f=>f.required && !config(p,f)?.has_value);
+  const sensitive = (p,f) => f.sensitive || f.type === 'password' || config(p,f)?.is_sensitive;
+  const isModel = f => ['model','model_id'].includes(f.key) || String(f.label).includes('模型');
+  const fieldName = f => {
+    const en = {region:'Region', model:'Model', model_id:'Model', endpoint_id:'Endpoint ID', api_key:'API key',
+      base_url:'API URL', format:'Format', sample_rate:'Sample rate', api_path:'API path', auth_mode:'Authentication',
+      enable_3d:'Enable 3D generation', enable_chat:'Enable chat', output_format:'Output format'};
+    return t(f.label || f.key, Object.hasOwn(en,f.key) ? en[f.key] : f.label || f.key);
+  };
+  const hint = () => {
+    if (selected === 'chat') return t('AI 世界大脑和自定义 NPC 单独指定的服务商优先。','Individual settings for World Brain and custom NPCs take priority.');
+    if (selected === 'model3d') return t('同名服务按编号区分。图生和文生共用同一条配置时，修改会同时生效。','IDs distinguish providers with the same name. Changes affect all capabilities listed on that row.');
+    if (selected === 'sfx') return t('试生成会调用服务商接口，可能产生费用，开始前需确认。','A trial makes a real API call and may incur charges. Confirmation is required.');
+    return t('管理接入信息并检查配置是否完整。','Manage credentials and check required settings.');
+  };
 
-// 启用/禁用提供商
-async function toggleProvider(providerId, enabled) {
-  try {
-    const response = await fetch(`/api/ai-providers/providers/${providerId}/toggle`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${localStorage.getItem('adminToken')}`
-      },
-      body: JSON.stringify({ enabled })
-    });
-    
-    const data = await response.json();
-    
-    if (data.success) {
-      // 刷新列表
-      await loadAIProviders();
-    } else {
-      alert(_tcfgp('adminSystem.opFailed', { message: data.error }));
-      await loadAIProviders(); // 重新加载恢复状态
-    }
-  } catch (error) {
-    console.error('切换提供商状态失败:', error);
-    alert(_tcfgp('adminSystem.opFailed', { message: error.message }));
-    await loadAIProviders(); // 重新加载恢复状态
-  }
-}
+  let providers = [], selected = 'chat', generation = 0;
+  const find = id => providers.find(p=>String(p.id) === String(id));
+  const name = p => p.display_name || p.provider_name || `#${p.id}`;
+  const fullName = p => providers.some(q=>q.id !== p.id && name(q) === name(p)) ? `${name(p)} #${p.id}` : name(p);
+  const btn = (action,label,id='',style='') =>
+    `<button type="button" class="cfg-btn ${style}" data-ai="${action}" data-id="${esc(id)}">${esc(label)}</button>`;
 
-// 显示提供商配置对话框
-async function showProviderConfig(providerId) {
-  try {
-    const response = await fetch(`/api/ai-providers/providers/${providerId}?include_sensitive=true`, {
-      headers: {
-        'Authorization': `Bearer ${localStorage.getItem('adminToken')}`
+  // 一个 ID 只对应一份配置，图生和文生合并展示。后台切换默认仍按完整 provider_type 匹配。
+  function groupProviders(){
+    const groups = new Map(Object.keys(services).map(key=>[key, []]));
+    providers.forEach(p=>{
+      for (const key of new Set(types(p).map(groupKey))) {
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(p);
       }
     });
-    
-    const data = await response.json();
-    
-    if (!data.success || !data.provider) {
-      alert(_tcfg('adminSystem.getConfigFailed'));
+    return [...groups].filter(([,rows])=>rows.length);
+  }
+
+  function category([key,rows]){
+    const {name:label, icon} = feature(key);
+    const enabled = rows.filter(p=>p.is_enabled);
+    const defaults = enabled.filter(p=>p.is_default);
+    let summary = t('暂未启用','Not enabled');
+    if (defaults.length) summary = `${t('默认','Default')} · ${defaults.map(fullName).join(' / ')}`;
+    else if (rows.some(p=>p.is_default)) summary = t('默认服务已停用','Default disabled');
+    else if (enabled.length) summary = (enabled.length===1 ? fullName(enabled[0])+' · ' : '') + t('未设默认','No default');
+    return `<button type="button" class="ai-category" data-ai="group" data-id="${esc(key)}" aria-pressed="${key===selected}">
+      <span><b>${svg(icon)}${esc(label)}</b><small>${enabled.length} / ${rows.length} ${t('已启用','enabled')}</small></span>
+      <span><strong>${esc(summary)}</strong>${svg(key===selected?'m6 9 6 6 6-6':'m9 6 6 6-6 6')}</span>
+    </button>`;
+  }
+
+  function providerRow(p){
+    const need = missing(p);
+    const enabled = p.is_enabled;
+    const status = need.length ? t('待配置','Incomplete') :
+      (p.configs?.some(c=>c.has_value) ? t('已配置','Configured') : t('无必填项','No required fields'));
+    const detail = need.length ? `${t('缺少','Missing')} ${need.map(fieldName).join(' / ')}` : '';
+    const extra = types(p).length>1 || selected==='model3d' ? `<small>${esc(scope(p))}</small>` : '';
+    const badge = p.is_default ? `<span class="ai-badge">${enabled?t('默认','Default'):t('默认已停用','Default disabled')}</span>` : '';
+    let quick = '';
+    if (!need.length && !enabled) quick = btn('enable',t('启用','Enable'),p.id,'cfg-ghost');
+    if (!need.length && enabled && !p.is_default) quick = btn('default',t('设为默认','Set default'),p.id,'cfg-ghost');
+    return `<div class="ai-row" role="row">
+      <div role="cell"><div class="ai-name"><strong>${esc(fullName(p))}</strong>${badge}</div>${extra}</div>
+      <div role="cell" class="${need.length?'ai-warn':'ai-muted'}">${status}${detail?`<small>${esc(detail)}</small>`:''}</div>
+      <div role="cell" class="ai-state ${enabled?'ai-on':'ai-muted'}">${enabled?t('已启用','Enabled'):t('未启用','Disabled')}</div>
+      <div role="cell" class="ai-actions">${quick}${btn('edit',need.length?t('去配置','Configure'):t('管理','Manage'),p.id)}</div>
+    </div>`;
+  }
+
+  function render(){
+    const groups=groupProviders();
+    if (!groups.length) {
+      root.innerHTML=`<p class="ai-message">${t('尚无 AI 服务商','No AI providers yet')}</p>`;
       return;
     }
-    
-    const provider = data.provider;
-    const schema = provider.config_schema?.fields || [];
-    
-    // 创建配置对话框
-    const modal = document.createElement('div');
-    modal.className = 'modal active';
-    modal.innerHTML = `
-      <div class="modal-content" style="max-width: 600px;">
-        <div class="modal-header">
-          <h2>${_tcfgp('adminSystem.modalConfigTitle', { name: provider.display_name })}</h2>
-          <button class="close-btn" onclick="this.closest('.modal').remove()">×</button>
+    const [key,rows] = groups.find(([id])=>id===selected) || groups[0];
+    selected=key;
+    rows.sort((a,b)=>b.is_enabled-a.is_enabled || b.is_default-a.is_default || missing(a).length-missing(b).length);
+    const heading=esc(feature(key).description);
+    root.innerHTML=`<div class="ai-choices" role="group" aria-label="${t('按用途管理','Filter by purpose')}">${groups.map(category).join('')}</div>
+      <section class="ai-results">
+        <header><h3>${heading}</h3><small>${rows.length} ${t('条配置','configurations')}</small></header>
+        <div role="table" aria-label="${heading}">
+          <div role="row" class="ai-row ai-columns">${[t('服务商','Provider'),t('配置情况','Configuration'),t('启用状态','Status'),t('操作','Actions')].map(label=>`<div role="columnheader">${label}</div>`).join('')}</div>
+          ${rows.map(providerRow).join('')}
         </div>
-        
-        <div style="margin-bottom: 20px; padding: 15px; background: rgba(102, 126, 234, 0.1); border-left: 4px solid #667eea; border-radius: 5px;">
-          <div style="color: #667eea; font-weight: bold; margin-bottom: 5px;">${_tcfg('adminSystem.modalConfigHint')}</div>
-          <div style="color: #ccc; font-size: 13px;">
-            ${provider.description || _tcfg('adminSystem.modalHintDefault')}
-          </div>
-        </div>
-        
-        <form id="provider-config-form" onsubmit="saveProviderConfig(event, ${providerId})">
-          ${schema.map(field => renderConfigField(field, provider)).join('')}
-          
-          <div class="action-btns" style="margin-top: 25px;">
-            <button type="submit" class="btn" style="background: linear-gradient(135deg, #00ff00 0%, #00cc00 100%);">
-              ${_tcfg('adminSystem.modalSave')}
-            </button>
-            <button type="button" class="btn btn-secondary" onclick="this.closest('.modal').remove()">
-              ${_tcfg('adminSystem.cancel')}
-            </button>
-          </div>
-        </form>
-      </div>
-    `;
-    
-    document.body.appendChild(modal);
-  } catch (error) {
-    console.error('加载配置失败:', error);
-    alert(_tcfgp('adminSystem.loadConfigFailed', { message: error.message }));
+        <footer>${svg('M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 11v5 M12 7h.01')}${hint()}</footer>
+      </section><div class="ai-message" role="status"></div>`;
   }
-}
 
-// 渲染配置字段
-function renderConfigField(field, provider) {
-  // 获取当前值
-  const currentConfig = (provider.configs || []).find(c => c.key === field.key);
-  const currentValue = currentConfig ? currentConfig.value : (field.default || '');
-  
-  const required = field.required ? 'required' : '';
-  const placeholder = field.placeholder || '';
-  
-  // 先算好提示文本（避免嵌套模板字符串）
-  const optCount = (field.options || []).length;
-  const selectHintText = _tcfg('adminSystem.selectHint') + (optCount > 0 ? _tcfgp('adminSystem.selectOptions', { count: optCount }) : '');
-  
-  if (field.type === 'select') {
-    // 对于模型字段或选项超过5个的，使用可搜索的input+datalist
-    const isModelField = field.key === 'model' || field.label.includes('模型');
-    const useDatalist = isModelField || (field.options || []).length > 5;
-    
-    if (useDatalist) {
-      const datalistId = `datalist-${field.key}-${Date.now()}`;
-      return `
-        <div class="form-group">
-          <label>${field.label} ${field.required ? '*' : ''}</label>
-          <input 
-            type="text" 
-            name="${field.key}" 
-            list="${datalistId}"
-            value="${currentValue}"
-            placeholder="${_tcfgp('adminSystem.inputOrSelect', { label: field.label })}"
-            ${required}
-            style="
-              width: 100%;
-              padding: 12px;
-              background: rgba(0, 0, 0, 0.5);
-              border: 2px solid #00ff00;
-              color: #fff;
-              border-radius: 5px;
-              font-family: 'Courier New', monospace;
-            ">
-          <datalist id="${datalistId}">
-            ${(field.options || []).map(opt => `
-              <option value="${opt}">${opt}</option>
-            `).join('')}
-          </datalist>
-          <div style="color: #888; font-size: 11px; margin-top: 5px;">
-            ${selectHintText}
-          </div>
-        </div>
-      `;
-    } else {
-      return `
-        <div class="form-group">
-          <label>${field.label} ${field.required ? '*' : ''}</label>
-          <select name="${field.key}" ${required} style="
-            width: 100%;
-            padding: 12px;
-            background: rgba(0, 0, 0, 0.5);
-            border: 2px solid #00ff00;
-            color: #fff;
-            border-radius: 5px;
-          ">
-            ${(field.options || []).map(opt => `
-              <option value="${opt}" ${currentValue === opt ? 'selected' : ''}>${opt}</option>
-            `).join('')}
-          </select>
-        </div>
-      `;
+  async function request(path='',body){
+    const options={cache:'no-store'};
+    if (path) options.headers={Authorization:`Bearer ${localStorage.getItem('adminToken')}`};
+    if (body) {
+      options.method='POST';
+      options.headers['Content-Type']='application/json';
+      options.body=JSON.stringify(body);
     }
-  } else if (field.type === 'password') {
-    return `
-      <div class="form-group">
-        <label>${field.label} ${field.required ? '*' : ''}</label>
-        <input type="password" 
-               name="${field.key}" 
-               placeholder="${placeholder}"
-               value="${currentValue}"
-               ${required}
-               style="
-                 width: 100%;
-                 padding: 12px;
-                 background: rgba(0, 0, 0, 0.5);
-                 border: 2px solid #00ff00;
-                 color: #fff;
-                 border-radius: 5px;
-                 font-family: 'Courier New', monospace;
-               ">
-        <div style="display: flex; align-items: center; margin-top: 8px;">
-          <input type="checkbox" id="show-${field.key}" onchange="togglePasswordVisibility('${field.key}')" style="margin-right: 8px;">
-          <label for="show-${field.key}" style="color: #888; font-size: 12px; cursor: pointer; margin: 0;">${_tcfg('adminSystem.showKey')}</label>
-        </div>
-      </div>
-    `;
-  } else {
-    return `
-      <div class="form-group">
-        <label>${field.label} ${field.required ? '*' : ''}</label>
-        <input type="text" 
-               name="${field.key}" 
-               placeholder="${placeholder}"
-               value="${currentValue}"
-               ${required}
-               style="
-                 width: 100%;
-                 padding: 12px;
-                 background: rgba(0, 0, 0, 0.5);
-                 border: 2px solid #00ff00;
-                 color: #fff;
-                 border-radius: 5px;
-                 font-family: 'Courier New', monospace;
-               ">
-      </div>
-    `;
+    const response=await fetch(api+path,options);
+    const data=await response.json();
+    if (!response.ok || !data.success) throw new Error(data.message || data.error || t('操作失败','Action failed'));
+    return data;
   }
-}
 
-// 切换密码可见性
-function togglePasswordVisibility(fieldKey) {
-  const checkbox = document.getElementById(`show-${fieldKey}`);
-  const input = document.querySelector(`input[name="${fieldKey}"]`);
-  
-  if (checkbox && input) {
-    input.type = checkbox.checked ? 'text' : 'password';
-  }
-}
-
-// 保存提供商配置
-async function saveProviderConfig(event, providerId) {
-  event.preventDefault();
-  
-  const form = event.target;
-  const formData = new FormData(form);
-  const configs = {};
-  
-  for (let [key, value] of formData.entries()) {
-    configs[key] = value;
-  }
-  
-  try {
-    const response = await fetch(`/api/ai-providers/providers/${providerId}/config`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${localStorage.getItem('adminToken')}`
-      },
-      body: JSON.stringify({ configs })
-    });
-    
-    const data = await response.json();
-    
-    if (data.success) {
-      alert(_tcfg('adminSystem.saveSuccess'));
-      // 关闭对话框
-      form.closest('.modal').remove();
-      // 刷新列表
-      await loadAIProviders();
-    } else {
-      alert(_tcfgp('adminSystem.saveFailed', { message: data.message }));
+  async function loadAIProviders(message=''){
+    const seq=++generation;
+    root.setAttribute('aria-busy','true');
+    if (!providers.length) root.textContent=t('正在读取 AI 服务…','Loading AI services…');
+    try {
+      const {providers:list}=await request();
+      if (seq!==generation) return;
+      providers=[...new Map(list.map(p=>[String(p.id),p])).values()];
+      render();
+      if (message && typeof message==='string') root.querySelector('.ai-message').textContent=message;
+    } catch {
+      if (seq===generation) root.innerHTML=`<div class="ai-message ai-warn" role="alert">${t('无法读取 AI 服务。','Could not load AI services.')} ${btn('reload',t('重新加载','Reload'))}</div>`;
+    } finally {
+      if (seq===generation) root.removeAttribute('aria-busy');
     }
-  } catch (error) {
-    console.error('保存配置失败:', error);
-    alert(_tcfgp('adminSystem.saveFailed', { message: error.message }));
   }
-}
 
-// 测试提供商连接
-async function testProviderConnection(providerId) {
-  try {
-    const btn = event.target;
-    const originalText = btn.innerHTML;
-    btn.innerHTML = _tcfg('adminSystem.testing');
-    btn.disabled = true;
-    
-    const response = await fetch(`/api/ai-providers/providers/${providerId}/test`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${localStorage.getItem('adminToken')}`
+  function dialog(title,content,compact=false){
+    const node=document.createElement('dialog');
+    node.className=`ai-dialog${compact?' ai-compact':''}`;
+    node.setAttribute('aria-label',title);
+    node.innerHTML=`<header><h3>${esc(title)}</h3>${btn('close',t('关闭','Close'),'','cfg-ghost')}</header>${content}
+      <div class="ai-message" role="status"></div>`;
+    node.addEventListener('close',()=>node.remove(),{once:true});
+    root.append(node);
+    node.showModal();
+    return node;
+  }
+
+  async function run(node,button,task){
+    if (node.getAttribute('aria-busy')==='true') return;
+    const message=node.querySelector('.ai-message');
+    const label=button.textContent;
+    node.setAttribute('aria-busy','true');
+    button.disabled=true;
+    button.textContent=t('处理中…','Working…');
+    message.classList.remove('ai-warn');
+    message.textContent='';
+    try {
+      await task();
+    } catch (err) {
+      message.textContent=err.message || t('操作失败，请稍后重试。','Action failed. Please try again.');
+      message.classList.add('ai-warn');
+    } finally {
+      node.removeAttribute('aria-busy');
+      button.disabled=false;
+      button.textContent=label;
+    }
+  }
+
+  function confirmAction(p,action,editor){
+    const label=fullName(p);
+    const uses=scope(p);
+    let title,detail,confirmLabel,success;
+    if (action==='default'){
+      const previous=providers.filter(q=>q.provider_type===p.provider_type && q.is_default).map(fullName).join(' / ');
+      title=t('切换默认服务商','Change default provider');
+      detail=`${uses} · ${previous || t('未指定','None')} → ${label}`;
+      detail+=t('。原服务商的启用状态不变，单独指定服务商的业务仍沿用原设置。','. Existing providers keep their status. Overrides are unaffected.');
+      confirmLabel=t('确认切换','Change default');
+      success=t(`已将 ${label} 设为默认`,`${label} is now the default.`);
+    } else if (action==='disable'){
+      title=t(`停用 ${label}？`,`Disable ${label}?`);
+      detail=t(`影响范围为 ${uses}。已保存的配置会保留。`,`Applies to ${uses}. Saved settings will be kept.`);
+      if (p.is_default) detail+=t('这是默认服务商，建议先切换默认服务。',' This is a default provider. Consider choosing a replacement first.');
+      const unavailable=types(p).filter(k=>!providers.some(q=>q.id!==p.id && q.is_enabled && types(q).includes(k)));
+      if (unavailable.length) {
+        const lost=scope({provider_type:unavailable.join(',')});
+        detail+=t(`停用后，${lost} 将没有已启用的服务商。`,` No enabled providers will remain for ${lost}.`);
       }
-    });
-    
-    const data = await response.json();
-    
-    btn.innerHTML = originalText;
-    btn.disabled = false;
-    
-    if (data.success) {
-      alert(_tcfg('adminSystem.testSuccess') + '\n\n' + data.message);
+      confirmLabel=t('确认停用','Disable');
+      success=t(`已停用 ${label}`,`${label} was disabled.`);
+    } else if (action==='enable'){
+      title=t(`启用 ${label}？`,`Enable ${label}?`);
+      detail=t(`启用后可用于 ${uses}。`,`Applies to ${uses}.`);
+      if (p.is_default) detail+=t('该服务商将恢复为默认。',' This provider will become the default again.');
+      confirmLabel=t('确认启用','Enable');
+      success=t(`已启用 ${label}`,`${label} was enabled.`);
     } else {
-      alert(_tcfg('adminSystem.testFailed') + '\n\n' + data.message);
+      title=t('试生成 1 秒音效？','Generate a one-second sample?');
+      detail=t(`这将使用已保存的 ${label} 配置真实调用接口，可能产生费用。`,`This makes a real call to ${label} using the saved settings and may incur charges.`);
+      confirmLabel=t('确认试生成','Generate sample');
     }
-  } catch (error) {
-    console.error('测试连接失败:', error);
-    alert(_tcfgp('adminSystem.testFailedMsg', { message: error.message }));
-    event.target.innerHTML = originalText;
-    event.target.disabled = false;
-  }
-}
-
-// 设置默认提供商
-async function setDefaultProvider(providerId) {
-  if (!confirm(_tcfg('adminSystem.setDefaultConfirm'))) {
-    return;
-  }
-  
-  try {
-    const response = await fetch(`/api/ai-providers/providers/${providerId}/set-default`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${localStorage.getItem('adminToken')}`
+    const node=dialog(title,`<p>${esc(detail)}</p><div class="ai-actions">${btn('close',t('取消','Cancel'))}${btn('confirm',confirmLabel,p.id,'cfg-primary')}</div>`,true);
+    const button=node.querySelector('[data-ai="confirm"]');
+    button.onclick=()=>run(node,button,async()=>{
+      if (action==='trial') {
+        await request(`/${p.id}/test`,{});
+        node.close();
+        editor.querySelector('.ai-message').textContent=t('已成功生成 1 秒测试音效。','Generated a one-second sample.');
+        return;
       }
+      if (action==='default') await request(`/${p.id}/set-default`,{});
+      else await request(`/${p.id}/toggle`,{enabled:action==='enable'});
+      node.close();
+      editor?.close();
+      await loadAIProviders(success);
     });
-    
-    const data = await response.json();
-    
-    if (data.success) {
-      alert(_tcfg('adminSystem.setDefaultSuccess'));
-      await loadAIProviders();
-    } else {
-      alert(_tcfgp('adminSystem.setDefaultFailed', { message: data.error }));
-    }
-  } catch (error) {
-    console.error('设置默认提供商失败:', error);
-    alert(_tcfgp('adminSystem.setDefaultFailed', { message: error.message }));
   }
-}
 
-// 显示添加自定义提供商对话框
-function showAddProviderDialog() {
-  alert(_tcfg('adminSystem.addProviderSoon'));
-}
+  function fieldHtml(p,f,index){
+    const c=config(p,f),secret=sensitive(p,f),saved=secret && c?.has_value;
+    const value=secret ? '' : String(c?.value ?? f.default ?? '');
+    const label=esc(fieldName(f));
+    const id=`ai-setting-${index}`;
+    const attr=`id="${id}" name="${esc(f.key)}" ${f.required && !saved ? 'required' : ''}`;
+    const placeholder=saved ? t('已保存，留空不修改','Saved, leave blank to keep') : f.placeholder || '';
+    const options=(f.options || []).map(o=>String(o));
+    const list=f.type==='select' && (isModel(f)||options.length>5);
+    let control;
+    if (f.type==='checkbox' && !secret){
+      control=`<input ${attr} type="checkbox" ${['true','1'].includes(value)?'checked':''}>`;
+    } else if (f.type==='select' && !list && !secret){
+      if (!options.includes(value)) options.unshift(value);
+      control=`<select ${attr}>${options.map(o=>`<option value="${esc(o)}" ${o===value?'selected':''}>${esc(o || t('请选择','Choose…'))}</option>`).join('')}</select>`;
+    } else {
+      control=`<input ${attr} type="${secret?'password':'text'}" ${secret?'autocomplete="new-password"':''}
+        value="${esc(value)}" placeholder="${esc(placeholder)}" ${list?`list="${id}-list"`:''}>`;
+      if (list) control+=`<datalist id="${id}-list">${options.map(o=>`<option value="${esc(o)}"></option>`).join('')}</datalist>
+        <small>${t('可选择或输入模型和自定义值。','Choose from the list or enter a custom value.')}</small>`;
+    }
+    return `<div class="ai-field">
+      <div class="ai-label"><label for="${id}">${label}${f.required?' *':''}</label>
+        ${secret?`<div>${saved?btn('reveal',t('查看已存值','View saved'),p.id,'cfg-ghost'):''}${btn('show',t('显示输入','Show input'),p.id,'cfg-ghost')}</div>`:''}
+      </div>${control}
+      ${saved?'<output hidden></output>':''}
+      ${f.description?`<small>${esc(f.description)}</small>`:''}
+    </div>`;
+  }
 
-// 导出函数供admin.html使用
-window.loadAIProviders = loadAIProviders;
-window.toggleProvider = toggleProvider;
-window.showProviderConfig = showProviderConfig;
-window.saveProviderConfig = saveProviderConfig;
-window.testProviderConnection = testProviderConnection;
-window.setDefaultProvider = setDefaultProvider;
-window.showAddProviderDialog = showAddProviderDialog;
+  // 已保存的密钥既不自动下载也不回填，查看时按需读取，留空时省略该字段。
+  async function reveal(p,node,button,input){
+    const output=button.closest('.ai-field').querySelector('output');
+    if (!output.hidden) {
+      output.textContent='';
+      output.hidden=true;
+      button.textContent=t('查看已存值','View saved');
+      return;
+    }
+    await run(node,button,async()=>{
+      const {provider}=await request(`/${p.id}?include_sensitive=true`);
+      if (!node.open) return;
+      const saved=provider.configs?.find(c=>c.key===input.name);
+      if (saved?.decrypt_error || !saved?.value || saved.value==='********') throw new Error(t('无法读取已存值，请重新填写。','Saved value is unavailable. Please re-enter it.'));
+      output.textContent=saved.value;
+      output.hidden=false;
+    });
+    if (!output.hidden) button.textContent=t('隐藏已存值','Hide saved');
+  }
+
+  async function saveProviderConfig(event,providerId){
+    event.preventDefault();
+    const form=event.target,node=form.closest('dialog'),p=find(providerId);
+    const configs=Object.create(null);
+    for (const input of form.querySelectorAll('[name]')){
+      const f=fields(p).find(field=>field.key===input.name);
+      if (!f) continue;
+      const value=input.type==='checkbox'?String(input.checked):input.value;
+      if (sensitive(p,f) && !value) continue;
+      if (value===String(config(p,f)?.value ?? '')) continue;
+      configs[input.name]=value;
+    }
+    if (!Object.keys(configs).length) {
+      node.querySelector('.ai-message').textContent=t('配置没有变化。','No changes to save.');
+      return;
+    }
+    await run(node,form.querySelector('[type="submit"]'),async()=>{
+      await request(`/${p.id}/config`,{configs});
+      node.close();
+      await loadAIProviders(t(`已保存 ${fullName(p)} 的配置。`,`Saved settings for ${fullName(p)}.`));
+    });
+  }
+
+  function showProviderConfig(id){
+    const p=find(id);
+    if (!p) return;
+    const basic=[],advanced=[];
+    fields(p).forEach((f,i)=>{
+      const section=f.required || sensitive(p,f) || isModel(f) ? basic : advanced;
+      section.push(fieldHtml(p,f,i));
+    });
+    const audio=types(p).includes('sfx');
+    const testLabel=audio?t('试生成 1 秒音效','Generate 1s sample'):t('检查配置','Check settings');
+    const node=dialog(fullName(p),`
+      <div class="ai-scope">${esc(scope(p))} · ${p.is_enabled?t('已启用','Enabled'):t('未启用','Disabled')}</div>
+      ${p.description?`<p class="ai-muted">${esc(p.description)}</p>`:''}
+      ${fields(p).length?`<form id="provider-config-form" autocomplete="off">
+        ${basic.join('')}
+        ${advanced.length?`<details ${basic.length?'':'open'}><summary>${t('高级设置','Advanced settings')}</summary>${advanced.join('')}</details>`:''}
+        <div class="ai-actions"><small>${t('* 必填项','* Required')}</small>
+          <button type="submit" class="cfg-btn cfg-primary">${t('保存配置','Save settings')}</button></div>
+      </form>`:`<p>${t('该服务没有可编辑的字段。','This provider has no editable fields.')}</p>`}
+      ${p.is_enabled?`<div class="ai-check"><small>${audio?t('试生成可能产生费用。','A sample may incur charges.'):t('仅检查已保存的必填项，不调用服务商接口。','Checks saved required fields only. No API call to the provider.')}</small>
+        <div class="ai-actions">${btn('test',testLabel,id)}${btn('disable',t('停用','Disable'),id,'cfg-ghost')}</div></div>`:''}`);
+    const form=node.querySelector('form');
+    if (form) {
+      form.onsubmit=e=>saveProviderConfig(e,id);
+      form.oninput=()=>{
+        form.dataset.dirty='true';
+        node.querySelector('.ai-message').textContent='';
+      };
+    }
+  }
+
+  root.addEventListener('cancel',event=>{
+    if (event.target.getAttribute('aria-busy')==='true') event.preventDefault();
+  },true);
+  root.addEventListener('click',event=>{
+    const button=event.target.closest('[data-ai]');
+    if (!button) return;
+    const {ai:action,id}=button.dataset;
+    const node=button.closest('dialog');
+    if (node?.getAttribute('aria-busy')==='true' || action==='confirm') return;
+    if (action==='close') return node.close();
+    if (action==='reload') return loadAIProviders();
+    if (action==='group') {
+      selected=id;
+      render();
+      root.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+      return;
+    }
+    const p=find(id);
+    if (!p) return;
+    if (action==='edit') return showProviderConfig(id);
+    if (action==='show' || action==='reveal'){
+      const input=button.closest('.ai-field').querySelector('input');
+      if (action==='reveal') return reveal(p,node,button,input);
+      input.type=input.type==='password'?'text':'password';
+      button.textContent=input.type==='text'?t('隐藏输入','Hide input'):t('显示输入','Show input');
+      return;
+    }
+    if (node?.querySelector('form')?.dataset.dirty) {
+      node.querySelector('.ai-message').textContent=t('请先保存修改，或关闭后重新打开。','Save your changes or reopen the dialog first.');
+      return;
+    }
+    if (action==='test'){
+      if (types(p).includes('sfx')) return confirmAction(p,'trial',node);
+      return run(node,button,async()=>{
+        await request(`/${id}/test`,{});
+        node.querySelector('.ai-message').textContent=t('必填项已填写，尚未验证服务连接。','Required fields are present. Connectivity was not tested.');
+      });
+    }
+    confirmAction(p,action,node);
+  });
+
+  window.addEventListener('popstate',()=>root.querySelectorAll('dialog[open]').forEach(node=>node.close()));
+  window.loadAIProviders=loadAIProviders;
+  window.showProviderConfig=showProviderConfig;
+  window.saveProviderConfig=saveProviderConfig;
+})();

@@ -1,0 +1,192 @@
+/* Scoped to the library and its modal, alongside the character editor. */
+:is(#page-weapons,#weaponModal) {
+  --wp-ink:#edf4fa; --wp-muted:#9fb2c6; --wp-accent:#75e5c1;
+  --wp-edge:#304052; --wp-panel:#151e29; --wp-dark:#0d151f;
+  color:var(--wp-ink);font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;
+  font-variant-numeric:tabular-nums;
+}
+:is(#page-weapons,#weaponModal) :is(h2,h3,p,fieldset) {margin:0;color:inherit;padding:0;border:0}
+:is(#page-weapons,#weaponModal) h2 {font-size:19px;font-weight:650}
+:is(#page-weapons,#weaponModal) :is(p,small) {font-size:12px;color:var(--wp-muted);font-weight:400}
+:is(#page-weapons,#weaponModal) .wp-row {display:flex;align-items:center;justify-content:space-between;gap:12px}
+:is(#page-weapons,#weaponModal) .wp-tools {display:flex;gap:8px;align-items:center;flex:none}
+:is(#page-weapons,#weaponModal) :is(button,input,select) {
+  border-radius:7px;border:1px solid var(--wp-edge);margin:0;
+  color:inherit;font:inherit;font-size:13px;min-width:0;
+}
+:is(#page-weapons,#weaponModal) button {
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  padding:7px 12px;font-weight:500;cursor:pointer;background:var(--wp-panel);
+  line-height:1.45;white-space:nowrap;transition:background .16s,border-color .16s,color .16s;
+}
+:is(#page-weapons,#weaponModal) button:hover:enabled {
+  background:#243444;border-color:#677f98;color:white;
+}
+:is(#page-weapons,#weaponModal) :focus-visible {outline:2px solid var(--wp-accent);outline-offset:2px}
+:is(#page-weapons,#weaponModal) button.wp-primary {
+  background:var(--wp-accent);color:#092d25;font-weight:650;border-color:transparent;padding:9px 18px;
+}
+:is(#page-weapons,#weaponModal) button.wp-primary:enabled:hover {background:#a3f5d9;color:#06291f}
+:is(#page-weapons,#weaponModal) .wp-trash {color:var(--wp-muted);padding:8px;background:none;border-color:transparent}
+:is(#page-weapons,#weaponModal) .wp-trash:hover:enabled {color:#ffa8a8;background:#42242e;border-color:#7a4551}
+:is(#page-weapons,#weaponModal) i {width:9px;height:9px;border-radius:50%;display:inline-block;flex:none}
+#page-weapons {container-type:inline-size;max-width:1640px;margin:auto}
+#page-weapons header {margin:2px 0 20px}
+#page-weapons header small {display:inline-block;margin-left:5px;vertical-align:middle;font-size:14px}
+#page-weapons header p {margin-top:4px;font-size:13px}
+#weapons-list {display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))}
+#weapons-list article:only-child {max-width:760px}
+#weapons-list article {min-width:0;border:1px solid var(--wp-edge);border-radius:13px;overflow:hidden;background:var(--wp-panel)}
+#weapons-list article:hover {border-color:#50667e}
+#weapons-list .wp-poster,#weapons-list .wp-poster:hover {
+  width:100%;position:relative;display:block;padding:0;isolation:isolate;border:0;border-radius:0;overflow:hidden;
+  background:radial-gradient(ellipse at 50% 52%, #263747, #0c1521 82%);aspect-ratio:2.2;
+}
+#weapons-list .wp-poster::before {
+  position:absolute;inset:0;content:"";background:radial-gradient(ellipse,var(--blade),transparent 70%);opacity:.105;
+}
+#weapons-list .wp-poster:focus-visible {outline-offset:-3px}
+#weapons-list .wp-poster img {display:block;position:relative;width:100%;height:100%;object-fit:contain;transition:transform .3s ease}
+:is(#weapons-list,#wp-presets,#wp-styles) img:not([src]) {
+  background:radial-gradient(ellipse at center,var(--thumb-color,transparent),transparent 65%);
+  opacity:.35;
+}
+#weapons-list .wp-poster:hover img {transform:scale(1.045)}
+#weapons-list .wp-poster span {
+  position:absolute;left:14px;top:12px;color:#cbd8e6;font-size:12px;letter-spacing:.06em;
+  padding:3px 9px;background:#0d1520ba;border:1px solid #ffffff20;border-radius:5px;
+}
+#weapons-list .wp-poster small {position:absolute;right:16px;top:15px}
+#page-weapons .wp-inspiration {margin-top:28px}
+#page-weapons .wp-inspiration h3 {font-size:15px;margin-bottom:12px}
+#wp-presets {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+#wp-presets button {
+  padding:10px 17px 13px;flex-direction:column;gap:0;border-radius:11px;
+  background:radial-gradient(ellipse at 50% 44%,color-mix(in srgb,var(--blade) 9%,#16212c),#101822 90%);
+}
+#wp-presets button:hover:enabled {border-color:var(--blade)}
+#wp-presets img {width:100%;display:block;aspect-ratio:2.53;max-height:155px;object-fit:contain}
+#wp-presets span {display:flex;align-items:center;justify-content:space-between;width:100%;font-size:14px}
+#wp-presets svg {color:var(--wp-muted)}
+@container (max-width:580px) {
+  #wp-presets {grid-template-columns:100%;gap:8px}
+  #wp-presets button {flex-direction:row;gap:10px;padding:9px 12px}
+  #wp-presets img {width:54%;max-height:96px}
+  #page-weapons header {flex-wrap:wrap}
+}
+#weapons-list .wp-meta {padding:16px 14px 16px 19px;border-top:1px solid #263547;flex-wrap:wrap}
+#weapons-list .wp-meta>div:first-child {min-width:0;max-width:100%}
+#weapons-list h3 {font-size:16px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#weapons-list p {display:flex;align-items:center;gap:8px;margin-top:5px;flex-wrap:wrap}
+#weapons-list p b {color:#64798e}
+#weapons-list p i {background:var(--blade);box-shadow:0 0 8px color-mix(in srgb,var(--blade) 45%,transparent)}
+@container (min-width:700px) and (max-width:858px) {
+  #weapons-list {grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  #weapons-list .wp-meta {padding:12px;gap:6px}
+  #weapons-list .wp-tools {gap:2px}
+}
+#weaponModal {z-index:2400;background:#02060cbe;backdrop-filter:blur(5px);padding:16px}
+#weaponModal .wp-shell {
+  width:min(1210px,100%);height:min(734px,100%);max-height:calc(100dvh - 32px);
+  display:grid;grid-template-rows:auto minmax(0,1fr) auto;
+  background:var(--wp-panel);border:1px solid var(--wp-edge);
+  border-radius:16px;box-shadow:0 32px 90px #0008;overflow:hidden;
+}
+#weaponModal :disabled {opacity:.55;cursor:default}
+#weaponModal header,#weaponModal footer {padding:14px 22px;background:#17212e}
+#weaponModal header {border-bottom:1px solid var(--wp-edge)}
+#weaponModal footer {border-top:1px solid var(--wp-edge)}
+#wp-close {background:none;border-color:transparent;color:var(--wp-muted);padding:7px}
+#wp-close svg {width:21px;height:21px}
+#wp-status {font-size:12px;color:var(--wp-muted);overflow-wrap:anywhere}
+#weaponModal .wp-body {display:grid;min-height:0;grid-template-columns:minmax(0,1fr) clamp(390px,41%,490px)}
+#weaponModal .wp-stage {position:relative;min-height:0;background:#0c141e;isolation:isolate}
+#wp-canvas {position:absolute;inset:0;display:grid;place-items:center;overflow:hidden;grid-template:100% / 100%;color:var(--wp-muted)}
+#wp-canvas canvas {touch-action:none;min-width:0;min-height:0}
+#weaponModal .wp-stage .wp-row {position:absolute;left:18px;right:18px;pointer-events:none;z-index:1}
+#weaponModal .wp-stage-head {top:17px}
+#weaponModal .wp-stage-foot {bottom:17px}
+#weaponModal .wp-stage :is(strong,small) {text-shadow:0 1px 4px #0005}
+#wp-title {max-width:62%;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#weaponModal .wp-stage button {pointer-events:auto;background:#152231db;border-color:#384e65;color:#d6e4f1;backdrop-filter:blur(4px)}
+#weaponModal .wp-stage button:hover {background:#2b4056;border-color:#89a0b6}
+#weaponModal .wp-stage:has(#wp-light[aria-pressed=true]) :is(small,strong) {color:#2a4359;text-shadow:none}
+#weaponModal .wp-settings {display:flex;flex-direction:column;min-height:0;min-width:0;border-left:1px solid var(--wp-edge)}
+#weaponModal .wp-fields {display:grid;grid-template-columns:minmax(0,1fr) 84px;gap:14px;padding:19px 22px 0}
+#weaponModal :is(label,.wp-subhead,strong) {font-weight:550;font-size:13px;color:#cbd9e7;min-width:0}
+#weaponModal :is(input,select) {accent-color:var(--wp-accent);padding:8px 10px;background:var(--wp-dark);width:100%;font-weight:400;color:var(--wp-ink)}
+#weaponModal label>:is(input,select) {display:block;margin-top:6px}
+#weaponModal .wp-tabs {display:flex;gap:25px;margin:8px 22px 0;border-bottom:1px solid var(--wp-edge)}
+#weaponModal .wp-tabs button {font-size:14px;background:none;color:var(--wp-muted);border:none;border-bottom:2px solid transparent;border-radius:0;padding:12px 4px 10px}
+#weaponModal .wp-tabs button[aria-pressed=true] {color:var(--wp-accent);border-bottom-color:currentColor}
+#weaponModal .wp-tabs button:hover {color:#fff}
+#wp-options {padding:18px 22px;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#3b5364 transparent}
+#wp-options .wp-subhead {margin-bottom:10px}
+#wp-options .wp-subhead button {background:none;border:0;padding:0 1px;color:var(--wp-accent);font-size:12px}
+#wp-options .wp-subhead button:hover {text-decoration:underline}
+#wp-styles {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:17px}
+#wp-styles button {flex-direction:column;gap:2px;padding:6px 3px;background:#0e1823}
+#wp-styles img {display:block;width:100%;aspect-ratio:2.52;max-height:57px;object-fit:contain}
+#wp-options button[aria-pressed=true] {border-color:var(--wp-accent);color:var(--wp-accent);background:#17332f}
+#weaponModal .wp-metal {margin:0 0 12px}
+#weaponModal #wp-finish {width:calc(50% - 6px);margin:0;padding:6px 8px}
+#weaponModal .wp-pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;min-width:0}
+#weaponModal .wp-color {display:flex;align-items:center;margin-top:6px;background:var(--wp-dark);border:1px solid var(--wp-edge);border-radius:7px;padding:0 8px}
+#weaponModal .wp-color input {border:none;padding:7px 0 7px 10px;text-transform:uppercase;font-family:Consolas,monospace}
+#weaponModal .wp-color input[type=color] {flex:none;width:24px;height:24px;padding:0;cursor:pointer;overflow:hidden;border-radius:4px}
+#weaponModal input[type=color]::-webkit-color-swatch-wrapper {padding:0}
+#weaponModal input[type=color]::-webkit-color-swatch {border:0}
+#wp-palette {display:flex;gap:10px;margin:12px 0 2px}
+#wp-palette button {background:var(--swatch);width:20px;height:20px;border:1px solid #ffffff25;padding:0;border-radius:50%}
+#wp-palette button:hover,#wp-palette button:focus {background:var(--swatch);outline:1px solid #ffffff99;outline-offset:2px}
+#weaponModal .wp-range {display:block;margin-top:17px}
+#weaponModal output {color:var(--wp-accent);font-weight:600}
+#weaponModal input[type=range] {
+  appearance:none;height:18px;background:linear-gradient(to right,var(--wp-accent) var(--fill),#37475a var(--fill)) no-repeat center/100% 4px;
+  padding:0;border:0;cursor:pointer;
+}
+#weaponModal input[type=range]::-webkit-slider-thumb {appearance:none;width:14px;height:14px;border-radius:50%;background:#ddfff5;border:2px solid #63cfaf}
+#weapon-default-effect-grid {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0 20px}
+#weapon-default-effect-grid button {padding:12px 3px;font-size:12px}
+#weaponModal .wp-trail {border-block:1px solid var(--wp-edge);padding:15px 0}
+#weaponModal #wp-trail {margin:0;cursor:pointer;width:36px;height:21px;appearance:none;border-radius:16px;background:#47596a;padding:3px;border:0}
+#weaponModal #wp-trail::before {content:"";display:block;width:15px;height:15px;border-radius:50%;background:white;transition:transform .16s}
+#weaponModal #wp-trail:checked {background:#31977d}
+#weaponModal #wp-trail:checked::before {transform:translateX(15px)}
+#weapon-skills-container {color:var(--wp-muted);font-size:13px}
+#weaponModal .wp-skill {background:#101923;border-radius:9px;border:1px solid var(--wp-edge);padding:13px;margin-bottom:12px}
+#weaponModal .wp-skill .wp-tools {gap:5px}
+#weaponModal .wp-skill button {font-size:12px;padding:5px 8px}
+#weaponModal .wp-skill strong {overflow-wrap:anywhere}
+#weaponModal .wp-skill fieldset {margin-top:10px}
+#weaponModal .wp-skill fieldset:disabled {opacity:.8}
+#weaponModal .wp-skill fieldset:disabled * {opacity:1}
+@media (max-width:800px) {
+  #weaponModal {padding:6px}
+  #weaponModal .wp-shell {max-height:calc(100dvh - 12px);height:100%;border-radius:11px}
+  #weaponModal .wp-body {grid-template-columns:100%;grid-template-rows:clamp(180px,34dvh,310px) minmax(0,1fr)}
+  #weaponModal .wp-settings {border-left:0;border-top:1px solid var(--wp-edge);overflow:auto;display:block}
+  #weaponModal .wp-stage .wp-row {left:12px;right:12px}
+  #weaponModal .wp-stage-head {top:8px}
+  #weaponModal .wp-stage-foot {bottom:8px}
+  #weaponModal .wp-stage button {padding:5px 9px}
+  #weaponModal header,#weaponModal footer {padding:9px 14px}
+  #weaponModal .wp-fields {padding:12px 14px 0}
+  #weaponModal .wp-tabs {margin-inline:14px}
+  #wp-options {padding:14px;overflow:visible}
+  #weapon-default-effect-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-height:520px) {
+  #weaponModal .wp-body {grid-template-columns:minmax(0,1fr) minmax(315px,52%);grid-template-rows:100%}
+  #weaponModal .wp-settings {overflow:auto;display:block}
+  #wp-options {overflow:visible}
+  #weaponModal header,#weaponModal footer {padding-block:6px}
+  #weaponModal .wp-stage-foot small {display:none}
+}
+@media (max-width:520px) and (max-height:520px) {
+  #weaponModal .wp-body {display:block;overflow:auto}
+  #weaponModal .wp-stage {height:185px}
+}
+@media (prefers-reduced-motion:reduce) {
+  #weapons-list .wp-poster:hover img {transform:none}
+}

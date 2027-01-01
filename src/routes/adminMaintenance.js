@@ -11,9 +11,10 @@
  */
 const express = require('express');
 const router = express.Router();
-const { query } = require('../database/db');
+const { query, pool } = require('../database/db');
 const { authenticateAdminToken } = require('../middleware/adminAuth');
 const scripts = require('./adminMaintenanceScripts');
+const { previewCleanup, modelPathPlan, orphanObjectPlan } = require('./adminMaintenancePreview');
 
 router.use(authenticateAdminToken);
 
@@ -56,8 +57,10 @@ async function runScript(handler, res, scriptId) {
 
 // ==================== 脚本执行路由 ====================
 
-router.post('/cleanup-invalid-model-path', (req, res) =>
-  runScript(scripts.cleanupInvalidModelPath, res, scripts.SCRIPT_IDS.CLEANUP_MODEL_PATH));
+// A new front end must never call a legacy one-click POST endpoint for a preview.
+const modelCleanup = previewCleanup(pool, scripts.SCRIPT_IDS.CLEANUP_MODEL_PATH, '清理无效模型路径', modelPathPlan);
+router.get('/cleanup-invalid-model-path/preview', modelCleanup);
+router.post('/cleanup-invalid-model-path', modelCleanup);
 
 router.post('/check-broken-references', (req, res) =>
   runScript(scripts.checkBrokenReferences, res, scripts.SCRIPT_IDS.CHECK_REFERENCES));
@@ -67,8 +70,9 @@ router.post('/cleanup-orphan-uploads', (req, res) => {
   runScript((log, update) => scripts.cleanupOrphanUploads(log, update, dryRun), res, scripts.SCRIPT_IDS.CLEANUP_UPLOADS);
 });
 
-router.post('/cleanup-orphan-objects', (req, res) =>
-  runScript(scripts.cleanupOrphanObjects, res, scripts.SCRIPT_IDS.CLEANUP_ORPHAN_OBJECTS));
+const objectCleanup = previewCleanup(pool, scripts.SCRIPT_IDS.CLEANUP_ORPHAN_OBJECTS, '清理孤立世界对象', orphanObjectPlan);
+router.get('/cleanup-orphan-objects/preview', objectCleanup);
+router.post('/cleanup-orphan-objects', objectCleanup);
 
 router.post('/cleanup-orphan-char-models', (req, res) => {
   const dryRun = req.body.confirm !== true;

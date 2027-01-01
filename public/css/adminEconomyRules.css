@@ -1,0 +1,70 @@
+.eco-rule {
+  color: var(--eco-text);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.eco-rule-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(135px, .8fr) auto;
+  gap: 18px;
+  align-items: center;
+}
+.eco-rule-info {
+  display: grid;
+  gap: 4px;
+  line-height: 1.45;
+}
+.eco-rule-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 9px;
+  font-size: 14px;
+}
+.eco-rule-counts {
+  display: flex;
+  gap: 20px;
+}
+.eco-rule-counts dd {
+  margin-top: 4px;
+  font-size: 17px;
+  font-weight: 600;
+}
+.eco-rule-more::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 1px 3px 4px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.eco-rule-more[aria-expanded="true"]::after {
+  transform: translateY(3px) rotate(225deg);
+}
+.eco-rule-extra:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px 20px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--eco-line);
+}
+@container (max-width: 930px) {
+  .eco-rule-main {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+}
+@container (max-width: 570px) {
+  .eco-rule-main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .eco-rule-counts {
+    gap: 32px;
+  }
+}

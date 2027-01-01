@@ -34,7 +34,8 @@ function ucControlName(control) {
   if (window.i18n && window.i18n.initialized && window.i18n.getCurrentLocale() === 'en-US') {
     const full = 'adminUIControls.controlNames.' + control.control_id;
     const text = window.i18n.t(full);
-    return text !== full ? text : control.control_name;
+    const fallback = {world_feed_panel:'World feed',btn_language:'Language',wi_fab:'Activities'};
+    return text !== full ? text : (fallback[control.control_id] || control.control_name);
   }
   return control.control_name;
 }
@@ -66,14 +67,8 @@ const AdminUIControls = {
   mobileOrientation: 'portrait', // 'portrait' | 'landscape'（手机模式下的子方向）
   isDragging: false,
   isResizing: false,
-  dragTarget: null,
-  resizeTarget: null,
-  dragStartX: 0,
-  dragStartY: 0,
-  dragStartLeft: 0,
-  dragStartTop: 0,
-  dragStartWidth: 0,
-  dragStartHeight: 0,
+  gesture: null,
+
   hasUnsavedChanges: false,
   originalControls: null, // 用于存储原始数据以检测更改
 
@@ -165,26 +160,9 @@ const AdminUIControls = {
    * 设置事件监听（兼容admin.html和独立页面）
    */
   setupEventListeners() {
-    // 窗口尺寸变化时预览框宽度会随 CSS 断点变化（960/720/600），
-    // 缩放比例必须跟着重算，否则预览内容会溢出或被裁掉。
     if (!this._resizeBound) {
       this._resizeBound = true;
-      let resizeTimer;
-      window.addEventListener('resize', () => {
-        clearTimeout(resizeTimer);
-        resizeTimer = setTimeout(() => {
-          const screen = document.getElementById('ui-preview-screen');
-          const frame = document.querySelector('.ui-preview-frame');
-          if (!screen || !frame) return;
-          const logicalW = parseFloat(screen.style.width) || 0;
-          if (!logicalW || !frame.clientWidth) return;
-          const scale = frame.clientWidth / logicalW;
-          if (Math.abs(scale - this.previewScale) > 0.001) {
-            this.previewScale = scale;
-            screen.style.transform = `scale(${scale})`;
-          }
-        }, 200);
-      });
+      window.addEventListener('resize', () => this.fitCanvas?.());
     }
 
     // 平台切换按钮组（新版三选一）
@@ -194,10 +172,6 @@ const AdminUIControls = {
         btn.addEventListener('click', () => {
           const newMode = btn.dataset.mode;
           if (newMode === this.previewMode) return;
-
-          // 更新按钮状态
-          platformBtnGroup.querySelectorAll('.platform-btn').forEach(b => b.classList.remove('active'));
-          btn.classList.add('active');
 
           this.switchPlatform(newMode);
         });
@@ -235,8 +209,10 @@ const AdminUIControls = {
         btn.addEventListener('click', () => {
           const orientation = btn.dataset.orientation;
           if (orientation === this.mobileOrientation) return;
-          orientationBtnGroup.querySelectorAll('.platform-btn').forEach(b => b.classList.remove('active'));
-          btn.classList.add('active');
+          orientationBtnGroup.querySelectorAll('.platform-btn').forEach(b => {
+            b.classList.toggle('active', b === btn);
+            b.setAttribute('aria-pressed', String(b === btn));
+          });
           this.mobileOrientation = orientation;
           this.renderPreview();
           this.renderEditor();
@@ -262,6 +238,10 @@ const AdminUIControls = {
     }
 
     this.previewMode = newMode;
+    document.getElementById('platformBtnGroup')?.querySelectorAll('.platform-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.mode === newMode);
+      b.setAttribute('aria-pressed', String(b.dataset.mode === newMode));
+    });
 
     // 仅手机模式显示横竖屏切换按钮组，并同步高亮状态
     const orientationBtnGroup = document.getElementById('orientationBtnGroup');
@@ -270,6 +250,7 @@ const AdminUIControls = {
       if (newMode === 'mobile') {
         orientationBtnGroup.querySelectorAll('.platform-btn').forEach(b => {
           b.classList.toggle('active', b.dataset.orientation === this.mobileOrientation);
+          b.setAttribute('aria-pressed', String(b.dataset.orientation === this.mobileOrientation));
         });
       }
     }
@@ -283,22 +264,20 @@ const AdminUIControls = {
    * 设置全局事件监听（拖拽、调整大小）
    */
   setupGlobalEventListeners() {
-    // 鼠标移动
-    document.addEventListener('mousemove', (e) => {
-      if (this.isDragging && this.dragTarget) {
-        this.handleDragMove(e);
-      } else if (this.isResizing && this.resizeTarget) {
-        this.handleResizeMove(e);
-      }
+    document.addEventListener('pointermove', e => {
+      if (this.gesture?.pointerId === e.pointerId) this.moveGesture(e);
     });
-
-    // 鼠标释放
-    document.addEventListener('mouseup', () => {
-      if (this.isDragging) {
-        this.handleDragEnd();
-      } else if (this.isResizing) {
-        this.handleResizeEnd();
-      }
+    document.addEventListener('pointerup', e => {
+      if (this.gesture?.pointerId === e.pointerId) this.endGesture(true);
+    });
+    const cancel = e => {
+      if (this.gesture?.pointerId === e.pointerId) this.endGesture(false);
+    };
+    document.addEventListener('pointercancel', cancel);
+    document.addEventListener('lostpointercapture', cancel);
+    window.addEventListener('blur', () => this.endGesture(false));
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') this.endGesture(false);
     });
   },
 
@@ -322,184 +301,114 @@ const AdminUIControls = {
    * 加载控件列表
    */
   async loadControls() {
+    if (this.busy) return;
+    if (this.hasUnsavedChanges && !confirm(this.editorText(
+      '刷新会放弃所有未保存的修改。确定刷新吗？',
+      'Refresh and discard all unsaved changes?'
+    ))) return;
+
+    this.busy = true;
     this.showLoading();
     try {
       const response = await fetch('/api/ui-controls/admin/list', {
-        headers: {
-          'Authorization': `Bearer ${localStorage.getItem('adminToken')}`
-        }
+        headers: { 'Authorization': `Bearer ${localStorage.getItem('adminToken')}` }
       });
-
       const data = await response.json();
-
-      if (data.success) {
-        this.controls = data.controls;
-        // 保存原始数据的深拷贝，用于检测更改
-        this.originalControls = JSON.stringify(this.controls);
-        this.hasUnsavedChanges = false;
-        this.hideUnsavedIndicator();
-        this.renderControlsList();
-        this.renderPreview();
-      } else {
-        this.showError('加载控件列表失败: ' + data.error);
+      if (!data.success) throw new Error(data.error);
+      const id = this.currentControl?.control_id;
+      const firstLoad = !this.originalControls;
+      this.controls = data.controls;
+      this.originalControls = new Map(structuredClone(this.controls).map(c => [c.control_id, c]));
+      const available = this.getFilteredControls();
+      this.currentControl = available.find(c => c.control_id === id) || null;
+      if (firstLoad && !this.currentControl) {
+        this.currentControl = available.find(c => c.is_visible && window.UIButtonTheme?.supported(c)) || null;
       }
+      this.dirtyIds = new Set();
+      this.hasUnsavedChanges = false;
+      this.renderControlsList();
+      this.renderEditor();
+      this.renderPreview();
     } catch (error) {
       console.error('加载控件列表失败:', error);
-      this.showError('加载控件列表失败，请检查网络连接或登录状态');
+      this.showError(this.editorText('加载控件列表失败，请检查网络或登录状态', 'Could not load controls. Check your connection and sign-in.'));
     } finally {
+      this.busy = false;
       this.hideLoading();
+      this.showUnsavedIndicator();
     }
   },
 
-  /**
-   * 标记有未保存的更改
-   */
-  markUnsaved() {
-    this.hasUnsavedChanges = true;
+  editorText(zh, en) {
+    return window.i18n?.getCurrentLocale?.() === 'en-US' ? en : zh;
+  },
+
+  // 只比较和提交编辑器实际支持的字段，保留未设置的移动端继承值。
+  changedFields(control, baseline = this.originalControls?.get(control.control_id)) {
+    const fields = {};
+    if (!baseline) return fields;
+    for (const key of Object.keys(control)) {
+      if (!/^(?:(?:mobile_|landscape_)?(?:position_[xy]|width|height)|control_name|control_type|category|related_module|description|position_type|[hv]_align|z_index|is_visible|style_config)$/.test(key)) continue;
+      const value = control[key];
+      if (key === 'style_config') {
+        // JSONB 的键顺序可能随往返变化，比较内容而非序列化顺序。
+        const sorted = (_, v) => v && typeof v === 'object' && !Array.isArray(v)
+          ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v;
+        if (JSON.stringify(UIButtonTheme.config(control), sorted) === JSON.stringify(UIButtonTheme.config(baseline), sorted)) continue;
+      }
+      if (value != null && value !== baseline[key] && JSON.stringify(value) !== JSON.stringify(baseline[key])) {
+        fields[key] = value;
+      }
+    }
+    return fields;
+  },
+
+  isDirty(id) {
+    return this.dirtyIds?.has(id) || false;
+  },
+
+  markUnsaved(refreshList = false) {
+    const dirty = new Set();
+    for (const control of this.controls) {
+      if (Object.keys(this.changedFields(control)).length) dirty.add(control.control_id);
+    }
+    const changed = dirty.size !== this.dirtyIds?.size || [...dirty].some(id => !this.isDirty(id));
+    this.dirtyIds = dirty;
+    this.hasUnsavedChanges = dirty.size > 0;
     this.showUnsavedIndicator();
+    if (changed || refreshList) this.renderControlsList();
   },
 
-  /**
-   * 显示未保存更改指示器
-   */
   showUnsavedIndicator() {
-    if (document.querySelector('.ui-unsaved-indicator')) return;
-
-    const indicator = document.createElement('div');
-    indicator.className = 'ui-unsaved-indicator';
-    indicator.innerHTML = `
-      <span>有未保存的更改</span>
-      <button class="btn btn-sm" onclick="AdminUIControls.batchSave()" style="background: #000; color: #ffc107;">立即保存</button>
-    `;
-    document.body.appendChild(indicator);
+    const count = this.dirtyIds?.size || 0;
+    const batch = document.getElementById('batchSaveBtn') || document.getElementById('ui-batch-save-btn');
+    if (batch) batch.disabled = !!this.busy || !count;
+    const counter = document.getElementById('ui-dirty-count');
+    if (counter) counter.textContent = String(count);
+    for (const id of ['ui-save-btn', 'ui-discard-btn']) {
+      const button = document.getElementById(id);
+      if (button) button.disabled = !!this.busy || !this.isDirty(this.currentControl?.control_id);
+    }
   },
 
-  /**
-   * 隐藏未保存更改指示器
-   */
-  hideUnsavedIndicator() {
-    const indicator = document.querySelector('.ui-unsaved-indicator');
-    if (indicator) indicator.remove();
+  discardCurrentControl() {
+    const control = this.currentControl;
+    if (!control || this.busy || !this.isDirty(control.control_id)) return;
+    const restored = structuredClone(this.originalControls.get(control.control_id));
+    this.controls[this.controls.indexOf(control)] = restored;
+    this.currentControl = restored;
+    this.markUnsaved(true);
+    this.renderEditor();
+    this.updatePreview();
   },
 
   /**
    * 渲染控件列表 - 根据当前平台筛选
    */
   renderControlsList() {
-    // 兼容旧版和新版ID
-    const container = document.getElementById('controlsList') || document.getElementById('ui-controls-list');
-    if (!container) return;
-
-    // 获取筛选后的控件
-    const filteredControls = this.getFilteredControls();
-
-    // 按分类分组
-    const grouped = filteredControls.reduce((acc, control) => {
-      if (!acc[control.category]) acc[control.category] = [];
-      acc[control.category].push(control);
-      return acc;
-    }, {});
-
-    let html = '';
-
-    // 根据当前平台决定分类显示顺序和标签
-    let categoryOrder, categoryLabels;
-
-    if (this.previewMode === 'mobile') {
-      categoryOrder = ['mobile', 'general'];
-      categoryLabels = {
-        mobile: '📱 移动端控件（仅手机显示）',
-        general: '🌐 通用控件（所有平台）'
-      };
-    } else if (this.previewMode === 'desktop') {
-      categoryOrder = ['desktop', 'general'];
-      categoryLabels = {
-        desktop: '💻 桌面端控件（仅电脑显示）',
-        general: '🌐 通用控件（所有平台）'
-      };
-    } else if (this.previewMode === 'vr') {
-      categoryOrder = ['vr', 'general'];
-      categoryLabels = {
-        vr: '🥽 VR端控件（仅VR显示）',
-        general: '🌐 通用控件（所有平台）'
-      };
-    } else {
-      categoryOrder = ['mobile', 'desktop', 'general', 'vr'];
-      categoryLabels = {
-        mobile: '📱 移动端控件',
-        desktop: '💻 桌面端控件',
-        general: '🌐 通用控件',
-        vr: '🥽 VR端控件'
-      };
-    }
-
-    categoryOrder.forEach(category => {
-      if (grouped[category] && grouped[category].length > 0) {
-        html += `
-          <div class="ui-category-group">
-            <div class="ui-category-header">${categoryLabels[category]}</div>
-            <div class="ui-controls-grid">
-              ${grouped[category].map(control => this.renderControlCard(control)).join('')}
-            </div>
-          </div>
-        `;
-      }
-    });
-
-    // 如果没有控件，显示提示
-    if (html === '') {
-      html = '<div class="ui-editor-placeholder">当前平台暂无控件</div>';
-    }
-
-    container.innerHTML = html;
-
-    // 绑定卡片点击事件
-    container.querySelectorAll('.ui-control-card').forEach(card => {
-      card.addEventListener('click', () => {
-        const controlId = card.dataset.controlId;
-        this.selectControl(controlId);
-      });
-    });
+    UIControlsStudio.list(this, document.getElementById('controlsList'));
   },
 
-  /**
-   * 渲染单个控件卡片
-   */
-  renderControlCard(control) {
-    const typeInfo = this.controlTypes.find(t => t.value === control.control_type) || { icon: '📦', label: ucT('ucTypeOther', '其他') };
-    const isSelected = this.currentControl?.control_id === control.control_id;
-
-    // 为常用控件分配更易识别的图标
-    const iconMap = {
-      'mobile_joystick': '🕹️',
-      'mobile_jump_btn': '⤴️',
-      'mobile_sprint_btn': '⚡',
-      'mobile_camera_toggle_btn': '👁️',
-      'mobile_turn_left_btn': '↩️',
-      'mobile_turn_right_btn': '↪️',
-      'nearby_chat': '💬'
-    };
-    const icon = iconMap[control.control_id] || typeInfo.icon;
-
-    return `
-      <div class="ui-control-card ${isSelected ? 'selected' : ''} ${!control.is_visible ? 'hidden' : ''}" 
-           data-control-id="${control.control_id}">
-        <div class="ui-control-icon">${icon}</div>
-        <div class="ui-control-info">
-          <div class="ui-control-name">${ucControlName(control)}</div>
-          <div class="ui-control-type">${typeInfo.label}</div>
-        </div>
-        <div class="ui-control-status">
-          ${control.is_visible ? '👁️' : '🚫'}
-        </div>
-      </div>
-    `;
-  },
-
-  /**
-   * 获取当前编辑模式下的字段前缀
-   * 返回: '' (桌面) | 'mobile_' (竖屏) | 'landscape_' (横屏)
-   */
   getFieldPrefix() {
     if (this.previewMode === 'mobile') {
       return this.mobileOrientation === 'landscape' ? 'landscape_' : 'mobile_';
@@ -512,10 +421,9 @@ const AdminUIControls = {
    */
   getFieldValue(control, field) {
     const prefix = this.getFieldPrefix();
-    if (prefix) {
-      return control[prefix + field] || control[field];
-    }
-    return control[field];
+    if (!prefix) return control[field];
+    // 与 /config 保持一致：横屏 → 竖屏 → 桌面。预览或选中时不写入继承值。
+    return control[prefix + field] || control['mobile_' + field] || control[field];
   },
 
   /**
@@ -534,25 +442,7 @@ const AdminUIControls = {
    * 选择控件
    */
   selectControl(controlId) {
-    const previousControl = this.currentControl;
-    this.currentControl = this.controls.find(c => c.control_id === controlId);
-
-    // 移动端模式下：如果控件没有设置移动端独立参数，自动从桌面端值初始化
-    if (this.currentControl && this.previewMode === 'mobile') {
-      const prefix = this.getFieldPrefix();
-      if (!this.currentControl[prefix + 'position_x'] && this.currentControl.position_x) {
-        this.currentControl[prefix + 'position_x'] = this.currentControl.position_x;
-      }
-      if (!this.currentControl[prefix + 'position_y'] && this.currentControl.position_y) {
-        this.currentControl[prefix + 'position_y'] = this.currentControl.position_y;
-      }
-      if (!this.currentControl[prefix + 'width'] && this.currentControl.width) {
-        this.currentControl[prefix + 'width'] = this.currentControl.width;
-      }
-      if (!this.currentControl[prefix + 'height'] && this.currentControl.height) {
-        this.currentControl[prefix + 'height'] = this.currentControl.height;
-      }
-    }
+    this.currentControl = this.controls.find(c => c.control_id === controlId) || null;
 
     // 更新左侧列表选中状态
     this.renderControlsList();
@@ -572,8 +462,8 @@ const AdminUIControls = {
       });
 
       // 给当前选中的控件添加选中状态
-      if (this.currentControl) {
-        const selectedEl = screen.querySelector(`[data-control-id="${this.currentControl.control_id}"]`);
+      if (this.currentControl && UIControlsStudio.state.mode === 'edit') {
+        const selectedEl = [...screen.children].find(el => el.dataset.controlId === this.currentControl.control_id);
         if (selectedEl) {
           selectedEl.classList.add('selected');
           this.addResizeHandles(selectedEl);
@@ -586,153 +476,9 @@ const AdminUIControls = {
    * 渲染编辑器
    */
   renderEditor() {
-    // 兼容旧版和新版ID
-    const container = document.getElementById('editorPanel') || document.getElementById('ui-editor-panel');
-    if (!container || !this.currentControl) {
-      if (container) container.innerHTML = '<div class="ui-editor-placeholder">' + ucT('ucSelectPlaceholder', '请选择一个控件进行编辑') + '</div>';
-      return;
-    }
-
-    const control = this.currentControl;
-    const isMobile = this.previewMode === 'mobile';
-    const platformLabel = this.previewMode === 'vr' ? ucT('ucPlatformVR', '🥽 VR端')
-      : isMobile ? (this.mobileOrientation === 'landscape' ? ucT('ucPlatformLandscape', '📱 移动端横屏') : ucT('ucPlatformPortrait', '📱 移动端竖屏'))
-      : ucT('ucPlatformDesktop', '💻 桌面端');
-
-    container.innerHTML = `
-      <div class="ui-editor-header">
-        <h3>${ucTp('ucEditTitle', { name: ucControlName(control) }, '编辑: ' + ucControlName(control))}</h3>
-        <span class="ui-control-id">ID: ${control.control_id}</span>
-      </div>
-
-      <div class="ui-editor-section">
-        <h4>${ucT('ucEditBasic', '基本设置')}</h4>
-        <div class="ui-form-row">
-          <label>${ucT('ucEditName', '控件名称')}</label>
-          <input type="text" id="ui-edit-name" value="${control.control_name}">
-        </div>
-        <div class="ui-form-row">
-          <label>${ucT('ucEditType', '控件类型')}</label>
-          <select id="ui-edit-type">
-            ${this.controlTypes.map(t => `
-              <option value="${t.value}" ${control.control_type === t.value ? 'selected' : ''}>${t.icon} ${t.label}</option>
-            `).join('')}
-          </select>
-        </div>
-        <div class="ui-form-row">
-          <label>${ucT('ucEditCategory', '分类')}</label>
-          <select id="ui-edit-category">
-            ${this.categories.map(c => `
-              <option value="${c.value}" ${control.category === c.value ? 'selected' : ''}>${c.label}</option>
-            `).join('')}
-          </select>
-        </div>
-        <div class="ui-form-row">
-          <label>${ucT('ucEditModule', '关联模块')}</label>
-          <input type="text" id="ui-edit-module" value="${control.related_module || ''}" placeholder="${ucT('ucEditModulePlaceholder', '例如: mobileControls.js')}">
-        </div>
-        <div class="ui-form-row">
-          <label>${ucT('ucEditDesc', '描述')}</label>
-          <textarea id="ui-edit-description" rows="2">${control.description || ''}</textarea>
-        </div>
-      </div>
-
-      <div class="ui-editor-section">
-        <h4>${ucTp('ucEditPosSize', { platform: platformLabel }, platformLabel + ' 位置和大小')}</h4>
-        <div class="ui-form-row">
-          <label id="ui-edit-pos-x-label">${ucT('ucEditPosXLeft', '距左边缘 (left)')}</label>
-          <input type="text" id="ui-edit-pos-x" value="${this.getFieldValue(control, 'position_x')}" placeholder="${ucT('ucEditPosPlaceholder', '例如: 20px 或 auto')}">
-        </div>
-        <div class="ui-form-row">
-          <label id="ui-edit-pos-y-label">${ucT('ucEditPosYTop', '距顶边缘 (top)')}</label>
-          <input type="text" id="ui-edit-pos-y" value="${this.getFieldValue(control, 'position_y')}" placeholder="${ucT('ucEditPosPlaceholder', '例如: 20px 或 auto')}">
-        </div>
-        <div class="ui-form-row">
-          <label>${ucT('ucEditHAlign', '水平对齐')}</label>
-          <select id="ui-edit-h-align" onchange="window.AdminUIControls.updatePositionLabels()">
-            <option value="left" ${(control.h_align || 'left') === 'left' ? 'selected' : ''}>${ucT('ucEditHLeft', '左对齐 (left)')}</option>
-            <option value="right" ${(control.h_align || 'left') === 'right' ? 'selected' : ''}>${ucT('ucEditHRight', '右对齐 (right)')}</option>
-          </select>
-        </div>
-        <div class="ui-form-row">
-          <label>${ucT('ucEditVAlign', '垂直对齐')}</label>
-          <select id="ui-edit-v-align" onchange="window.AdminUIControls.updatePositionLabels()">
-            <option value="top" ${(control.v_align || 'top') === 'top' ? 'selected' : ''}>${ucT('ucEditVTop', '顶部对齐 (top)')}</option>
-            <option value="bottom" ${(control.v_align || 'top') === 'bottom' ? 'selected' : ''}>${ucT('ucEditVBottom', '底部对齐 (bottom)')}</option>
-          </select>
-        </div>
-        <div class="ui-form-row">
-          <label>${ucT('ucEditWidth', '宽度')}</label>
-          <input type="text" id="ui-edit-width" value="${this.getFieldValue(control, 'width')}" placeholder="${ucT('ucEditWidthPlaceholder', '例如: 100px 或 auto')}">
-        </div>
-        <div class="ui-form-row">
-          <label>${ucT('ucEditHeight', '高度')}</label>
-          <input type="text" id="ui-edit-height" value="${this.getFieldValue(control, 'height')}" placeholder="${ucT('ucEditHeightPlaceholder', '例如: 50px 或 auto')}">
-        </div>
-        <div class="ui-form-row">
-          <label>${ucT('ucEditPositionType', '定位方式')}</label>
-          <select id="ui-edit-position-type">
-            <option value="fixed" ${control.position_type === 'fixed' ? 'selected' : ''}>${ucT('ucEditPosFixed', 'Fixed (固定)')}</option>
-            <option value="absolute" ${control.position_type === 'absolute' ? 'selected' : ''}>${ucT('ucEditPosAbsolute', 'Absolute (绝对)')}</option>
-          </select>
-        </div>
-        <div class="ui-form-row">
-          <label>${ucT('ucEditZIndex', '层级 (z-index)')}</label>
-          <input type="number" id="ui-edit-z-index" value="${control.z_index}" min="0" max="9999">
-        </div>
-      </div>
-
-      <div class="ui-editor-section">
-        <h4>${ucT('ucEditDisplay', '显示设置')}</h4>
-        <div class="ui-form-row ui-checkbox-row">
-          <label>
-            <input type="checkbox" id="ui-edit-visible" ${control.is_visible ? 'checked' : ''}>
-            ${ucT('ucEditVisible', '可见')}
-          </label>
-        </div>
-      </div>
-
-      <div class="ui-editor-actions">
-        <button class="btn" id="ui-save-btn">${ucT('ucEditSave', '💾 保存更改')}</button>
-        <button class="btn btn-secondary" id="ui-reset-btn">${ucT('ucEditReset', '🔄 重置为默认')}</button>
-        <button class="btn btn-danger" id="ui-delete-btn" onclick="AdminUIControls.deleteControl()">${ucT('ucEditDelete', '🗑️ 删除控件')}</button>
-      </div>
-    `;
-
-    // 重新绑定事件
-    this.bindEditorEvents();
-    // 根据当前对齐方式初始化位置标签
-    this.updatePositionLabels();
+    UIControlsStudio.editor(this, document.getElementById('editorPanel'));
   },
 
-  /**
-   * 绑定编辑器事件
-   */
-  bindEditorEvents() {
-    // 输入框变化时实时更新预览
-    // 兼容旧版和新版编辑器容器ID
-    const editorContainer = document.getElementById('editorPanel') || document.getElementById('ui-editor-panel');
-    if (!editorContainer) return;
-
-    const inputs = editorContainer.querySelectorAll('input, select, textarea');
-    inputs.forEach(input => {
-      input.addEventListener('change', () => this.updatePreviewFromEditor());
-      input.addEventListener('input', () => this.updatePreviewFromEditor());
-    });
-
-    const saveBtn = document.getElementById('ui-save-btn');
-    const resetBtn = document.getElementById('ui-reset-btn');
-    if (saveBtn) saveBtn.addEventListener('click', () => this.saveCurrentControl());
-    if (resetBtn) resetBtn.addEventListener('click', () => this.resetCurrentControl());
-  },
-
-  /**
-   * 从编辑器更新预览
-   */
-  /**
-   * 验证CSS位置/大小值是否合法
-   * 合法格式: "auto" | "数字px" | "数字%" | "数字em" | "数字rem" | "数字vh" | "数字vw"
-   */
   isValidCSSValue(value) {
     if (!value || typeof value !== 'string') return false;
     const trimmed = value.trim();
@@ -753,93 +499,92 @@ const AdminUIControls = {
     return Math.min(Math.max(n, 0), 9999);
   },
 
-  updatePreviewFromEditor() {
-    if (!this.currentControl) return;
-
-    // 对齐方式换算：必须在覆盖 currentControl 之前取旧值
-    // （select 的 input 事件先于 change 触发，模型一旦被覆盖就拿不到旧对齐了）
-    const newHAlign = document.getElementById('ui-edit-h-align')?.value || 'left';
-    const newVAlign = document.getElementById('ui-edit-v-align')?.value || 'top';
-    const oldHAlign = this.currentControl.h_align || 'left';
-    const oldVAlign = this.currentControl.v_align || 'top';
-
-    // 位置和大小值（原始值）
-    let rawPosX = document.getElementById('ui-edit-pos-x')?.value || '';
-    let rawPosY = document.getElementById('ui-edit-pos-y')?.value || '';
-    const rawWidth = document.getElementById('ui-edit-width')?.value || '';
-    const rawHeight = document.getElementById('ui-edit-height')?.value || '';
-
-    // 对齐方式变化时换算位置值，保持视觉位置不变（left 42% ↔ right 58%）
-    if (oldHAlign !== newHAlign) {
-      rawPosX = this.convertPositionValue(rawPosX, oldHAlign, newHAlign);
-      const xInput = document.getElementById('ui-edit-pos-x');
-      if (xInput) xInput.value = rawPosX;
-    }
-    if (oldVAlign !== newVAlign) {
-      rawPosY = this.convertPositionValue(rawPosY, oldVAlign, newVAlign);
-      const yInput = document.getElementById('ui-edit-pos-y');
-      if (yInput) yInput.value = rawPosY;
-    }
-
-    const updates = {
-      control_name: document.getElementById('ui-edit-name')?.value,
-      control_type: document.getElementById('ui-edit-type')?.value,
-      category: document.getElementById('ui-edit-category')?.value,
-      related_module: document.getElementById('ui-edit-module')?.value,
-      description: document.getElementById('ui-edit-description')?.value,
-      position_type: document.getElementById('ui-edit-position-type')?.value,
-      h_align: newHAlign,
-      v_align: newVAlign,
-      z_index: this.clampZIndex(document.getElementById('ui-edit-z-index')?.value),
-      is_visible: document.getElementById('ui-edit-visible')?.checked
+  updatePreviewFromEditor(input) {
+    const control = this.currentControl;
+    if (!control) return;
+    const field = name => document.getElementById('ui-edit-' + name);
+    const edited = node => node && (!input || input === node);
+    const settings = {
+      name: 'control_name', type: 'control_type', category: 'category',
+      module: 'related_module', description: 'description', 'position-type': 'position_type',
+      'z-index': 'z_index', visible: 'is_visible'
     };
-
-    // 位置配置（带验证），使用字段前缀支持竖屏/横屏
-    const prefix = this.getFieldPrefix();
-    if (prefix) {
-      updates[prefix + 'position_x'] = this.isValidCSSValue(rawPosX) ? rawPosX : this.currentControl[prefix + 'position_x'];
-      updates[prefix + 'position_y'] = this.isValidCSSValue(rawPosY) ? rawPosY : this.currentControl[prefix + 'position_y'];
-      updates[prefix + 'width'] = this.isValidCSSValue(rawWidth) ? rawWidth : this.currentControl[prefix + 'width'];
-      updates[prefix + 'height'] = this.isValidCSSValue(rawHeight) ? rawHeight : this.currentControl[prefix + 'height'];
-    } else {
-      updates.position_x = this.isValidCSSValue(rawPosX) ? rawPosX : this.currentControl.position_x;
-      updates.position_y = this.isValidCSSValue(rawPosY) ? rawPosY : this.currentControl.position_y;
-      updates.width = this.isValidCSSValue(rawWidth) ? rawWidth : this.currentControl.width;
-      updates.height = this.isValidCSSValue(rawHeight) ? rawHeight : this.currentControl.height;
+    let updateList = false;
+    for (const [id, key] of Object.entries(settings)) {
+      const node = field(id);
+      if (!edited(node)) continue;
+      const value = id === 'visible' ? node.checked : id === 'z-index' ? this.clampZIndex(node.value) : node.value;
+      if ((control[key] ?? '') === value) continue;
+      control[key] = value;
+      if (['name', 'type', 'category', 'visible'].includes(id)) updateList = true;
     }
 
-    // 更新当前控件
-    Object.assign(this.currentControl, updates);
+    // 先以当前预览中的实际尺寸换算边距，再修改对齐方向。
+    for (const axis of ['h', 'v']) {
+      const node = field(axis + '-align');
+      if (!edited(node)) continue;
+      const key = axis + '_align';
+      const before = control[key] || (axis === 'h' ? 'left' : 'top');
+      if (before === node.value) continue;
+      const x = axis === 'h';
+      const pos = x ? 'position_x' : 'position_y';
+      const converted = this.convertPositionValue(this.getFieldValue(control, pos), x);
+      this.setFieldValue(control, pos, converted);
+      const posNode = field(x ? 'pos-x' : 'pos-y');
+      if (posNode) {
+        posNode.value = converted;
+        posNode.removeAttribute('aria-invalid');
+      }
+      control[key] = node.value;
+      this.updatePositionLabels();
+    }
 
-    // 标记有未保存的更改
-    this.markUnsaved();
-
-    // 更新预览
+    const layout = { 'pos-x': 'position_x', 'pos-y': 'position_y', width: 'width', height: 'height' };
+    for (const [id, key] of Object.entries(layout)) {
+      const node = field(id);
+      if (!edited(node)) continue;
+      const value = node.value.trim();
+      const dimension = id === 'width' || id === 'height';
+      let valid = this.isValidCSSValue(value) && !(dimension && value.startsWith('-'));
+      if (dimension && control.control_id === 'performance_monitor') {
+        const mobile = this.previewMode === 'mobile';
+        const min = id === 'width' ? (mobile ? 150 : 200) : (mobile ? 100 : 120);
+        const max = id === 'width' ? (mobile ? 300 : 400) : (mobile ? 200 : 250);
+        valid = valid && value.endsWith('px') && parseFloat(value) >= min && parseFloat(value) <= max;
+        node.title = min + 'px – ' + max + 'px';
+      }
+      node.setAttribute?.('aria-invalid', String(!valid));
+      if (valid && value !== this.getFieldValue(control, key)) this.setFieldValue(control, key, value);
+    }
+    this.markUnsaved(updateList);
     this.updatePreview();
   },
 
-  /**
-   * 转换位置值：当对齐方式变化时，重新计算保持相同视觉位置
-   * 例如：right对齐的 20% → left对齐的 80%
-   */
-  convertPositionValue(value, fromAlign, toAlign) {
-    if (!value || value === 'auto' || fromAlign === toAlign) return value;
-    const percentMatch = String(value).match(/^(-?\d+(?:\.\d+)?)%$/);
-    if (percentMatch) {
-      const pct = parseFloat(percentMatch[1]);
-      return (100 - pct) + '%';
-    }
-    // px/em/rem 等无法在不获取父容器尺寸时精确转换，重置为 'auto'
-    return 'auto';
+  formatDistance(px, original, total) {
+    if (String(original).endsWith('%') && total) return Number((px / total * 100).toFixed(5)) + '%';
+    return Number(px.toFixed(3)) + 'px';
   },
 
-  /**
-   * 根据对齐方式动态更新位置标签
-   * 【注】位置值的对齐换算已移入 updatePreviewFromEditor()：
-   * select 的 input 事件会先于 change 事件触发，若在此处依赖
-   * currentControl.h_align 作为"旧值"，模型已被 input 阶段覆盖，
-   * 换算永远检测不到对齐变化（left 42% ↔ right 58% 互转失效）。
-   */
+  convertPositionValue(value, horizontal) {
+    const screen = document.getElementById('ui-preview-screen');
+    if (!screen) return value;
+    const selected = screen.querySelector('.ui-preview-control.selected') ||
+      Array.from(screen.querySelectorAll('.ui-preview-control')).find(el => el.dataset.controlId === this.currentControl.control_id);
+    const total = horizontal ? screen.clientWidth : screen.clientHeight;
+    const dim = horizontal ? 'width' : 'height';
+    const fromCSS = (v, fallback) => {
+      if (String(v).endsWith('%')) return parseFloat(v) * total / 100;
+      return parseFloat(v) || (v === 'auto' ? fallback : 0);
+    };
+    const size = selected ? parseFloat(getComputedStyle(selected)[dim]) :
+      fromCSS(this.getFieldValue(this.currentControl, dim), 0);
+    const align = horizontal ? this.currentControl.h_align || 'left' : this.currentControl.v_align || 'top';
+    const distance = selected ? parseFloat(getComputedStyle(selected)[align]) : NaN;
+    const offset = Number.isFinite(distance) ? distance : fromCSS(value, 20);
+    return this.formatDistance(total - size - offset, value, total);
+  },
+
+  /** 根据对齐方式动态更新位置标签 */
   updatePositionLabels() {
     const hAlignSelect = document.getElementById('ui-edit-h-align');
     const vAlignSelect = document.getElementById('ui-edit-v-align');
@@ -860,70 +605,13 @@ const AdminUIControls = {
    * 渲染预览区域
    */
   renderPreview() {
-    // 兼容旧版和新版ID
-    const container = document.getElementById('previewContainer') || document.getElementById('ui-preview-container');
-    if (!container) return;
-
-    const isMobile = this.previewMode === 'mobile';
-    const isVR = this.previewMode === 'vr';
-    const isLandscape = this.mobileOrientation === 'landscape';
-
-    let frameClass = 'desktop';
-    let label = '💻 桌面端预览 (1920x1080)';
-    if (isMobile) {
-      if (isLandscape) {
-        frameClass = 'mobile landscape';
-        label = '📱 移动端横屏预览 (667x375)';
-      } else {
-        frameClass = 'mobile';
-        label = '📱 移动端竖屏预览 (375x667)';
-      }
-    } else if (isVR) {
-      frameClass = 'vr';
-      label = '🥽 VR端预览 (VR控件叠加层)';
-    }
-
-    container.innerHTML = `
-      <div class="ui-preview-frame ${frameClass}">
-        <div class="ui-preview-screen" id="ui-preview-screen">
-          <!-- 控件预览将在这里渲染（按真实逻辑分辨率排版后整体缩放） -->
-        </div>
-        <div class="ui-preview-label">${label}</div>
-      </div>
-    `;
-
-    // ===== 等比缩放 =====
-    // 预览屏按「真实逻辑分辨率」渲染，再整体缩放到预览框大小。
-    // 原因：控件位置大量使用百分比（如 left:5%），若直接放在宽 960/720/600 的框里，
-    // 百分比会按缩小后的框宽计算，和真机（1280/1920）差 2~3 倍，
-    // 就会出现「后台里两个按钮挨在一起、到前台却拉得很开」。
-    let logicalW = 1920;
-    let logicalH = 1080;
-    if (isVR) {
-      logicalW = 800; logicalH = 450;
-    } else if (isMobile && isLandscape) {
-      logicalW = 667; logicalH = 375;
-    } else if (isMobile) {
-      logicalW = 375; logicalH = 667;
-    }
-
-    const frame = container.querySelector('.ui-preview-frame');
-    const screen = document.getElementById('ui-preview-screen');
-    if (frame && screen) {
-      const scale = frame.clientWidth / logicalW;
-      screen.style.width = logicalW + 'px';
-      screen.style.height = logicalH + 'px';
-      screen.style.transformOrigin = '0 0';
-      screen.style.transform = `scale(${scale})`;
-      this.previewScale = scale;
-    }
-
-    this.updatePreview();
+    UIControlsStudio.canvas(this, document.getElementById('previewContainer'));
   },
 
-  /**
-   * 更新预览 - 根据当前平台筛选
-   */
+  fitCanvas() {
+    UIControlsStudio.fit(this);
+  },
+
   updatePreview() {
     const screen = document.getElementById('ui-preview-screen');
     if (!screen) return;
@@ -943,15 +631,13 @@ const AdminUIControls = {
       const el = this.createPreviewElement(control);
       if (el) screen.appendChild(el);
     });
+    UIControlsStudio.drawPads(this);
   },
 
   /**
    * 创建预览元素 - 优化版本，更接近实际UI
    */
   createPreviewElement(control) {
-    // 修复：本方法内 6 处使用 isMobile，但从未定义（其它方法是各自局部的同名变量）。
-    // 一旦有控件进入渲染（尤其 performance_monitor 分支）就抛 ReferenceError，
-    // 中断 loadControls 的后续渲染 → 「UI 控件」页面空白 / 列表不全。
     const isMobile = this.previewMode === 'mobile';
     const el = document.createElement('div');
     el.className = 'ui-preview-control';
@@ -986,7 +672,7 @@ const AdminUIControls = {
     const typeInfo = this.controlTypes.find(t => t.value === control.control_type) || this.controlTypes[6];
 
     // 根据控件类型渲染不同的预览样式
-    const isSelected = this.currentControl?.control_id === control.control_id;
+    const isSelected = UIControlsStudio.state.mode === 'edit' && this.currentControl?.control_id === control.control_id;
 
     // 基础样式
     let baseStyles = `
@@ -1002,14 +688,19 @@ const AdminUIControls = {
       if (!width) width = '240px';
       if (!height) height = '34px';
       el.innerHTML = window.DebugPanelPreview.getHTML(control, isSelected);
+      const copy = el.querySelector('.debug-copy-btn');
+      copy.textContent = this.editorText('复制', 'Copy');
+      copy.tabIndex = -1;
+      copy.disabled = true;
+      el.querySelector('.debug-label').textContent = this.editorText('坐标', 'XYZ');
     } else
     // 根据控件类型应用特定的样式
     switch (control.control_type) {
       case 'joystick':
-        el.innerHTML = this.getJoystickHTML(control, typeInfo, isSelected);
+        el.innerHTML = '<div class="g-dpad"><canvas></canvas></div>';
         break;
       case 'button':
-        el.innerHTML = this.getButtonHTML(control, typeInfo, isSelected);
+        el.appendChild(UIControlsStudio.buttonFace(control));
         break;
       case 'healthbar':
         el.innerHTML = this.getHealthBarHTML(control, typeInfo, isSelected);
@@ -1035,17 +726,10 @@ const AdminUIControls = {
     const styles = this.calculatePositionStyles(posX, posY, width, height, hAlign, vAlign);
     el.style.cssText = baseStyles + styles;
 
-    // 性能监控面板诊断：打印最终渲染样式
-    if (control.control_id === 'performance_monitor') {
-      console.log('[createPreview] performance_monitor 最终样式:', {
-        previewMode: this.previewMode,
-        rawWidth: isMobile ? control.mobile_width : control.width,
-        rawHeight: isMobile ? control.mobile_height : control.height,
-        appliedWidth: width,
-        appliedHeight: height,
-        posX, posY, hAlign, vAlign,
-        cssText: el.style.cssText
-      });
+    if (UIControlsStudio.state.mode === 'try') {
+      el.style.cursor = 'pointer';
+      UIControlsStudio.tryButton(el, control);
+      return el;
     }
 
     // 如果是选中状态，添加选中样式和调整大小手柄
@@ -1054,11 +738,8 @@ const AdminUIControls = {
       this.addResizeHandles(el);
     }
 
-    // 添加悬停提示
-    el.title = `${ucControlName(control)} (${control.control_id})\n点击选中，拖拽移动，拖拽右下角调整大小`;
-
-    // 绑定事件
-    el.addEventListener('mousedown', (e) => this.handleMouseDown(e, control, el));
+    el.title = ucControlName(control) + ' · ' + control.control_id;
+    el.addEventListener('pointerdown', (e) => this.handleMouseDown(e, control, el));
 
     return el;
   },
@@ -1071,16 +752,16 @@ const AdminUIControls = {
 
     // 水平位置和对齐
     if (hAlign === 'right') {
-      styles += `right: ${posX === 'auto' ? '24px' : posX}; left: auto;`;
+      styles += `right: ${posX === 'auto' ? '20px' : posX}; left: auto;`;
     } else {
-      styles += `left: ${posX === 'auto' ? '24px' : posX}; right: auto;`;
+      styles += `left: ${posX === 'auto' ? '20px' : posX}; right: auto;`;
     }
 
     // 垂直位置和对齐
     if (vAlign === 'bottom') {
-      styles += `bottom: ${posY === 'auto' ? '24px' : posY}; top: auto;`;
+      styles += `bottom: ${posY === 'auto' ? '20px' : posY}; top: auto;`;
     } else {
-      styles += `top: ${posY === 'auto' ? '24px' : posY}; bottom: auto;`;
+      styles += `top: ${posY === 'auto' ? '20px' : posY}; bottom: auto;`;
     }
 
     // 大小
@@ -1090,293 +771,8 @@ const AdminUIControls = {
     return styles;
   },
 
-  /**
-   * 摇杆HTML
-   */
-  getJoystickHTML(control, typeInfo, isSelected) {
-    return `
-      <div class="preview-joystick ${isSelected ? 'selected' : ''}" style="
-        width: 100%;
-        height: 100%;
-        background: ${typeInfo.color};
-        border: ${isSelected ? '3px solid #00ff00' : '3px solid ' + typeInfo.borderColor};
-        border-radius: 50%;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        position: relative;
-        box-shadow: ${isSelected ? '0 0 20px rgba(0,255,0,0.8)' : '0 0 15px ' + typeInfo.borderColor + '80'};
-      ">
-        <div style="
-          width: 40%;
-          height: 40%;
-          background: ${typeInfo.borderColor};
-          border-radius: 50%;
-          box-shadow: 0 0 10px ${typeInfo.borderColor};
-        "></div>
-        <div style="
-          position: absolute;
-          bottom: -25px;
-          left: 50%;
-          transform: translateX(-50%);
-          font-size: 11px;
-          color: #00ff00;
-          white-space: nowrap;
-          background: rgba(0,0,0,0.8);
-          padding: 2px 6px;
-          border-radius: 4px;
-        ">${ucControlName(control)}</div>
-      </div>
-    `;
-  },
+  // 非按钮控件的示意预览
 
-  /**
-   * 按钮HTML
-   */
-  getButtonHTML(control, typeInfo, isSelected) {
-    // 根据按钮ID判断具体类型
-    let icon = typeInfo.icon;
-    let bgColor = typeInfo.color;
-    let borderColor = typeInfo.borderColor;
-    let isRound = true; // 是否为圆形按钮
-    let customStyle = '';
-
-    if (control.control_id.includes('jump')) {
-      icon = '⬆️';
-      bgColor = 'rgba(0, 255, 0, 0.3)';
-      borderColor = '#00ff00';
-    } else if (control.control_id.includes('sprint')) {
-      icon = '⚡';
-      bgColor = 'rgba(255, 255, 0, 0.3)';
-      borderColor = '#ffff00';
-    } else if (control.control_id.includes('camera')) {
-      icon = '📷';
-      bgColor = 'rgba(0, 255, 255, 0.3)';
-      borderColor = '#00ffff';
-    } else if (control.control_id === 'mobile_turn_left_btn') {
-      icon = '◀';
-      bgColor = 'rgba(0, 255, 255, 0.25)';
-      borderColor = '#00ffff';
-    } else if (control.control_id === 'mobile_turn_right_btn') {
-      icon = '▶';
-      bgColor = 'rgba(0, 255, 255, 0.25)';
-      borderColor = '#00ffff';
-    } else if (control.control_id.includes('voice')) {
-      icon = '🎤';
-      bgColor = 'rgba(255, 0, 255, 0.3)';
-      borderColor = '#ff00ff';
-    } else if (control.control_id === 'btn_profile') {
-      // 个人资料按钮 - 右上角绿色圆形按钮
-      icon = '👤';
-      bgColor = 'linear-gradient(135deg, rgba(0, 255, 0, 0.2), rgba(0, 200, 0, 0.3))';
-      borderColor = '#00ff00';
-      customStyle = 'box-shadow: 0 0 15px rgba(0, 255, 0, 0.3);';
-    } else if (control.control_id === 'btn_inventory') {
-      // 物品管理按钮 - 右上角金色圆形按钮
-      icon = '🎒';
-      bgColor = 'linear-gradient(135deg, rgba(255, 193, 7, 0.2), rgba(255, 160, 0, 0.3))';
-      borderColor = '#ffc107';
-      customStyle = 'box-shadow: 0 0 15px rgba(255, 193, 7, 0.3);';
-    } else if (control.control_id === 'btn_language') {
-      // 语言切换按钮 - 与个人资料同款绿色圆形按钮
-      icon = '🌐';
-      bgColor = 'linear-gradient(135deg, rgba(0, 255, 0, 0.2), rgba(0, 200, 0, 0.3))';
-      borderColor = '#00ff00';
-      customStyle = 'box-shadow: 0 0 15px rgba(0, 255, 0, 0.3);';
-    } else if (control.control_id === 'skill_voice_btn') {
-      // 语音按钮 - 技能栏旁边的红色圆形按钮
-      icon = '🎤';
-      bgColor = 'linear-gradient(135deg, rgba(255, 80, 80, 0.2), rgba(255, 60, 60, 0.3))';
-      borderColor = '#ff4444';
-      customStyle = 'box-shadow: 0 0 15px rgba(255, 68, 68, 0.3);';
-    } else if (control.control_id === 'portal_btn') {
-      // 世界传送门按钮 - 青色矩形按钮
-      icon = '🌀';
-      bgColor = 'linear-gradient(135deg, rgba(0, 204, 255, 0.2), rgba(0, 150, 200, 0.3))';
-      borderColor = '#00ccff';
-      isRound = false;
-      return this.getPortalButtonHTML(control, isSelected, icon, bgColor, borderColor);
-    } else if (control.control_id === 'wi_fab') {
-      // 玩法按钮 - 深色胶囊，单行「🎮 玩法 (T)」
-      icon = '🎮';
-      bgColor = 'rgba(10, 20, 35, 0.85)';
-      borderColor = '#5b8def';
-      isRound = false;
-      customStyle = 'border-radius: 999px; color: #cfe8ff; font-size: 12px;';
-      return this.getSimpleButtonHTML(control, isSelected, icon, bgColor, borderColor, customStyle, '玩法 (T)');
-    } else if (control.control_id === 'federation_portal_btn') {
-      // 联邦传送按钮 - 绿色圆角矩形、中英双语两行（与 federationUI.js 实际样式一致）
-      icon = '🌍';
-      bgColor = 'linear-gradient(135deg, rgba(0, 255, 0, 0.9), rgba(0, 200, 0, 0.9))';
-      borderColor = '#00ff00';
-      isRound = false;
-      return this.getFederationButtonHTML(control, isSelected, icon, bgColor, borderColor);
-    }
-
-    const borderRadius = isRound ? '50%' : '8px';
-
-    return `
-      <div class="preview-button ${isSelected ? 'selected' : ''}" style="
-        width: 100%;
-        height: 100%;
-        background: ${bgColor};
-        border: ${isSelected ? '3px solid #00ff00' : '2px solid ' + borderColor};
-        border-radius: ${borderRadius};
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        position: relative;
-        box-shadow: ${isSelected ? '0 0 20px rgba(0,255,0,0.8)' : '0 0 15px ' + borderColor + '80'};
-        font-size: 24px;
-        ${customStyle}
-      ">
-        <span>${icon}</span>
-        <div style="
-          position: absolute;
-          bottom: -25px;
-          left: 50%;
-          transform: translateX(-50%);
-          font-size: 10px;
-          color: #00ff00;
-          white-space: nowrap;
-          background: rgba(0,0,0,0.8);
-          padding: 2px 6px;
-          border-radius: 4px;
-        ">${ucControlName(control)}</div>
-      </div>
-    `;
-  },
-
-  /**
-   * 世界传送门按钮专用HTML
-   */
-  getPortalButtonHTML(control, isSelected, icon, bgColor, borderColor) {
-    return `
-      <div class="preview-portal-btn ${isSelected ? 'selected' : ''}" style="
-        width: 100%;
-        height: 100%;
-        background: ${bgColor};
-        border: ${isSelected ? '3px solid #00ff00' : '2px solid ' + borderColor};
-        border-radius: 5px;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        position: relative;
-        box-shadow: ${isSelected ? '0 0 20px rgba(0,255,0,0.8)' : '0 0 10px rgba(0,200,255,0.3)'};
-        font-family: 'Courier New', monospace;
-        font-weight: bold;
-        font-size: 14px;
-        color: #000;
-        padding: 6px 14px;
-        line-height: 1.25;
-      ">
-        <span style="display: flex; align-items: center; gap: 6px;">
-          <span style="font-size: 16px;">${icon}</span>
-          <span>${ucT('previewPortalLabel', '世界传送门')}</span>
-        </span>
-        <span style="font-size: 10px; opacity: 0.7; letter-spacing: 0.02em;">${ucT('previewPortalLabelEn', 'World Portal')}</span>
-        <div style="
-          position: absolute;
-          bottom: -25px;
-          left: 50%;
-          transform: translateX(-50%);
-          font-size: 10px;
-          color: #00ff00;
-          white-space: nowrap;
-          background: rgba(0,0,0,0.8);
-          padding: 2px 6px;
-          border-radius: 4px;
-        ">${ucControlName(control)}</div>
-      </div>
-    `;
-  },
-
-  /**
-   * 联邦传送按钮专用HTML
-   * 与 federationUI.js 中 createUI() 的真实按钮样式保持一致：
-   * 绿色背景、贴屏幕右边缘（左侧圆角）、两行中英文字
-   */
-  getFederationButtonHTML(control, isSelected, icon, bgColor, borderColor) {
-    return `
-      <div class="preview-federation-btn ${isSelected ? 'selected' : ''}" style="
-        width: 100%;
-        height: 100%;
-        background: ${bgColor};
-        border: ${isSelected ? '3px solid #00ff00' : '2px solid ' + borderColor};
-        border-radius: 8px 0 0 8px;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        position: relative;
-        box-shadow: ${isSelected ? '0 0 20px rgba(0,255,0,0.8)' : '0 4px 15px rgba(0,255,0,0.4)'};
-        font-family: 'Courier New', monospace;
-        font-weight: bold;
-        color: #000;
-        line-height: 1.3;
-        overflow: hidden;
-      ">
-        <span style="font-size: 13px; white-space: nowrap;">${icon} ${ucT('previewFederationLabel', '联邦传送')}</span>
-        <span style="font-size: 10px; opacity: 0.7; white-space: nowrap;">Federation Teleport</span>
-        <div style="
-          position: absolute;
-          bottom: -25px;
-          left: 50%;
-          transform: translateX(-50%);
-          font-size: 10px;
-          color: #00ff00;
-          white-space: nowrap;
-          background: rgba(0,0,0,0.8);
-          padding: 2px 6px;
-          border-radius: 4px;
-        ">${ucControlName(control)}</div>
-      </div>
-    `;
-  },
-
-  /**
-   * 单行胶囊按钮预览（图标 + 文字横排）
-   */
-  getSimpleButtonHTML(control, isSelected, icon, bgColor, borderColor, extraStyle, label) {
-    return `
-      <div class="preview-simple-btn ${isSelected ? 'selected' : ''}" style="
-        width: 100%;
-        height: 100%;
-        background: ${bgColor};
-        border: ${isSelected ? '3px solid #00ff00' : '2px solid ' + borderColor};
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-        position: relative;
-        box-shadow: ${isSelected ? '0 0 20px rgba(0,255,0,0.8)' : 'none'};
-        font-family: 'Courier New', monospace;
-        font-weight: bold;
-        ${extraStyle}
-      ">
-        <span style="font-size: 13px;">${icon}</span>
-        <span style="white-space: nowrap;">${label}</span>
-        <div style="
-          position: absolute;
-          bottom: -25px;
-          left: 50%;
-          transform: translateX(-50%);
-          font-size: 10px;
-          color: #00ff00;
-          white-space: nowrap;
-          background: rgba(0,0,0,0.8);
-          padding: 2px 6px;
-          border-radius: 4px;
-        ">${ucControlName(control)}</div>
-      </div>
-    `;
-  },
-
-  /**
-   * 血条HTML
-   */
   getHealthBarHTML(control, typeInfo, isSelected) {
     return `
       <div class="preview-healthbar ${isSelected ? 'selected' : ''}" style="
@@ -1475,6 +871,9 @@ const AdminUIControls = {
    * 面板HTML（技能栏等）
    */
   getPanelHTML(control, typeInfo, isSelected) {
+    if (control.control_id === 'world_feed_panel') {
+      return '<div class="u-feed">' + this.editorText('世界动态 · 预览', 'World feed · Preview') + '</div>';
+    }
     // 技能栏特殊处理
     if (control.control_id === 'skill_hud') {
       return `
@@ -1627,8 +1026,8 @@ const AdminUIControls = {
         color: #fff;
         font-size: 11px;
       ">
-        <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: rgba(255,255,255,0.55);">与附近的玩家聊天…</span>
-        <span style="flex: none; background: rgba(0, 200, 255, 0.25); color: #66ddff; border-radius: 12px; padding: 2px 9px; font-size: 10px; white-space: nowrap;">发送</span>
+        <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: rgba(255,255,255,0.75);">${this.editorText('与附近的玩家聊天…', 'Chat with nearby players…')}</span>
+        <span style="flex: none; background: rgba(0, 200, 255, 0.25); color: #66ddff; border-radius: 12px; padding: 2px 9px; font-size: 10px; white-space: nowrap;">${this.editorText('发送', 'Send')}</span>
         <div style="
           position: absolute;
           bottom: -25px;
@@ -1675,20 +1074,8 @@ const AdminUIControls = {
   addResizeHandles(el) {
     const handle = document.createElement('div');
     handle.className = 'resize-handle';
-    handle.style.cssText = `
-      position: absolute;
-      bottom: -6px;
-      right: -6px;
-      width: 16px;
-      height: 16px;
-      background: #00ff00;
-      border: 2px solid #fff;
-      border-radius: 50%;
-      cursor: nwse-resize;
-      z-index: 10000;
-      box-shadow: 0 0 10px rgba(0,255,0,0.8);
-    `;
-    handle.title = '拖拽调整大小';
+    handle.title = this.editorText('拖动调整大小', 'Drag to resize');
+
     el.appendChild(handle);
   },
 
@@ -1696,391 +1083,154 @@ const AdminUIControls = {
    * 处理鼠标按下事件
    */
   handleMouseDown(e, control, el) {
+    if (e.button !== 0 || e.isPrimary === false || this.gesture) return;
     e.stopPropagation();
     e.preventDefault();
-
-    // 检查是否点击了调整大小手柄
-    if (e.target.classList.contains('resize-handle')) {
-      this.isResizing = true;
-      this.resizeTarget = el;
-      this.resizeControl = control;
-      this.resizeStartX = e.clientX;
-      this.resizeStartY = e.clientY;
-      this.resizeStartWidth = el.offsetWidth;
-      this.resizeStartHeight = el.offsetHeight;
-      return;
-    }
-
-    // 如果点击的不是当前选中的控件，先选中它
-    if (this.currentControl?.control_id !== control.control_id) {
-      this.selectControl(control.control_id);
-      return;
-    }
-
-    // 开始拖拽（只有已选中的控件才能拖拽）
-    this.isDragging = true;
-    this.dragTarget = el;
-    this.dragControl = control;
-    this.dragStartX = e.clientX;
-    this.dragStartY = e.clientY;
-
-    // 【修复】offsetLeft/offsetTop 是相对于 offsetParent 边框的（含 padding）
-    // CSS left/right/top/bottom 是相对于 offsetParent 内容区的（不含 padding）
-    // 需要减去 offsetParent 的 padding 来统一坐标系
-    const offsetParent = el.offsetParent;
-    const cs = getComputedStyle(offsetParent);
-    const padLeft = parseFloat(cs.paddingLeft) || 0;
-    const padTop = parseFloat(cs.paddingTop) || 0;
-
-    this.dragPadLeft = padLeft;
-    this.dragPadTop = padTop;
-    this.dragStartLeft = el.offsetLeft - padLeft;
-    this.dragStartTop = el.offsetTop - padTop;
-
-    // 添加拖拽时的视觉反馈
-    el.style.cursor = 'grabbing';
-    el.style.zIndex = '10000';
+    const resizing = e.target.classList.contains('resize-handle');
+    if (this.currentControl !== control) this.selectControl(control.control_id);
+    const screen = el.offsetParent;
+    if (!screen) return;
+    const horizontal = control.h_align || 'left';
+    const vertical = control.v_align || 'top';
+    const css = getComputedStyle(el);
+    // 只记录起点。经过移动阈值后才修改样式，单击、长按都不转换坐标。
+    this.gesture = {
+      pointerId: e.pointerId, el, control, resizing, horizontal, vertical,
+      screenWidth: screen.clientWidth, screenHeight: screen.clientHeight,
+      width: parseFloat(css.width) || el.offsetWidth, height: parseFloat(css.height) || el.offsetHeight,
+      startX: e.clientX, startY: e.clientY,
+      x: parseFloat(css[horizontal]) || 0, y: parseFloat(css[vertical]) || 0,
+      prefix: this.getFieldPrefix(), scale: this.previewScale || 1,
+      originalStyle: el.style.cssText
+    };
+    el.setPointerCapture?.(e.pointerId);
   },
 
-  /**
-   * 处理拖拽移动
-   */
-  handleDragMove(e) {
-    if (!this.isDragging || !this.dragTarget) return;
-
-    // 预览屏是缩放显示的：鼠标在屏幕上移动 10px，逻辑坐标要移动 10/scale px
-    const scale = this.previewScale || 1;
-    const dx = (e.clientX - this.dragStartX) / scale;
-    const dy = (e.clientY - this.dragStartY) / scale;
-
-    // 【修复】使用内容区相对坐标（CSS left/right/top/bottom 的坐标系）
-    // offsetWidth 含 padding，需扣除 padding 得到内容区宽度
-    const offsetParent = this.dragTarget.offsetParent;
-    const cs = getComputedStyle(offsetParent);
-    const padL = parseFloat(cs.paddingLeft) || 0;
-    const padR = parseFloat(cs.paddingRight) || 0;
-    const padT = parseFloat(cs.paddingTop) || 0;
-    const padB = parseFloat(cs.paddingBottom) || 0;
-    const contentWidth = offsetParent.offsetWidth - padL - padR;
-    const contentHeight = offsetParent.offsetHeight - padT - padB;
-    const targetWidth = this.dragTarget.offsetWidth;
-    const targetHeight = this.dragTarget.offsetHeight;
-
-    const hAlign = this.dragControl.h_align || 'left';
-    const vAlign = this.dragControl.v_align || 'top';
-
-    let newLeft = this.dragStartLeft + dx;
-    let newTop = this.dragStartTop + dy;
-
-    // 边界限制：基于内容区（与 CSS left/right 同坐标系）
-    const maxLeft = contentWidth - targetWidth;
-    const maxTop = contentHeight - targetHeight;
-
-    newLeft = Math.max(0, Math.min(newLeft, maxLeft));
-    newTop = Math.max(0, Math.min(newTop, maxTop));
-
-    // 根据对齐方式设置 CSS 属性（内容区相对值）
-    if (hAlign === 'right') {
-      const newRight = contentWidth - newLeft - targetWidth;
-      this.dragTarget.style.right = newRight + 'px';
-      this.dragTarget.style.left = 'auto';
-    } else {
-      this.dragTarget.style.left = newLeft + 'px';
-      this.dragTarget.style.right = 'auto';
-    }
-
-    if (vAlign === 'bottom') {
-      const newBottom = contentHeight - newTop - targetHeight;
-      this.dragTarget.style.bottom = newBottom + 'px';
-      this.dragTarget.style.top = 'auto';
-    } else {
-      this.dragTarget.style.top = newTop + 'px';
-      this.dragTarget.style.bottom = 'auto';
-    }
+  moveGesture(e) {
+    const g = this.gesture;
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+    if (!g.changes && Math.hypot(dx, dy) < 3) return;
+    this.isResizing = g.resizing;
+    this.isDragging = !g.resizing;
+    g.el.style.zIndex = '10000';
+    g.el.style.cursor = g.resizing ? 'nwse-resize' : 'grabbing';
+    g.changes = {};
+    const performancePanel = g.control.control_id === 'performance_monitor';
+    const mobile = this.previewMode === 'mobile';
+    const axis = (delta, distance, size, total, align, pos, dim, min, max) => {
+      const key = g.resizing ? dim : pos;
+      const start = g.resizing ? size : distance;
+      const sign = !g.resizing && (align === 'right' || align === 'bottom') ? -1 : 1;
+      const limit = g.resizing ? Math.min(total - distance, max) : total - size;
+      const px = Math.max(g.resizing ? min : 0, Math.min(limit, start + sign * delta / g.scale));
+      const original = this.getFieldValue(g.control, key);
+      if (delta && Math.abs(px - start) > 0.001) {
+        g.changes[key] = this.formatDistance(px, original, total);
+      }
+      // 没有移动的轴保留继承值，不引入横竖屏的冗余覆盖。
+      g.el.style[g.resizing ? dim : align] = g.changes[key] || (original === 'auto' && !g.resizing ? '20px' : original);
+    };
+    axis(dx, g.x, g.width, g.screenWidth, g.horizontal, 'position_x', 'width',
+      performancePanel ? (mobile ? 150 : 200) : 30, performancePanel ? (mobile ? 300 : 400) : Infinity);
+    axis(dy, g.y, g.height, g.screenHeight, g.vertical, 'position_y', 'height',
+      performancePanel ? (mobile ? 100 : 120) : 30, performancePanel ? (mobile ? 200 : 250) : Infinity);
   },
 
-  /**
-   * 处理拖拽结束
-   */
-  handleDragEnd() {
-    if (!this.isDragging || !this.dragTarget) return;
-
-    // 恢复光标样式
-    this.dragTarget.style.cursor = 'move';
-    this.dragTarget.style.zIndex = this.dragControl.z_index;
-
-    // 更新控件位置
-    // 【修复】使用内容区相对坐标（与CSS left/right/top/bottom一致）
-    const offsetParent = this.dragTarget.offsetParent;
-    const cs = getComputedStyle(offsetParent);
-    const padL = parseFloat(cs.paddingLeft) || 0;
-    const padR = parseFloat(cs.paddingRight) || 0;
-    const padT = parseFloat(cs.paddingTop) || 0;
-    const padB = parseFloat(cs.paddingBottom) || 0;
-    const contentWidth = offsetParent.offsetWidth - padL - padR;
-    const contentHeight = offsetParent.offsetHeight - padT - padB;
-
-    // 获取控件当前内容区相对位置（offsetLeft 含 padding，需减去）
-    const currentLeft = this.dragTarget.offsetLeft - padL;
-    const currentTop = this.dragTarget.offsetTop - padT;
-    const targetWidth = this.dragTarget.offsetWidth;
-    const targetHeight = this.dragTarget.offsetHeight;
-
-    // 计算控件中心点位置（用于判断对齐方式，内容区相对）
-    const controlCenterX = currentLeft + targetWidth / 2;
-    const controlCenterY = currentTop + targetHeight / 2;
-    const parentCenterX = contentWidth / 2;
-    const parentCenterY = contentHeight / 2;
-
-    // 根据拖拽位置自动检测对齐方式
-    const newHAlign = controlCenterX > parentCenterX ? 'right' : 'left';
-    const newVAlign = controlCenterY > parentCenterY ? 'bottom' : 'top';
-
-    // 根据对齐方式计算正确的位置值（内容区相对百分比）
-    let newXStr, newYStr;
-    if (newHAlign === 'right') {
-      const rightPx = contentWidth - currentLeft - targetWidth;
-      const rightPercent = Math.round(rightPx / contentWidth * 100);
-      newXStr = rightPercent + '%';
-    } else {
-      const leftPercent = Math.round(currentLeft / contentWidth * 100);
-      newXStr = leftPercent + '%';
+  endGesture(commit) {
+    const g = this.gesture;
+    if (!g) return;
+    this.gesture = null;
+    this.isDragging = this.isResizing = false;
+    if (g.el.hasPointerCapture?.(g.pointerId)) g.el.releasePointerCapture(g.pointerId);
+    if (!g.changes) return;
+    g.el.style.cssText = g.originalStyle;
+    if (!commit || !g.el.isConnected || this.currentControl !== g.control || g.prefix !== this.getFieldPrefix()) return;
+    const inputs = { position_x: 'pos-x', position_y: 'pos-y', width: 'width', height: 'height' };
+    for (const [key, value] of Object.entries(g.changes)) {
+      this.setFieldValue(g.control, key, value);
+      const node = document.getElementById('ui-edit-' + inputs[key]);
+      if (node) {
+        node.value = value;
+        node.removeAttribute('aria-invalid');
+      }
     }
-    if (newVAlign === 'bottom') {
-      const bottomPx = contentHeight - currentTop - targetHeight;
-      const bottomPercent = Math.round(bottomPx / contentHeight * 100);
-      newYStr = bottomPercent + '%';
-    } else {
-      const topPercent = Math.round(currentTop / contentHeight * 100);
-      newYStr = topPercent + '%';
-    }
-
-    this.dragControl.h_align = newHAlign;
-    this.dragControl.v_align = newVAlign;
-    this.setFieldValue(this.dragControl, 'position_x', newXStr);
-    this.setFieldValue(this.dragControl, 'position_y', newYStr);
-
-    // 更新编辑器中的值
-    const posXInput = document.getElementById('ui-edit-pos-x');
-    const posYInput = document.getElementById('ui-edit-pos-y');
-    const hAlignInput = document.getElementById('ui-edit-h-align');
-    const vAlignInput = document.getElementById('ui-edit-v-align');
-    if (posXInput) posXInput.value = newXStr;
-    if (posYInput) posYInput.value = newYStr;
-    if (hAlignInput) hAlignInput.value = newHAlign;
-    if (vAlignInput) vAlignInput.value = newVAlign;
-
-    // 标记有未保存的更改
     this.markUnsaved();
-
-    this.isDragging = false;
-    this.dragTarget = null;
-    this.dragControl = null;
-    // 拖拽后更新位置标签（对齐方式可能已变化）
-    this.updatePositionLabels();
-  },
-
-  /**
-   * 处理调整大小移动
-   */
-  handleResizeMove(e) {
-    if (!this.isResizing || !this.resizeTarget) return;
-
-    // 同拖拽：把屏幕像素位移换算成逻辑像素
-    const scale = this.previewScale || 1;
-    const dx = (e.clientX - this.resizeStartX) / scale;
-    const dy = (e.clientY - this.resizeStartY) / scale;
-
-    // 性能监控面板最小尺寸限制
-    const minW = (this.resizeControl && this.resizeControl.control_id === 'performance_monitor')
-      ? (this.previewMode === 'mobile' ? 150 : 200) : 30;
-    const minH = (this.resizeControl && this.resizeControl.control_id === 'performance_monitor')
-      ? (this.previewMode === 'mobile' ? 100 : 120) : 30;
-
-    const newWidth = Math.max(minW, this.resizeStartWidth + dx);
-    const newHeight = Math.max(minH, this.resizeStartHeight + dy);
-
-    this.resizeTarget.style.width = newWidth + 'px';
-    this.resizeTarget.style.height = newHeight + 'px';
-  },
-
-  /**
-   * 处理调整大小结束
-   */
-  handleResizeEnd() {
-    if (!this.isResizing || !this.resizeTarget) return;
-
-    // 获取新的大小
-    let newWidth = this.resizeTarget.style.width;
-    let newHeight = this.resizeTarget.style.height;
-
-    const isMobile = this.previewMode === 'mobile';
-
-    // 性能监控面板尺寸范围保护（min~max）
-    if (this.resizeControl && this.resizeControl.control_id === 'performance_monitor') {
-      const minWpx = isMobile ? 150 : 200;
-      const minHpx = isMobile ? 100 : 120;
-      const maxWpx = isMobile ? 300 : 400;
-      const maxHpx = isMobile ? 200 : 250;
-      const numW = parseFloat(newWidth);
-      const numH = parseFloat(newHeight);
-      if (isNaN(numW) || numW < minWpx) newWidth = minWpx + 'px';
-      else if (numW > maxWpx) { console.warn('[AdminUIControls] 拖拽尺寸过大 width:', numW, '→', maxWpx); newWidth = maxWpx + 'px'; }
-      if (isNaN(numH) || numH < minHpx) newHeight = minHpx + 'px';
-      else if (numH > maxHpx) { console.warn('[AdminUIControls] 拖拽尺寸过大 height:', numH, '→', maxHpx); newHeight = maxHpx + 'px'; }
-    }
-
-    this.setFieldValue(this.resizeControl, 'width', newWidth);
-    this.setFieldValue(this.resizeControl, 'height', newHeight);
-
-    // 更新编辑器中的值
-    const widthInput = document.getElementById('ui-edit-width');
-    const heightInput = document.getElementById('ui-edit-height');
-    if (widthInput) widthInput.value = newWidth;
-    if (heightInput) heightInput.value = newHeight;
-
-    // 标记有未保存的更改
-    this.markUnsaved();
-
-    this.isResizing = false;
-    this.resizeTarget = null;
-    this.resizeControl = null;
+    this.updatePreview();
   },
 
   /**
    * 保存当前控件
    */
   async saveCurrentControl() {
-    if (!this.currentControl) return;
-
-    try {
-      // 清理控件数据，只发送必要的字段
-      const {
-        id, created_at, created_by, updated_at, updated_by,
-        ...controlToSave
-      } = this.currentControl;
-
-      const response = await fetch(`/api/ui-controls/admin/update/${this.currentControl.control_id}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${localStorage.getItem('adminToken')}`
-        },
-        body: JSON.stringify(controlToSave)
-      });
-
-      const data = await response.json();
-
-      if (data.success) {
-        this.showSuccess('控件保存成功');
-        // 更新本地数据
-        const index = this.controls.findIndex(c => c.control_id === this.currentControl.control_id);
-        if (index !== -1) {
-          this.controls[index] = data.control;
-        }
-        // 更新原始数据快照，防止状态混乱
-        this.originalControls = JSON.stringify(this.controls);
-        this.hasUnsavedChanges = false;
-        this.hideUnsavedIndicator();
-        this.renderControlsList();
-      } else {
-        this.showError('保存失败: ' + data.error);
-      }
-    } catch (error) {
-      console.error('保存控件失败:', error);
-      this.showError('保存失败');
-    }
+    if (this.currentControl) await this.saveChanges([this.currentControl], false);
   },
 
-  /**
-   * 批量保存所有更改
-   */
   async batchSave() {
+    await this.saveChanges(this.controls, true);
+  },
+
+  async saveChanges(controls, batch) {
+    if (this.busy) return;
+    const invalid = document.querySelector?.('#u-layout input[aria-invalid=true]');
+    if (invalid) {
+      if (document.getElementById('u-layout')?.hidden) document.querySelector('.u-tabs [data-action=layout]')?.click();
+      invalid.focus();
+      this.showError(this.editorText('请先检查标红的位置或尺寸。', 'Check the highlighted position or size before saving.'));
+      return;
+    }
+    const changes = [];
+    const submitted = new Map();
+    for (const control of controls) {
+      const patch = this.changedFields(control);
+      if (!Object.keys(patch).length) continue;
+      changes.push({ control_id: control.control_id, ...patch });
+      submitted.set(control.control_id, structuredClone(control));
+    }
+    if (!changes.length) return;
+
+    this.busy = true;
+    this.showUnsavedIndicator();
+    const path = batch ? 'batch-update' : 'update/' + encodeURIComponent(changes[0].control_id);
+    const failure = this.editorText('保存失败', 'Save failed');
     try {
-      // 移动端模式下：补齐所有未设移动端值的控件，防止保存时丢失尺寸
-      if (this.previewMode === 'mobile') {
-        const prefix = this.getFieldPrefix();
-        this.controls.forEach(control => {
-          if (!control[prefix + 'position_x'] && control.position_x) {
-            control[prefix + 'position_x'] = control.position_x;
-          }
-          if (!control[prefix + 'position_y'] && control.position_y) {
-            control[prefix + 'position_y'] = control.position_y;
-          }
-          if (!control[prefix + 'width'] && control.width) {
-            control[prefix + 'width'] = control.width;
-          }
-          if (!control[prefix + 'height'] && control.height) {
-            control[prefix + 'height'] = control.height;
-          }
-        });
-      }
-
-      // 性能监控面板尺寸范围保护（所有模式生效，保存前兜底：min~max）
-      this.controls.forEach(control => {
-        if (control.control_id === 'performance_monitor') {
-          console.log('[batchSave] performance_monitor 保存前:', JSON.stringify({
-            width: control.width,
-            height: control.height,
-            mobile_width: control.mobile_width,
-            mobile_height: control.mobile_height,
-            previewMode: this.previewMode
-          }));
-          // 桌面端：200~400 × 120~250
-          const dw = parseFloat(control.width);
-          const dh = parseFloat(control.height);
-          if (isNaN(dw) || dw < 200) { console.warn('[batchSave] 桌面width异常:', control.width, '→ 200px'); control.width = '200px'; }
-          if (dw > 400) { console.warn('[batchSave] 桌面width过大:', dw, '→ 200px'); control.width = '200px'; }
-          if (isNaN(dh) || dh < 120) { console.warn('[batchSave] 桌面height异常:', control.height, '→ 120px'); control.height = '120px'; }
-          if (dh > 250) { console.warn('[batchSave] 桌面height过大:', dh, '→ 120px'); control.height = '120px'; }
-          // 移动端：150~300 × 100~200
-          const mw = parseFloat(control.mobile_width || control.width);
-          const mh = parseFloat(control.mobile_height || control.height);
-          if (isNaN(mw) || mw < 150) { console.warn('[batchSave] 移动width异常:', control.mobile_width, '→ 150px'); control.mobile_width = '150px'; }
-          if (mw > 300) { console.warn('[batchSave] 移动width过大:', mw, '→ 150px'); control.mobile_width = '150px'; }
-          if (isNaN(mh) || mh < 100) { console.warn('[batchSave] 移动height异常:', control.mobile_height, '→ 100px'); control.mobile_height = '100px'; }
-          if (mh > 200) { console.warn('[batchSave] 移动height过大:', mh, '→ 100px'); control.mobile_height = '100px'; }
-          console.log('[batchSave] performance_monitor 保存后:', JSON.stringify({
-            width: control.width,
-            height: control.height,
-            mobile_width: control.mobile_width,
-            mobile_height: control.mobile_height
-          }));
-        }
-      });
-
-      // 清理控件数据，只发送必要的字段
-      const controlsToSave = this.controls.map(control => {
-        // 只提取需要更新的字段
-        const {
-          id, created_at, created_by, updated_at, updated_by,
-          ...updatableFields
-        } = control;
-        return updatableFields;
-      });
-
-      const response = await fetch('/api/ui-controls/admin/batch-update', {
-        method: 'POST',
+      const response = await fetch('/api/ui-controls/admin/' + path, {
+        method: batch ? 'POST' : 'PUT',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${localStorage.getItem('adminToken')}`
         },
-        body: JSON.stringify({ controls: controlsToSave })
+        body: JSON.stringify(batch ? { controls: changes } : changes[0])
       });
-
       const data = await response.json();
+      if (!data.success) throw new Error(data.error || failure);
 
-      if (data.success) {
-        this.showSuccess(`成功保存 ${data.controls.length} 个控件`);
-        this.hasUnsavedChanges = false;
-        this.hideUnsavedIndicator();
-        this.loadControls();
+      // 仅确认服务器返回的各项。请求途中继续编辑的字段仍为草稿。
+      const rows = batch ? data.controls : [data.control];
+      for (const row of rows) {
+        const id = row?.control_id;
+        const sent = submitted.get(id);
+        const control = this.controls.find(c => c.control_id === id);
+        if (!sent || !control) continue;
+        const laterChanges = this.changedFields(control, sent);
+        this.originalControls.set(id, structuredClone({ ...sent, ...row }));
+        Object.assign(control, row, laterChanges);
+        submitted.delete(id);
+      }
+      this.markUnsaved(true);
+      if (this.currentControl && !this.isDirty(this.currentControl.control_id)) this.renderEditor();
+      this.updatePreview();
+      if (submitted.size) {
+        this.showError(this.editorText(`还有 ${submitted.size} 个控件未保存，请重试。`, `${submitted.size} controls not saved. Please retry.`));
       } else {
-        this.showError('批量保存失败: ' + data.error);
+        this.showSuccess(this.editorText(`已保存 ${changes.length} 个控件`, `Saved ${changes.length} control(s)`));
       }
     } catch (error) {
-      console.error('批量保存失败:', error);
-      this.showError('批量保存失败');
+      console.error(failure, error);
+      this.showError(error.message ? failure + ' · ' + error.message : failure);
+    } finally {
+      this.busy = false;
+      this.showUnsavedIndicator();
     }
   },
 
@@ -2088,33 +1238,42 @@ const AdminUIControls = {
    * 重置当前控件
    */
   async resetCurrentControl() {
-    if (!this.currentControl) return;
+    const control = this.currentControl;
+    if (!control || this.busy) return;
+    const name = ucControlName(control);
+    if (!confirm(this.editorText(
+      `将立即重置「${name}」在桌面、VR 和手机横竖屏的位置、尺寸与对齐。保留外观及其他控件草稿。继续吗？`,
+      `Immediately reset position, size and alignment for “${name}” on all platforms? Appearance and other drafts will be preserved.`
+    ))) return;
 
-    if (!confirm(ucTp('ucResetConfirm', { name: ucControlName(this.currentControl) }, '确定要将 "' + ucControlName(this.currentControl) + '" 重置为默认配置吗？'))) {
-      return;
-    }
-
+    const id = control.control_id;
+    const submitted = structuredClone(control);
+    this.busy = true;
+    this.showUnsavedIndicator();
     try {
-      const response = await fetch(`/api/ui-controls/admin/reset/${this.currentControl.control_id}`, {
+      const response = await fetch('/api/ui-controls/admin/reset/' + encodeURIComponent(id), {
         method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${localStorage.getItem('adminToken')}`
-        }
+        headers: { 'Authorization': `Bearer ${localStorage.getItem('adminToken')}` }
       });
-
       const data = await response.json();
-
-      if (data.success) {
-        this.showSuccess(ucT('ucResetSuccess', '控件已重置为默认配置'));
-        this.currentControl = data.control;
-        this.loadControls();
-        this.renderEditor();
-      } else {
-        this.showError(ucT('ucResetFail', '重置失败') + ': ' + data.error);
+      if (!data.success) throw new Error(data.error);
+      // 重置接口只处理布局，保留当前控件尚未保存的外观、显隐与基本设置。
+      const retained = this.changedFields(submitted);
+      for (const key of Object.keys(retained)) {
+        if (/^(?:(?:mobile_|landscape_)?(?:position_[xy]|width|height)|[hv]_align)$/.test(key)) delete retained[key];
       }
+      const laterChanges = this.changedFields(control, submitted);
+      this.originalControls.set(id, structuredClone(data.control));
+      Object.assign(control, data.control, retained, laterChanges);
+      this.markUnsaved(true);
+      if (this.currentControl === control) this.renderEditor();
+      this.updatePreview();
+      this.showSuccess(this.editorText('已重置当前控件布局', 'Control layout reset'));
     } catch (error) {
-      console.error('重置控件失败:', error);
-      this.showError(ucT('ucResetFail', '重置失败'));
+      this.showError(ucT('ucResetFail', '重置失败') + ' · ' + error.message);
+    } finally {
+      this.busy = false;
+      this.showUnsavedIndicator();
     }
   },
 
@@ -2122,14 +1281,17 @@ const AdminUIControls = {
    * 删除控件
    */
   async deleteControl() {
-    if (!this.currentControl) return;
+    if (!this.currentControl || this.busy) return;
+    const id = this.currentControl.control_id;
 
     if (!confirm(ucTp('ucDeleteConfirm', { name: ucControlName(this.currentControl) }, '确定要删除控件 "' + ucControlName(this.currentControl) + '" 吗？此操作不可恢复。'))) {
       return;
     }
 
+    this.busy = true;
+    this.showUnsavedIndicator();
     try {
-      const response = await fetch(`/api/ui-controls/admin/delete/${this.currentControl.control_id}`, {
+      const response = await fetch('/api/ui-controls/admin/delete/' + encodeURIComponent(id), {
         method: 'DELETE',
         headers: {
           'Authorization': `Bearer ${localStorage.getItem('adminToken')}`
@@ -2140,9 +1302,10 @@ const AdminUIControls = {
 
       if (data.success) {
         this.showSuccess(ucT('ucDeleteSuccess', '控件已删除'));
-        this.controls = this.controls.filter(c => c.control_id !== this.currentControl.control_id);
-        this.currentControl = null;
-        this.renderControlsList();
+        this.controls = this.controls.filter(c => c.control_id !== id);
+        this.originalControls.delete(id);
+        if (this.currentControl?.control_id === id) this.currentControl = null;
+        this.markUnsaved(true);
         this.renderEditor();
         this.updatePreview();
       } else {
@@ -2151,6 +1314,9 @@ const AdminUIControls = {
     } catch (error) {
       console.error('删除控件失败:', error);
       this.showError(ucT('ucDeleteFail', '删除失败'));
+    } finally {
+      this.busy = false;
+      this.showUnsavedIndicator();
     }
   },
 
@@ -2201,6 +1367,7 @@ const AdminUIControls = {
    * 创建新控件
    */
   async createNewControl() {
+    if (this.busy) return;
     const controlId = document.getElementById('ui-new-control-id')?.value?.trim();
     const controlName = document.getElementById('ui-new-control-name')?.value?.trim();
     const controlType = document.getElementById('ui-new-control-type')?.value;
@@ -2229,6 +1396,8 @@ const AdminUIControls = {
       return;
     }
 
+    this.busy = true;
+    this.showUnsavedIndicator();
     try {
       const response = await fetch('/api/ui-controls/admin/create', {
         method: 'POST',
@@ -2251,17 +1420,22 @@ const AdminUIControls = {
       const data = await response.json();
 
       if (data.success) {
-        this.showSuccess('控件创建成功');
+        this.showSuccess(this.editorText('控件创建成功', 'Control created'));
         document.querySelector('.ui-modal')?.remove();
         this.controls.push(data.control);
-        this.renderControlsList();
+        this.originalControls.set(controlId, structuredClone(data.control));
+        if (category !== 'general' && category !== this.previewMode) this.switchPlatform(category);
         this.selectControl(controlId);
+        this.updatePreview();
       } else {
         this.showError('创建失败: ' + data.error);
       }
     } catch (error) {
       console.error('创建控件失败:', error);
       this.showError('创建失败');
+    } finally {
+      this.busy = false;
+      this.showUnsavedIndicator();
     }
   },
 

@@ -26,14 +26,14 @@
   var MODALS = {
     weather: {
       maskId: 'swp-mask', xId: 'swp-x',
-      title: '🔊 天气声音',
-      sub: '每种天气各有一组候选，也可以直接上传音频（落在素材库）；选完点「保存全部」，再点页面上的「立即应用并广播」',
+      get title() { return adminLabel('🔊 天气声音', '🔊 Weather sounds'); },
+      get sub() { return adminLabel('每种天气各有一组候选，也可以直接上传音频（落在素材库）；选完点「保存全部」，再点页面上的「立即应用并广播」', 'Choose sounds for each weather type or upload files to the library. Click “Save all”, then “Apply and broadcast now” on the weather page.'); },
       body: '<div class="sw-grid" id="sw-grid"></div>'
     },
     music: {
       maskId: 'smp-mask', xId: 'smp-x',
-      title: '🎵 场景背景音',
-      sub: '选一段进世界就播的声音，或直接上传音频文件；选完点「保存背景音」',
+      get title() { return adminLabel('🎵 场景背景音', '🎵 Scene background audio'); },
+      get sub() { return adminLabel('选一段进世界就播的声音，或直接上传音频文件；选完点「保存背景音」', 'Choose or upload audio to play when players enter the world, then click “Save background audio”.'); },
       body: '<div id="sm-host"></div>'
     }
   };
@@ -67,14 +67,14 @@
     injectCss();
     host.innerHTML =
       '<div class="swp-entry">' +
-        '<span class="swp-tt">🔊 天气声音</span>' +
-        '<span class="swp-sum" id="swp-sum">读取中…</span>' +
-        '<button class="btn btn-secondary btn-sm" id="swp-open">配置…</button>' +
+        '<span class="swp-tt">' + adminLabel('🔊 天气声音', '🔊 Weather sounds') + '</span>' +
+        '<span class="swp-sum" id="swp-sum">' + adminLabel('读取中…', 'Loading…') + '</span>' +
+        '<button class="btn btn-secondary btn-sm" id="swp-open">' + adminLabel('配置…', 'Configure…') + '</button>' +
       '</div>' +
       '<div class="swp-entry" style="margin-top:6px">' +
-        '<span class="swp-tt">🎵 场景背景音</span>' +
-        '<span class="swp-sum" id="smp-sum">读取中…</span>' +
-        '<button class="btn btn-secondary btn-sm" id="smp-open">配置…</button>' +
+        '<span class="swp-tt">' + adminLabel('🎵 场景背景音', '🎵 Scene background audio') + '</span>' +
+        '<span class="swp-sum" id="smp-sum">' + adminLabel('读取中…', 'Loading…') + '</span>' +
+        '<button class="btn btn-secondary btn-sm" id="smp-open">' + adminLabel('配置…', 'Configure…') + '</button>' +
       '</div>';
     $('swp-open').addEventListener('click', function () { if (onConfig) onConfig('weather'); });
     $('smp-open').addEventListener('click', function () { if (onConfig) onConfig('music'); });

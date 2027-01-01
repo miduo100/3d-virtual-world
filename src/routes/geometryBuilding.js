@@ -11,6 +11,7 @@ const express = require('express');
 const router = express.Router();
 const pool = require('../database/db');
 const geometryBuilder = require('../services/geometryBuilder');
+router.use('/studio', require('./geometryStudio'));
 
 /**
  * 获取所有可用的建筑模板

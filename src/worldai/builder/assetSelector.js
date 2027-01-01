@@ -71,6 +71,11 @@ async function decideStrategy(spec) {
     return { strategy: 'unsupported', tags, code: g.code, suggest: g.suggest, reason: g.reason };
   }
 
+  // 显式指定按图元生成时不检索整栋资产，避免同名模型替代用户指定的建筑参数。
+  if (s.assembly === 'procedural_only') {
+    return { strategy: 'procedural', tags, reason: '按指定建筑规格进行程序化生成' };
+  }
+
   // L0：库里有整栋资产 → 单体放置（复用度最高）
   const assets = await searchAssets({ tags });
   if (assets.items.length) {

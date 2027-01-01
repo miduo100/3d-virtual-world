@@ -69,7 +69,14 @@ app.use(cors({
 }));
 // AI 作品接入：云存档上限 256KB，超过全局 100kb 的 JSON 上限 —— 仅对存档路由放宽（必须挂在全局 express.json 之前）
 app.use('/api/scene/saves', express.json({ limit: '512kb' }));
-app.use(express.json());
+// 动作快照和双语 NPC 问答表单可能较大。由对应路由先鉴权，再按独立上限解析。
+const parseJson = express.json();
+app.use((req, res, next) => {
+  const studioForm = req.method === 'POST' && /^\/api\/(?:motion-studio\/tasks|custom-npc(?:\/preview)?)\/?$/i.test(req.path);
+  const npcUpdate = req.method === 'PUT' && /^\/api\/custom-npc\/[^/]+\/?$/i.test(req.path);
+  if (studioForm || npcUpdate) return next();
+  return parseJson(req, res, next);
+});
 // 启用Gzip压缩 - 关键优化！5.8MB PNG可压缩到几百KB
 app.use(compression({
   level: 6,  // 压缩级别 1-9，越高压缩率越好但CPU消耗越大
@@ -179,6 +186,8 @@ const skillRoutes = require('./routes/skills');
 const monsterRoutes = require('./routes/monster');
 const portalRoutes = require('./routes/portal');
 const adminRoutes = require('./routes/admin');
+const petsRoutes = require('./routes/pets');            // 公共宠物空间一期：/api/pets 玩家端
+const adminPetsRoutes = require('./routes/adminPets');  // 公共宠物空间一期：/api/admin/pets 后台
 const sceneRoutes = require('./routes/scene');            // AI 作品接入：/api/scene/* 场景网关
 const sceneAdminRoutes = require('./routes/sceneAdmin');  // AI 作品接入：/api/admin/scenes 后台上传/切换
 const adminAuthRoutes = require('./routes/adminAuth');
@@ -229,7 +238,11 @@ app.use('/api/auth', authRoutes);
 app.use('/api/admin/view-context', require('./routes/admin/viewContext'));  // 👁 MCP 搭建：视角信标上报（世界页管理员 = 玩家 JWT role=admin；必须挂在所有 /api/admin 宽前缀之前，否则被 securityQuestions/adminRoutes 的 admin JWT 拦截）
 // 📍 主世界定时定点发放：玩家端（公开读 + 路由内玩家 JWT 拾取）；后台管理端必须挂在 /api/admin 之前
 app.use('/api/world-pickups', worldPickupRoutes.playerRouter);
+app.use('/api', require('./routes/translations'));
 app.use('/api/admin/world-pickups', worldPickupRoutes.adminRouter);
+const adminMcp = require('./routes/mcpAdmin');
+app.use('/api/admin/mcp-center', require('./middleware/adminAuth').authenticateAdminToken, adminMcp.center);
+app.use('/mcp/admin', adminMcp.rpc);
 app.use('/api/admin', securityQuestionsRoutes);  // 安全问题管理（需管理员认证）
 app.use('/api/users', apiWriteGuard.forMount('/api/users'), userRoutes);
 app.use('/api/world/spatial', worldSpatialRoutes);
@@ -248,11 +261,15 @@ app.use('/api/skills', apiWriteGuard.forMount('/api/skills'), skillRoutes);
 app.use('/api/monster', apiWriteGuard.forMount('/api/monster'), monsterRoutes);
 // 安全修复：portal 纳入写守卫。玩家操作由 apiWriteGuard.PATH_RULES 放行（含 /use 跨世界传送入口）
 app.use('/api/portal', apiWriteGuard.forMount('/api/portal'), portalRoutes);
+// 公共宠物空间一期：玩家端（写操作玩家 JWT，GET /world 公开读放行）
+app.use('/api/pets', apiWriteGuard.forMount('/api/pets'), petsRoutes);
 // AI 作品接入：场景网关（鉴权在路由内：authenticateSceneToken 只认 scope='scene' 的令牌；
 // 不挂 apiWriteGuard —— 它的 user 策略走 authenticateToken，只认主世界令牌，会误杀场景令牌）
 app.use('/api/scene', sceneRoutes);
 // 后台「AI 作品接入」管理接口（必须挂在 /api/admin 之前，避免被宽前缀先匹配）
 app.use('/api/admin/scenes', sceneAdminRoutes);
+// 公共宠物空间一期：后台宠物管理（挂载层管理员 JWT；须在 /api/admin 宽前缀之前）
+app.use('/api/admin/pets', require('./middleware/adminAuth').authenticateAdminToken, adminPetsRoutes);
 app.use('/api/admin-auth', adminAuthRoutes);  // 管理员认证路由
 app.use('/api/admin/traffic-insights', require('./middleware/adminAuth').authenticateAdminToken, require('./routes/adminTrafficStats'));  // 📊 数据统计（只读缓存 / 手动刷新聚合；须挂在 /api/admin 宽前缀之前）
 app.use('/api/admin', adminRoutes);  // 管理后台路由（需要管理员认证）
@@ -284,6 +301,7 @@ app.use('/api/custom-npc', apiWriteGuard.forMount('/api/custom-npc'), customNpcR
 app.use('/api/media', apiWriteGuard.forMount('/api/media'), mediaRoutes);  // 媒体图片上传路由
 app.use('/api/three-dgs', threeDgsRoutes);  // 3D高斯泼溅场景公开只读列表路由
 app.use('/api/ai-factory', apiWriteGuard.forMount('/api/ai-factory'), aiFactoryRoutes);  // AI动作工厂路由
+app.use('/api/motion-studio', require('./routes/motionStudio'));  // 动作工作室，独立鉴权；不更新角色模板
 app.use('/api/gallery', apiWriteGuard.forMount('/api/gallery'), galleryRoutes);  // 画廊系统路由
 app.use('/api/model-guard', modelGuardRoutes);  // 远程模型守卫路由（公开读）
 app.use('/api/admin/model-guard', modelGuardRoutes);  // 远程模型守卫管理接口（PUT 需管理员鉴权）
@@ -507,9 +525,22 @@ app.get('/api/public/character-templates/weapons', async (req, res) => {
   }
 });
 
-// Health check
-app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', timestamp: new Date() });
+// Web liveness is independent of the DB result. Bound the wait for a pool slot
+// too, and share an outstanding probe so a stalled pool cannot queue more.
+let databaseProbe;
+app.get('/api/health', async (req, res) => {
+  if (!databaseProbe) {
+    databaseProbe = query({ text: 'SELECT 1 AS ok', query_timeout: 2500 })
+      .then(result => result.rows[0]?.ok === 1, () => false)
+      .finally(() => { databaseProbe = null; });
+  }
+  let timer;
+  const database = await Promise.race([
+    databaseProbe,
+    new Promise(resolve => { timer = setTimeout(() => resolve(null), 3000); })
+  ]);
+  clearTimeout(timer);
+  res.set('Cache-Control', 'no-store').json({ status: 'ok', database, timestamp: new Date() });
 });
 
 // 404 handler
@@ -702,6 +733,8 @@ async function start() {
       console.warn('[自检] 动作库种子补齐异常（不影响启动）:', e.message);
     }
 
+    await require('./services/monsterRuntime').start().catch(e => dbInitIssues.push({ step: 'monsterRuntime', error: e.message }));
+
     // 启动自检汇总：一次性把「哪些初始化没成功」摆到日志最显眼处
     if (dbInitIssues.length) {
       console.error('');
@@ -717,20 +750,7 @@ async function start() {
     const server = app.listen(PORT, async () => {
       console.log(`Server running on http://localhost:${PORT}`);
       logger.ops('服务器已启动', { port: PORT, pid: process.pid });
-      // MCP 搭建端点就绪提示（2026-12-18）：部署者一眼知道去哪个地址接 AI
-      try {
-        const _isLocal = require('./builder/envGuard').isLocalMode();
-        if (_isLocal) {
-          console.log(`🔨 [MCP] 搭建端点已就绪（本地免 token）: http://localhost:${PORT}/mcp/build`);
-        } else {
-          const _v = await require('./services/configService').getConfig('mcp_build_enabled');
-          const _on = (_v === true || _v === 'true' || _v === '1' || _v === 1);
-          const _base = String(process.env.WORLD_URL || '').replace(/\/+$/, '');
-          console.log(_on
-            ? `🔨 [MCP] 搭建端点已开启: ${_base}/mcp/build（需 Authorization: Bearer agt_ 令牌）`
-            : '🔨 [MCP] 搭建端点已挂载但未开启（mcp_build_enabled=false）：到后台「MCP 搭建」面板开启并生成 token');
-        }
-      } catch (_e) { /* 提示失败不影响启动 */ }
+      console.log(`[MCP] 后台右上角打开「MCP 管理中心」→「一键复制给 AI」，同一连接可搭建和运营。本机入口 http://localhost:${PORT}/admin.html#mcp`);
       // 上传/保存请求可能较慢，避免服务端提前断开导致前端 "Failed to fetch"
       // 15 分钟：实测 380 文件 / 153 零件（含 LOD 变体 + 贴图压缩）服务端处理 107s；
       // 整棵 Kenney 素材树（19 kit）走扫描通道可达数分钟，5 分钟上限会中途掐断。
@@ -785,6 +805,13 @@ async function start() {
       require('./services/weatherCycleService').startWeatherCycleLoop();
     } catch (e) {
       console.warn('[Server] 自动天气循环启动失败（不影响主服务）:', e.message);
+    }
+
+    // 2026-12-26：宠物行为阶段轮播（散落/三三两两/聚集，像天气一样循环）
+    try {
+      require('./services/petBehaviorCycleService').startPetBehaviorCycle();
+    } catch (e) {
+      console.warn('[Server] 宠物行为阶段轮播启动失败（不影响主服务）:', e.message);
     }
 
     // 2026-12-23：主世界定时定点发放拾取物（奖励管理 → 定时发放）

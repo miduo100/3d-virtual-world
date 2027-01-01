@@ -21,6 +21,13 @@
   }
   function baseName(u) { return String(u || '').split('/').pop() || ''; }
 
+  function previewTip() { return adminText('试听下拉里选中的这个（还没加进候选池也能先听）', 'Preview the selected sound before adding it'); }
+  function uploadTip() { return adminText('直接上传一段音频，落在素材库，传完自动设为当前', 'Upload a sound to the library and make it the current sound'); }
+  window.addEventListener('genesis:locale', function () {
+    document.querySelectorAll('#sw-grid [data-trysel]').forEach(function (b) { b.title = previewTip(); });
+    document.querySelectorAll('#sw-grid [data-upload]').forEach(function (b) { b.title = uploadTip(); });
+  });
+
   /**
    * 候选池：当前在用的（绿点）+ 其它候选 + 底部「加进来 / 上传」
    * 池子为空时下拉里仍列出素材库所有声音——先试听再决定要不要固定下来。
@@ -38,11 +45,11 @@
         return '<div class="sw-pool-row' + (on ? ' on' : '') + '" data-cur="' + key + '" data-url="' + esc(u) + '">' +
           '<span class="sw-radio"></span>' +
           '<span class="sw-pool-nm" title="' + esc(u) + '">' + esc(baseName(u)) + '</span>' +
-          '<button class="sw-mini" data-try="' + key + '" data-url="' + esc(u) + '">听</button>' +
-          '<button class="sw-mini" data-drop="' + key + '" data-url="' + esc(u) + '">移除</button>' +
+          '<button class="sw-mini" data-try="' + key + '" data-url="' + esc(u) + '">' + adminLabel('听', 'Play') + '</button>' +
+          '<button class="sw-mini" data-drop="' + key + '" data-url="' + esc(u) + '">' + adminLabel('移除', 'Remove') + '</button>' +
           '</div>';
       }).join('')
-      : '<div class="sw-pool-empty">这个类型还没有固定声音。下拉里选一个 →「试听」先听 → 满意了点「＋ 加进来」</div>';
+      : '<div class="sw-pool-empty">' + adminLabel('这个类型还没有固定声音。下拉里选一个 →「试听」先听 → 满意了点「＋ 加进来」', 'No sound assigned yet. Choose one from the list, press ▶ to preview it, then click “＋ Add”.') + '</div>';
 
     var using = list.filter(function (u) { return u; });
     var opts = (sounds || []).filter(function (s) { return using.indexOf(s.url) < 0; }).map(function (s) {
@@ -50,14 +57,14 @@
     }).join('');
 
     return '<div class="sw-pool">' +
-      '<div class="sw-pool-hd">候选声音 · ' + list.length + ' 个' +
-        (cfg.url ? '' : '　<span style="color:var(--orange)">（当前没用）</span>') + '</div>' +
+      '<div class="sw-pool-hd">' + adminLabel('候选声音 · ', 'Sound options · ') + list.length + adminLabel(' 个', '') +
+        (cfg.url ? '' : '　<span style="color:var(--orange)">' + adminLabel('（当前没用）', '(None in use)') + '</span>') + '</div>' +
       rows +
       '<div class="sw-pool-acts">' +
-        '<select id="sw-' + key + '-add">' + (opts || '<option value="">素材库没有别的了</option>') + '</select>' +
-        '<button class="sw-mini" data-trysel="' + key + '" title="试听下拉里选中的这个（还没加进候选池也能先听）">▶</button>' +
-        '<button class="sw-mini" data-add="' + key + '">＋ 加进来</button>' +
-        '<button class="sw-mini" data-upload="' + key + '" title="直接上传一段音频，落在素材库，传完自动设为当前">⬆ 上传</button>' +
+        '<select id="sw-' + key + '-add">' + (opts || '<option value="" data-admin-zh="素材库没有别的了" data-admin-en="No more sounds in the library">' + adminText('素材库没有别的了', 'No more sounds in the library') + '</option>') + '</select>' +
+        '<button class="sw-mini" data-trysel="' + key + '" title="' + previewTip() + '">▶</button>' +
+        '<button class="sw-mini" data-add="' + key + '">' + adminLabel('＋ 加进来', '＋ Add') + '</button>' +
+        '<button class="sw-mini" data-upload="' + key + '" title="' + uploadTip() + '">' + adminLabel('⬆ 上传', '⬆ Upload') + '</button>' +
         '<input type="file" id="sw-' + key + '-file" accept=".mp3,.ogg,.wav,.aac,.m4a" style="display:none">' +
       '</div>' +
       '</div>';
@@ -66,7 +73,7 @@
   function card(key, title, note, body, enabled) {
     return '<div class="sw-card">' +
       '<div class="sw-hd"><span class="sw-tt">' + title + '</span>' +
-      '<label class="sw-sw"><input type="checkbox" id="sw-' + key + '-on"' + (enabled ? ' checked' : '') + '> 启用</label></div>' +
+      '<label class="sw-sw"><input type="checkbox" id="sw-' + key + '-on"' + (enabled ? ' checked' : '') + '> ' + adminLabel('启用', 'Enable') + '</label></div>' +
       body +
       '<div class="sw-note">' + note + '</div>' +
       '</div>';

@@ -4,7 +4,7 @@
  */
 /**
  * 维护工具 - 脚本执行逻辑
- * 包含 6 个维护脚本的具体实现
+ * 数据库清理预览与确认见 adminMaintenancePreview.js
  * 行数: ~350 行，符合 ≤500 行规范
  */
 const { query } = require('../database/db');
@@ -25,13 +25,13 @@ const SCRIPT_IDS = {
 
 const SCRIPTS_LIST = [
   { id: SCRIPT_IDS.CLEANUP_MODEL_PATH, label: '清理无效 model_url', category: 'cleanup',
-    description: '扫描并清理指向不存在文件或无效几何类型的 model_url 记录', dangerous: false },
+    description: '预览并清空失效的模型路径', dangerous: true },
   { id: SCRIPT_IDS.CHECK_REFERENCES, label: '检查文件引用完整性', category: 'check',
     description: '检查 buildings、character_templates、world_objects、weapons 中的文件引用是否有效', dangerous: false },
   { id: SCRIPT_IDS.CLEANUP_UPLOADS, label: '清理孤立上传文件', category: 'cache',
     description: '扫描 uploads/ 目录，找出未被数据库引用的孤立文件并清理', dangerous: true },
   { id: SCRIPT_IDS.CLEANUP_ORPHAN_OBJECTS, label: '清理孤立世界对象引用', category: 'cleanup',
-    description: '清理 world_objects 中引用不存在的 building_id、model_path 为空的 geometry_building 记录、以及指向已删除建筑的引用', dangerous: false },
+    description: '预览将重置的建筑引用及将删除的孤立几何体对象', dangerous: true },
   { id: SCRIPT_IDS.REFRESH_GEOMETRY, label: '重新初始化基础几何体', category: 'repair',
     description: '确保 14 种基础几何体建筑存在于 buildings 表', dangerous: false },
   { id: SCRIPT_IDS.VERIFY_DB, label: '数据库完整性验证', category: 'check',
@@ -39,73 +39,6 @@ const SCRIPTS_LIST = [
   // 角色资产清理（实现在 adminMaintenanceCharAssets.js）
   ...charAssets.SCRIPT_ENTRIES,
 ];
-
-// ==================== 脚本 1: 清理无效 model_url ====================
-
-async function cleanupInvalidModelPath(logExecution, updateLog) {
-  const scriptId = SCRIPT_IDS.CLEANUP_MODEL_PATH;
-  await logExecution(scriptId, '清理无效 model_url', 'cleanup', 'running', {}, 0, null);
-
-  const result = await query(`
-    SELECT id, model_url FROM buildings WHERE model_url IS NOT NULL
-      AND model_url NOT LIKE 'models/%' AND model_url NOT LIKE 'uploads/%'
-      AND model_url NOT LIKE 'geometry:%' AND model_url != ''
-  `);
-
-  const invalid = result.rows;
-  let cleaned = 0;
-  const details = [];
-
-  for (const row of invalid) {
-    let fileExists = false;
-    if (row.model_url && !row.model_url.startsWith('geometry:')) {
-      const fullPath = path.join(__dirname, '../../public', row.model_url);
-      fileExists = fs.existsSync(fullPath);
-    }
-    if (!fileExists) {
-      await query(`UPDATE buildings SET model_url = NULL WHERE id = $1`, [row.id]);
-      cleaned++;
-      details.push({ id: row.id, old_path: row.model_url });
-    }
-  }
-
-  const objResult = await query(`
-    SELECT id, type, model_path FROM world_objects WHERE model_path IS NOT NULL
-      AND model_path NOT LIKE 'models/%' AND model_path NOT LIKE 'uploads/%'
-      AND model_path NOT LIKE 'geometry:%' AND model_path NOT LIKE 'geometry\_building:%' AND model_path != ''
-  `);
-  for (const row of objResult.rows) {
-    let fileExists = false;
-    if (row.model_path && !row.model_path.startsWith('geometry:') && !row.model_path.startsWith('geometry_building:')) {
-      const fullPath = path.join(__dirname, '../../public', row.model_path);
-      fileExists = fs.existsSync(fullPath);
-    }
-    if (!fileExists) {
-      await query(`UPDATE world_objects SET model_path = NULL WHERE id = $1`, [row.id]);
-      cleaned++;
-      details.push({ id: row.id, type: 'world_object', old_path: row.model_path });
-    }
-  }
-
-  const geomResult = await query(`SELECT id, model_url FROM buildings WHERE model_url LIKE 'geometry:%'`);
-  const validGeometries = ['box', 'sphere', 'cylinder', 'cone', 'plane', 'torus',
-    'torus_knot', 'icosahedron', 'dodecahedron', 'octahedron', 'tetrahedron',
-    'ring', 'lathe', 'capsule'];
-  let geomCleaned = 0;
-  for (const row of geomResult.rows) {
-    const geoName = row.model_url.replace('geometry:', '');
-    if (!validGeometries.includes(geoName)) {
-      await query(`UPDATE buildings SET model_url = NULL WHERE id = $1`, [row.id]);
-      geomCleaned++;
-      details.push({ id: row.id, old_path: row.model_url, reason: '无效几何类型' });
-    }
-  }
-  cleaned += geomCleaned;
-
-  const summary = `扫描 ${invalid.length + objResult.rows.length + geomResult.rows.length} 条记录，清理 ${cleaned} 条无效引用`;
-  await updateLog(scriptId, 'success', { summary, detail: details }, cleaned, null);
-  return { success: true, message: summary, cleaned, totalChecked: invalid.length + objResult.rows.length + geomResult.rows.length, details };
-}
 
 // ==================== 脚本 2: 检查文件引用完整性 ====================
 
@@ -197,75 +130,9 @@ async function cleanupOrphanUploads(logExecution, updateLog, dryRun) {
   return { success: true, message: summary, orphanCount: orphans.length, orphans, dryRun };
 }
 
-// ==================== 脚本 4: 清理孤立世界对象引用 ====================
-
-async function cleanupOrphanObjects(logExecution, updateLog) {
-  const scriptId = SCRIPT_IDS.CLEANUP_ORPHAN_OBJECTS;
-  await logExecution(scriptId, '清理孤立世界对象引用', 'cleanup', 'running', {}, 0, null);
-
-  let cleaned = 0;
-  let deleted = 0;
-  const details = [];
-
-  // === 检查1: building_id 指向不存在的 buildings 记录 ===
-  const objBuildings = await query(`
-    SELECT wo.id, wo.type, wo.building_id FROM world_objects wo
-    WHERE wo.building_id IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM buildings b WHERE b.id::text = wo.building_id::text)
-  `);
-  if (objBuildings.rows.length > 0) {
-    for (const row of objBuildings.rows) {
-      await query(`UPDATE world_objects SET building_id = NULL WHERE id = $1`, [row.id]);
-      cleaned++;
-    }
-    details.push({ type: 'invalid_building_ref', action: 'SET NULL', count: objBuildings.rows.length, ids: objBuildings.rows.map(r => r.id) });
-  }
-
-  // === 检查2: geometry_building 类型但 model_path 为空 → 孤儿数据，直接删除 ===
-  const orphanGeomNull = await query(`
-    SELECT wo.id, wo.name, wo.type, wo.model_path
-    FROM world_objects wo
-    WHERE wo.type = 'geometry_building'
-      AND (wo.model_path IS NULL OR wo.model_path = '')
-  `);
-  if (orphanGeomNull.rows.length > 0) {
-    for (const row of orphanGeomNull.rows) {
-      await query(`DELETE FROM world_objects WHERE id = $1`, [row.id]);
-      deleted++;
-    }
-    details.push({ type: 'orphan_geometry_null_path', action: 'DELETE', count: orphanGeomNull.rows.length, 
-      ids: orphanGeomNull.rows.map(r => r.id), names: orphanGeomNull.rows.map(r => r.name) });
-  }
-
-  // === 检查3: model_path 指向不存在 geometry_buildings 记录的引用 ===
-  const orphanGeomRef = await query(`
-    SELECT wo.id, wo.name, wo.model_path
-    FROM world_objects wo
-    WHERE wo.type = 'geometry_building'
-      AND wo.model_path LIKE 'geometry_building:%'
-      AND NOT EXISTS (
-        SELECT 1 FROM geometry_buildings gb 
-        WHERE gb.id::text = substring(wo.model_path from 'geometry_building:(.+)$')
-      )
-  `);
-  if (orphanGeomRef.rows.length > 0) {
-    for (const row of orphanGeomRef.rows) {
-      await query(`DELETE FROM world_objects WHERE id = $1`, [row.id]);
-      deleted++;
-    }
-    details.push({ type: 'orphan_geometry_deleted_building', action: 'DELETE', count: orphanGeomRef.rows.length,
-      ids: orphanGeomRef.rows.map(r => r.id), names: orphanGeomRef.rows.map(r => r.name) });
-  }
-
-  const totalFixed = cleaned + deleted;
-  const summary = `清理 ${totalFixed} 条孤立引用（重置引用: ${cleaned}，删除孤儿: ${deleted}）`;
-  await updateLog(scriptId, 'success', { summary, detail: details }, totalFixed, null);
-  return { success: true, message: summary, cleaned: totalFixed, details };
-}
-
 // ==================== 脚本 5: 重新初始化基础几何体 ====================
 
-async function refreshGeometryBuildings(logExecution, updateLog) {
+async function refreshGeometryBuildings(logExecution, updateLog, dbQuery = query, preview = false) {
   const scriptId = SCRIPT_IDS.REFRESH_GEOMETRY;
   await logExecution(scriptId, '重新初始化基础几何体建筑', 'repair', 'running', {}, 0, null);
 
@@ -288,22 +155,27 @@ async function refreshGeometryBuildings(logExecution, updateLog) {
 
   // Ensure system plot exists for geometry buildings (FK constraint)
   const SYS_PLOT_ID = '00000000-0000-0000-0000-000000000001';
-  const sysPlot = await query(`SELECT id FROM plots WHERE id = $1`, [SYS_PLOT_ID]);
+  const sysPlot = await dbQuery(`SELECT id FROM plots WHERE id = $1`, [SYS_PLOT_ID]);
+  if (preview) {
+    const known = await dbQuery('SELECT model_url FROM buildings WHERE model_url = ANY($1::text[])', [defaultBuildings.map(b => b.model_url)]);
+    const present = new Set(known.rows.map(b => b.model_url));
+    return { createSystemPlot: !sysPlot.rowCount, missing: defaultBuildings.filter(b => !present.has(b.model_url)).map(b => b.name) };
+  }
   if (sysPlot.rows.length === 0) {
     // Get any existing user as owner (FK to users table)
-    const anyUser = await query(`SELECT id FROM users LIMIT 1`);
+    const anyUser = await dbQuery(`SELECT id FROM users LIMIT 1`);
     const ownerId = anyUser.rows[0] ? anyUser.rows[0].id : SYS_PLOT_ID;
-    await query(`INSERT INTO plots (id, owner_id, position, size) VALUES ($1, $2, '{}'::jsonb, '{}'::jsonb)`, [SYS_PLOT_ID, ownerId]);
+    await dbQuery(`INSERT INTO plots (id, owner_id, position, size) VALUES ($1, $2, '{}'::jsonb, '{}'::jsonb)`, [SYS_PLOT_ID, ownerId]);
   }
 
   let added = 0, skipped = 0;
   for (const b of defaultBuildings) {
-    const existing = await query(
+    const existing = await dbQuery(
       `SELECT id FROM buildings WHERE model_url = $1`,
       [b.model_url]
     );
     if (existing.rows.length === 0) {
-      await query(
+      await dbQuery(
         `INSERT INTO buildings (plot_id, building_name, model_url, category, auto_tags) VALUES ($1,$2,$3,'geometry',$4::jsonb)`,
         [SYS_PLOT_ID, b.name, b.model_url, b.tags]
       );
@@ -362,10 +234,8 @@ async function verifyDbSchema(logExecution, updateLog) {
 module.exports = {
   SCRIPT_IDS,
   SCRIPTS_LIST,
-  cleanupInvalidModelPath,
   checkBrokenReferences,
   cleanupOrphanUploads,
-  cleanupOrphanObjects,
   refreshGeometryBuildings,
   verifyDbSchema,
   cleanupOrphanCharModels: charAssets.cleanupOrphanCharacterModels,

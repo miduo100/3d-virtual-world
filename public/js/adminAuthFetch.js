@@ -54,6 +54,12 @@
    */
   var SENTITIVE_GET_RULES = [
     {
+      why: '奖励池券码和已发放记录',
+      test: function (p) {
+        return /^\/api\/inventory\/(pools\/[\da-f-]+\/codes|admin\/issued)\/?$/i.test(p);
+      }
+    },
+    {
       why: 'AI 服务商详情（?include_sensitive=true 返回 API Key 明文）',
       test: function (p, search) {
         return /^\/api\/ai-providers\/providers\/\d+$/.test(p) && /include_sensitive=true/.test(search || '');

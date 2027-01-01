@@ -61,13 +61,14 @@ async function checkObject(objectId, camera) {
   }
 
   // 重叠
-  const newRadius = (o.unit_radius || 1) * Math.max(Math.abs(o.scale.x) || 1, Math.abs(o.scale.z) || 1);
-  const nearby = await wl.nearbyOf(o.position.x, o.position.z, 20, String(o.id), newRadius);
+  const newRadius = wl.footprintRadius(o.unit_radius, o.scale.x, o.scale.z);
+  const searchRadius = Math.max(20, newRadius * 2);
+  const nearby = await wl.nearbyOf(o.position.x, o.position.z, searchRadius, String(o.id), newRadius);
   const conflicts = nearby.filter((n) => n.conflict);
   if (conflicts.length) {
     checks.push({ key: 'overlap', level: 'warn', label: `与 ${conflicts.length} 个对象重叠：${conflicts.map((c) => `[${c.id}] ${c.name || '(无名)'}`).join('、')}` });
   } else {
-    checks.push({ key: 'overlap', level: 'ok', label: '无重叠（附近 20m 内无冲突）' });
+    checks.push({ key: 'overlap', level: 'ok', label: `附近 ${searchRadius.toFixed(1)}m 内未发现水平重叠` });
   }
 
   // 视野
@@ -91,13 +92,18 @@ async function checkObject(objectId, camera) {
 }
 
 /** 区域自检：检查某坐标附近是否可摆放（贴地/边界/重叠/视野），无特定对象。 */
-async function checkArea(x, z, radius, camera) {
+async function checkArea(x, z, radius = 30, camera, objectRadius = 1) {
+  if (![x, z, radius, objectRadius].every(Number.isFinite) || radius <= 0 || objectRadius <= 0) {
+    throw Object.assign(new Error('x/z 必须为有限坐标，radius 和 objectRadius 必须为有限正数'), { code: 'POSITION_INVALID' });
+  }
   const checks = [];
   // 边界
-  if (Math.abs(x) > wl.WORLD_HALF_EXTENT || Math.abs(z) > wl.WORLD_HALF_EXTENT) {
-    checks.push({ key: 'bounds', level: 'err', label: `out_of_bounds（x=${x}, z=${z}）` });
-  } else {
-    checks.push({ key: 'bounds', level: 'ok', label: '边界内' });
+  try {
+    await wl.guardPlacement(x, z);
+    checks.push({ key: 'bounds', level: 'ok', label: '落点在边界内' });
+  } catch (e) {
+    if (e.code !== 'OUT_OF_BOUNDS' && e.code !== 'SPAWN_PROTECTED') throw e;
+    checks.push({ key: 'bounds', level: 'err', label: e.message });
   }
   // 贴地
   try {
@@ -107,12 +113,14 @@ async function checkArea(x, z, radius, camera) {
     checks.push({ key: 'ground', level: 'skip', label: '贴地检查跳过' });
   }
   // 重叠（附近对象）
-  const nearby = await wl.nearbyOf(x, z, radius || 30, -1, 0);
+  const searchRadius = Math.max(radius, objectRadius);
+  const nearby = await wl.nearbyOf(x, z, searchRadius, -1, objectRadius);
   const conflicts = nearby.filter((n) => n.conflict);
+  const info = `拟放半径 ${objectRadius}m，搜索半径 ${searchRadius}m`;
   if (conflicts.length) {
-    checks.push({ key: 'overlap', level: 'warn', label: `附近 ${conflicts.length} 个对象（最近 ${nearby[0] ? nearby[0].name + ' ' + nearby[0].distance + 'm' : ''}）` });
+    checks.push({ key: 'overlap', level: 'warn', label: `${info}，可能与 ${conflicts.length === 20 ? '至少 ' : ''}${conflicts.length} 个对象水平重叠：${conflicts.slice(0, 5).map(o => '[' + o.id + '] ' + (o.name || '无名') + ' ' + o.distance + 'm').join('、')}` });
   } else {
-    checks.push({ key: 'overlap', level: 'ok', label: `半径 ${radius || 30}m 内 ${nearby.length ? nearby.length + ' 个对象（无冲突）' : '无对象'}` });
+    checks.push({ key: 'overlap', level: 'ok', label: `${info}，未发现水平重叠` });
   }
   // 视野
   let cam = camera;
@@ -126,7 +134,7 @@ async function checkArea(x, z, radius, camera) {
   const errs = checks.filter((c) => c.level === 'err').length;
   const warns = checks.filter((c) => c.level === 'warn').length;
   const verdict = errs ? '❌ 有问题' : (warns ? '⚠️ 基本正常' : '✅ 全部正常');
-  return { area: { x, z, radius }, checks, verdict };
+  return { area: { x, z, radius: searchRadius, objectRadius }, checks, verdict };
 }
 
 module.exports = { checkObject, checkArea, inView, forwardOf };

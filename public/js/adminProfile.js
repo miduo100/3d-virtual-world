@@ -51,13 +51,13 @@
     var email = document.getElementById('profileEmail').value.trim();
 
     if (!fullName) {
-      showMsg('profileMsg', '请输入显示名称', 'error');
+      showMsg('profileMsg', adminText("请输入显示名称", "Enter a display name"), 'error');
       return;
     }
 
     var btn = document.getElementById('btnSaveProfile');
     btn.disabled = true;
-    btn.textContent = '保存中...';
+    btn.textContent = adminText("保存中...", "Saving…");
     hideMsg('profileMsg');
 
     fetch(API_BASE + '/profile', {
@@ -71,7 +71,7 @@
     .then(function(r) { return r.json(); })
     .then(function(data) {
       if (data.success) {
-        showMsg('profileMsg', '✅ 信息更新成功', 'success');
+        showMsg('profileMsg', ('✅ ' + adminText("信息更新成功", "Profile updated")), 'success');
         // 更新 localStorage
         var adminUser = JSON.parse(localStorage.getItem('adminUser') || '{}');
         adminUser.full_name = fullName;
@@ -81,16 +81,16 @@
         var sidebarName = document.getElementById('adminName');
         if (sidebarName) sidebarName.textContent = fullName;
       } else {
-        showMsg('profileMsg', data.error || '更新失败', 'error');
+        showMsg('profileMsg', data.error || adminText("更新失败", "Update failed"), 'error');
       }
     })
     .catch(function(err) {
-      showMsg('profileMsg', '网络错误，请稍后重试', 'error');
+      showMsg('profileMsg', adminText("网络错误，请稍后重试", "Network error. Try again later."), 'error');
       console.error('保存信息失败:', err);
     })
     .finally(function() {
       btn.disabled = false;
-      btn.textContent = '保存修改';
+      btn.textContent = adminText("保存修改", "Save changes");
     });
   }
 
@@ -101,14 +101,14 @@
     var confirmPwd = document.getElementById('confirmPassword').value;
 
     // 验证
-    if (!currentPwd) { showMsg('pwdMsg', '请输入当前密码', 'error'); return; }
-    if (!newPwd) { showMsg('pwdMsg', '请输入新密码', 'error'); return; }
-    if (newPwd.length < 8) { showMsg('pwdMsg', '新密码长度不能少于8位', 'error'); return; }
-    if (newPwd !== confirmPwd) { showMsg('pwdMsg', '两次输入的新密码不一致', 'error'); return; }
+    if (!currentPwd) { showMsg('pwdMsg', adminText("请输入当前密码", "Enter current password"), 'error'); return; }
+    if (!newPwd) { showMsg('pwdMsg', adminText("请输入新密码", "Enter new password"), 'error'); return; }
+    if (newPwd.length < 8) { showMsg('pwdMsg', adminText("新密码长度不能少于8位", "Use at least eight characters."), 'error'); return; }
+    if (newPwd !== confirmPwd) { showMsg('pwdMsg', adminText("两次输入的新密码不一致", "New passwords do not match."), 'error'); return; }
 
     var btn = document.getElementById('btnChangePassword');
     btn.disabled = true;
-    btn.textContent = '修改中...';
+    btn.textContent = adminText("修改中...", "Updating…");
     hideMsg('pwdMsg');
 
     fetch(API_BASE + '/change-password', {
@@ -125,22 +125,22 @@
     .then(function(r) { return r.json(); })
     .then(function(data) {
       if (data.success) {
-        showMsg('pwdMsg', '✅ 密码修改成功！下次登录请使用新密码。', 'success');
+        showMsg('pwdMsg', ('✅ ' + adminText("密码修改成功！下次登录请使用新密码。", "Password changed. Use it next time you sign in.")), 'success');
         // 清空表单
         document.getElementById('currentPassword').value = '';
         document.getElementById('newPassword').value = '';
         document.getElementById('confirmPassword').value = '';
       } else {
-        showMsg('pwdMsg', data.error || '修改失败', 'error');
+        showMsg('pwdMsg', data.error || adminText("修改失败", "Update failed"), 'error');
       }
     })
     .catch(function(err) {
-      showMsg('pwdMsg', '网络错误，请稍后重试', 'error');
+      showMsg('pwdMsg', adminText("网络错误，请稍后重试", "Network error. Try again later."), 'error');
       console.error('修改密码失败:', err);
     })
     .finally(function() {
       btn.disabled = false;
-      btn.textContent = '修改密码';
+      btn.textContent = adminText("修改密码", "Change password");
     });
   }
 

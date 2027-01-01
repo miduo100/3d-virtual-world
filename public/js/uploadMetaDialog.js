@@ -133,7 +133,8 @@
         if (!j) return [];
         if (j.model) return [j.model];
         if (Array.isArray(j.models)) return j.models.filter(function (m) { return m && m.id; });
-        if (Array.isArray(j.results)) return j.results.filter(function (m) { return m && m.id; });
+        if (Array.isArray(j.results)) return j.results.map(function (r) { return r && (r.model || r); })
+            .filter(function (m) { return m && m.id; });
         return [];
     }
 
@@ -162,7 +163,7 @@
         var p = _origFetch(input, init);
 
         // 上传成功 → 弹补充信息对话框
-        if (method === 'POST' && /\/api\/upload-model(-batch)?$/.test(url.replace(/\?.*$/, ''))) {
+        if (method === 'POST' && /\/api\/upload-model(s?-batch)?$/.test(url.replace(/\?.*$/, ''))) {
             p = p.then(function (res) {
                 var clone = res.clone();
                 return res.json().then(function (j) {

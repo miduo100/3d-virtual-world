@@ -149,13 +149,13 @@
      */
     function buildRows(objects, forceExpand) {
         const list = objects || (typeof worldObjects !== 'undefined' ? worldObjects : []);
-        const selSet = new Set((typeof selectedObjects !== 'undefined' ? selectedObjects : []).map(function (o) { return o.id; }));
+        if (!state.groups.length) return list;
         const bucket = new Map();
         state.groups.forEach(function (g) { bucket.set(g.id, []); });
         const loose = [];
 
         list.forEach(function (o) {
-            const gid = groupIdOf(o);
+            const gid = o.group_id || (o.data && o.data.group_id);
             if (gid && bucket.has(gid)) bucket.get(gid).push(o);
             else loose.push(o);
         });
@@ -164,19 +164,17 @@
         state.groups.forEach(function (g) {
             const members = bucket.get(g.id) || [];
             if (members.length === 0) return;   // 空组不占列表
-            let selCount = 0;
-            for (let i = 0; i < members.length; i++) if (selSet.has(members[i].id)) selCount++;
             rows.push({
                 id: 'grp:' + g.id,
                 __isGroup: true,
                 group: g,
-                count: members.length,
-                selCount: selCount        // 组行复选框三态用：0 / 部分 / 全部
+                count: members.length
             });
             if (g.collapsed && !forceExpand) return;
-            const shown = members.slice(0, MAX_EXPAND_ROWS);
+            // 搜索不受折叠状态和展开上限影响，实际 DOM 数量由虚拟窗口控制。
+            const shown = forceExpand ? members : members.slice(0, MAX_EXPAND_ROWS);
             shown.forEach(function (o) {
-                rows.push(Object.assign({}, o, { __inGroup: g.id }));
+                rows.push({ id: o.id, data: o.data, mesh: o.mesh, __inGroup: g.id });
             });
             if (members.length > shown.length) {
                 rows.push({
@@ -193,7 +191,7 @@
 
     // ===== 渲染 =====
     // 组行与成员行必须与对象行同高（虚拟列表按实测行距滚动），所以复用 item 的 padding/margin
-    function renderGroupRow(row, cls) {
+    function renderGroupRow(row, cls, selCount = 0) {
         const g = row.group;
         const arrow = g.collapsed ? '▶' : '▼';
         const name = typeof escapeHtml === 'function' ? escapeHtml(g.name) : g.name;
@@ -213,7 +211,6 @@
             window.WorldEditorGrouping.activeId() === g.id);
 
         // 组行复选框：整组全选 = 勾上，部分 = 半选（琥珀），全不选 = 空
-        const selCount = typeof row.selCount === 'number' ? row.selCount : 0;
         const allSel = selCount > 0 && selCount === row.count;
         const someSel = selCount > 0 && selCount < row.count;
         // 只有带复选框的列表（右侧）才渲染勾选框；左侧列表对象行本来就没有勾选框
@@ -228,8 +225,7 @@
         let editingTag = '';
         const editingId = editingMemberId();
         if (editingId) {
-            const editingObj = (typeof worldObjects !== 'undefined' ? worldObjects : [])
-                .find(function (o) { return o.id === editingId; });
+            const editingObj = selectedObjects[0];
             if (editingObj && groupIdOf(editingObj) === g.id) editingTag = ' · 编辑中';
         }
 
@@ -325,6 +321,10 @@
         const sel = (typeof selectedObjects !== 'undefined' ? selectedObjects : []).slice();
         if (sel.length < 2) {
             notify(T('group.needTwo', '⚠️ 请至少选择 2 个对象进行编组'), 'info');
+            return;
+        }
+        if (sel.some(o => !Number.isSafeInteger(Number(o.id)) || Number(o.id) <= 0)) {
+            notify(T('group.unsupportedMember', '出生点等系统对象无法加入编组，请先取消勾选这些对象'), 'warning');
             return;
         }
 
@@ -424,33 +424,37 @@
         const members = membersOf(groupId);
         if (!members.length) return;
         const sel = (typeof selectedObjects !== 'undefined' ? selectedObjects : []);
-        const allIn = members.every(function (m) { return sel.indexOf(m) >= 0; });
+        const selected = new Set(sel);
+        // 已锁定成员不会进入选中集，含锁定成员的组也要能再次点击取消。
+        const selectable = members.filter(m => !window.EditorObjectLock?.isLocked(m));
+        if (!selectable.length) {
+            window.EditorObjectLock?.notifyLocked(members[0]);
+            return;
+        }
+        const allIn = selectable.every(m => selected.has(m));
 
         if (allIn) {
-            members.forEach(function (m) {
-                const i = sel.indexOf(m);
-                if (i >= 0) {
-                    sel.splice(i, 1);
-                    if (m.mesh && typeof highlightObject === 'function') highlightObject(m.mesh, false);
-                }
+            const removed = new Set(members);
+            selectedObjects = sel.filter(function (m) {
+                if (!removed.has(m)) return true;
+                if (m.mesh && typeof highlightObject === 'function') highlightObject(m.mesh, false);
+                return false;
             });
             if (window.WorldEditorGrouping && window.WorldEditorGrouping.activeId() === groupId) {
                 window.WorldEditorGrouping.deactivate();
             }
             if (typeof updateSelection === 'function') updateSelection();
+        } else if (window.WorldEditorGrouping && window.WorldEditorGrouping.activate) {
+            // activate 会自行切换选中集并同步高亮，避免先拆批、再合批、再拆批。
+            window.WorldEditorGrouping.activate(groupId);
         } else {
-            members.forEach(function (m) {
-                if (sel.indexOf(m) < 0) {
+            selectable.forEach(function (m) {
+                if (!selected.has(m)) {
                     sel.push(m);
                     if (m.mesh && typeof highlightObject === 'function') highlightObject(m.mesh, true);
                 }
             });
-            // 勾满整组 → 顺带激活（gizmo 出现在包围盒中心，属性面板切组变换）
-            if (window.WorldEditorGrouping && window.WorldEditorGrouping.activate) {
-                window.WorldEditorGrouping.activate(groupId);
-            } else if (typeof updateSelection === 'function') {
-                updateSelection();
-            }
+            if (typeof updateSelection === 'function') updateSelection();
         }
     }
 
@@ -481,10 +485,11 @@
         state.containers.delete(groupId);
         state.groups = state.groups.filter(function (x) { return x.id !== groupId; });
 
-        if (window.WorldEditorGrouping && window.WorldEditorGrouping.deactivate) {
-            window.WorldEditorGrouping.deactivate(groupId);
-        }
+        const wasActive = window.WorldEditorGrouping?.activeId() === groupId;
+        if (wasActive) window.WorldEditorGrouping.deactivate(groupId);
         refreshLists();
+        // 解组只解除关系。保留原来的选择，为普通多选重新挂上变换轴。
+        if (wasActive) updateSelection(true);
         notify(T('group.released', '✅ 已解组'), 'success');
     }
 
@@ -493,6 +498,7 @@
     function selectGroup(groupId) {
         if (window.WorldEditorGrouping && window.WorldEditorGrouping.activate) {
             window.WorldEditorGrouping.activate(groupId);
+            return;
         }
         refreshLists();
     }
@@ -500,25 +506,50 @@
     function focusGroup(groupId) {
         selectGroup(groupId);
         const members = membersOf(groupId);
-        if (members.length && typeof focusObject === 'function') {
-            focusObject(members[0].id);
+        if (!members.length) return;
+        // 用编辑器已有的局部拾取盒构造整组边界，避免定位只看见第一件。
+        const box = new THREE.Box3(), part = new THREE.Box3();
+        for (const { mesh } of members) {
+            if (!mesh) continue;
+            mesh.updateWorldMatrix(true, false);
+            const bounds = getPickSphere(mesh);
+            if (!bounds) {
+                const point = new THREE.Vector3().setFromMatrixPosition(mesh.matrixWorld);
+                if (Number.isFinite(point.lengthSq())) box.expandByPoint(point);
+                continue;
+            }
+            part.setFromCenterAndSize(bounds.center, bounds.size).applyMatrix4(mesh.matrixWorld);
+            if (Number.isFinite(part.min.lengthSq() + part.max.lengthSq())) box.union(part);
         }
+        if (box.isEmpty()) return focusObject(members[0].id);
+        const sphere = box.getBoundingSphere(new THREE.Sphere());
+        const halfFov = THREE.MathUtils.degToRad(camera.getEffectiveFOV()) / 2;
+        const angle = Math.min(halfFov, Math.atan(Math.tan(halfFov) * camera.aspect));
+        const distance = Math.min(camera.far * 0.85, Math.max(8, 1.2 * sphere.radius / Math.sin(angle)));
+        const direction = camera.position.clone().sub(controls.target).normalize();
+        controls.target.copy(sphere.center);
+        camera.position.copy(sphere.center).addScaledVector(direction, distance);
+        controls.update();
     }
 
     /** 点成员行：单独选中该成员编辑（组 gizmo 让位，属性面板切成单对象） */
     function selectMember(objId) {
-        const obj = (typeof worldObjects !== 'undefined' ? worldObjects : [])
-            .find(function (o) { return o.id === objId; });
+        const obj = findEditorObject(objId);
         if (!obj) return;
+        if (window.EditorObjectLock?.isLocked(obj)) {
+            focusObject(objId);
+            window.EditorObjectLock.notifyLocked(obj);
+            return;
+        }
         if (window.WorldEditorGrouping && window.WorldEditorGrouping.deactivate) {
             window.WorldEditorGrouping.deactivate();   // 不传 id = 仅让出 gizmo，不动组结构
         }
         if (typeof selectedObjects !== 'undefined') {
-            selectedObjects.length = 0;
+            clearSelectionState();
             selectedObjects.push(obj);
         }
         if (typeof highlightObject === 'function' && obj.mesh) highlightObject(obj.mesh, true);
-        if (typeof updateSelection === 'function') updateSelection();
+        if (typeof updateSelection === 'function') updateSelection(true);
         if (typeof focusObject === 'function') focusObject(objId);
     }
 

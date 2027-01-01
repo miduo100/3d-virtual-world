@@ -51,6 +51,7 @@ const MOUNT_DEFAULT = {
   '/api/gameplay': 'user',              // Phase 6：真人玩法（interact/claim/join；GET 公开读不拦）
   '/api/world-doors': 'user',           // 🚪 门开关（登录玩家；游客只读看别人开）
   '/api/portal': 'admin',               // 安全修复：传送门默认 admin；玩家操作由 PATH_RULES 放行
+  '/api/pets': 'user',                  // 公共宠物空间：写操作玩家 JWT（GET /world 公开读放行）
   '/api': 'admin',                      // uploadedModels / uploadedModelMeta / modelBundleUpload 三个挂载
   '/api/ai-scene': 'quota',             // 生成类=花钱；写库类见 PATH_RULES
   '/api/ai-factory': 'quota',
@@ -96,6 +97,10 @@ const PATH_RULES = [
 
   // ── 玩家级（D2）：身份只从 token 派生，handler 内做属主校验 ──
   { method: 'POST', path: '/api/skills/trigger', policy: 'user' },
+  // Front-end editor uses player JWT; both routes additionally verify users.role.
+  { method: 'PUT', path: '/api/custom-npc/:id/transform', policy: 'user' },
+  { method: 'PUT', path: '/api/monster/:monsterId/transform', policy: 'user' },
+  { method: 'POST', path: '/api/custom-npc/:id/chat', policy: 'user' },
   { method: 'POST', path: '/api/monster/:monsterId/take-damage', policy: 'user' },
   { method: 'POST', path: '/api/monster/character/:characterId/take-damage', policy: 'user' },
   { method: 'POST', path: '/api/inventory/drops/:dropId/pick', policy: 'user' },
@@ -118,7 +123,7 @@ const PATH_RULES = [
  *   - D3 §2 列出的 AI 花费端点里，`/api/ai/*`、`/api/ai-factory/*`、`/api/tripo/*`、
  *     `/api/ai-scene/*` 生成类 → **只上 quota**：它们的宿主页（ai_scene_generator.html /
  *     ai_motion_factory.html）无登录门槛，直接收 admin 会把页面打死（见 D3 §4）。
- *   - `/api/tags/*`（含 auto-tag-all）、`/api/ai-providers/*`、`/api/npc/*`、`/api/custom-npc/*`
+ *   - `/api/tags/*`（含 auto-tag-all）、`/api/ai-providers/*`、`/api/npc/*`、定制 NPC 管理接口（玩家聊天除外）
  *     的非读请求 → **收 admin**（§13.3 A/B 组的既定结论）：其调用方全在 admin.html /
  *     unified_editor.html（E2 后自动带管理员凭证），admin 严格强于 quota，无需再叠加配额。
  */

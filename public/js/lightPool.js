@@ -111,6 +111,11 @@
     slot.light.position.set(0, PARK_Y, 0);
   };
 
+  // 池满时槽位会重新分配，持有灯引用的特效在改色前需确认仍是原租户。
+  LightPool.prototype.owns = function (owner, light) {
+    return this._slots.some(s => s.used && s.owner === owner && s.light === light);
+  };
+
   /** 按归属组释放（该组内租用的所有灯都释放） */
   LightPool.prototype.release = function (owner) {
     if (!this._inited || !owner) return;

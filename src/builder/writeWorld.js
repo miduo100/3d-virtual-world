@@ -8,7 +8,8 @@
  */
 'use strict';
 
-const { query } = require('../database/db');
+const { query } = require('./draftDb');
+const { portalText } = require('../services/portalLocalization');
 
 // ==================== 传送门（P2，走 draft）====================
 
@@ -19,18 +20,28 @@ async function portalCreate(args) {
   if (!name) { const e = new Error('ARG_MISSING：name 必填'); e.code = 'ARG_MISSING'; throw e; }
   const x = Number(a.x), z = Number(a.z);
   if (!Number.isFinite(x) || !Number.isFinite(z)) { const e = new Error('ARG_MISSING：x/z 必填（门的世界坐标）'); e.code = 'ARG_MISSING'; throw e; }
+  await require('./writeLayer').guardPlacement(x, z);
   let targetPosition = null;
   if (a.target_x != null && a.target_z != null) {
     targetPosition = { x: Number(a.target_x), y: Number(a.target_y) || 0, z: Number(a.target_z) };
   }
   const targetWorldUrl = a.target_world_url ? String(a.target_world_url).slice(0, 255) : null;
+  const description = String(a.description || '').slice(0, 500) || null;
+  const { source_locale } = portalText({ name, description, source_locale: a.source_locale });
+  const { translations } = portalText({ name, description, source_locale, translations: {
+    [source_locale === 'zh-CN' ? 'en-US' : 'zh-CN']: {
+      name: a.translated_name, description: a.translated_description, locked: true
+    }
+  } });
   const r = await query(
     `INSERT INTO portals (name, description, source_position, target_position, target_world_url, portal_type,
-                          is_bidirectional, is_active, cooldown_seconds, required_level, target_world_name, created_by, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, 'local', false, true, $6, 1, $7, NULL, NOW(), NOW()) RETURNING id`,
-    [name, String(a.description || '').slice(0, 500) || null, JSON.stringify({ x, y: Number(a.y) || 0, z }),
+                          is_bidirectional, is_active, cooldown_seconds, required_level, target_world_name, created_by, created_at, updated_at,
+                          source_locale, translations)
+     VALUES ($1, $2, $3, $4, $5, 'local', false, true, $6, 1, $7, NULL, NOW(), NOW(), $8, $9) RETURNING id`,
+    [name, description, JSON.stringify({ x, y: Number(a.y) || 0, z }),
       targetPosition ? JSON.stringify(targetPosition) : null, targetWorldUrl,
-      Math.max(0, parseInt(a.cooldown_seconds, 10) || 0), String(a.target_world_name || '').slice(0, 100) || null]
+      Math.max(0, parseInt(a.cooldown_seconds, 10) || 0), String(a.target_world_name || '').slice(0, 100) || null,
+      source_locale, translations]
   );
   return { id: r.rows[0].id, name };
 }
@@ -54,6 +65,7 @@ async function npcSpawn(args) {
   if (!name) { const e = new Error('ARG_MISSING：name 必填'); e.code = 'ARG_MISSING'; throw e; }
   const x = Number(a.x), z = Number(a.z);
   if (!Number.isFinite(x) || !Number.isFinite(z)) { const e = new Error('ARG_MISSING：x/z 必填（NPC 位置）'); e.code = 'ARG_MISSING'; throw e; }
+  await require('./writeLayer').guardPlacement(x, z);
   const y = Number(a.y) || 0;
   const modelUrl = a.model_url ? String(a.model_url).slice(0, 500) : null;
   const r = await query(
@@ -135,6 +147,7 @@ async function terrainSetActive(args) {
   const chk = await query('SELECT id FROM terrains WHERE id = $1', [id]);
   if (!chk.rows.length) { const e = new Error('TERRAIN_NOT_FOUND：找不到该地形'); e.code = 'TERRAIN_NOT_FOUND'; throw e; }
   await query('UPDATE terrains SET is_active = (id = $1), updated_at = NOW()', [id]);
+  require('../worldai/assembly/terrainGround').invalidate();
   return { id, active: true };
 }
 

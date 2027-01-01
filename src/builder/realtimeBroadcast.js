@@ -30,7 +30,7 @@ async function worldObjectsChanged(o) {
   try {
     const ws = require('../websocket/wsServer');
     if (typeof ws.broadcastToAll === 'function') {
-      ws.broadcastToAll({ type: 'WORLD_OBJECTS_CHANGED', rev, action, ids: o.ids || [] });
+      ws.broadcastToAll({ type: 'WORLD_OBJECTS_CHANGED', rev, action, ids: o.ids || [], objectIds: o.objectIds, tools: o.tools });
     }
   } catch (e) {
     console.warn('[builder.broadcast] 广播失败（无 WS 连接属常态）:', e && e.message);

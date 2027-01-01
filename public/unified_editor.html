@@ -1274,7 +1274,7 @@
                 <div class="section">
                     <div class="section-title" style="display:flex;align-items:center;justify-content:space-between;">
                         <span>⭐ 定制NPC</span>
-                        <a href="/admin.html" target="_blank" style="font-size:11px;color:#a5b4fc;text-decoration:none">后台管理 →</a>
+                        <a href="/admin.html#custom-npc" rel="noopener" target="_blank" style="font-size:11px;color:#a5b4fc;text-decoration:none">后台管理 →</a>
                     </div>
                     <div id="custom-npc-list-editor" style="display:flex;flex-direction:column;gap:8px;max-height:280px;overflow-y:auto;">
                         <div style="text-align:center;padding:20px;color:#666;font-size:13px;">
@@ -7199,56 +7199,26 @@
             const container = document.getElementById('custom-npc-list-editor');
             if (!container) return;
             try {
-                const resp = await fetch('/api/custom-npc/active');
-                const data = await resp.json();
-                if (!data.length) {
-                    container.innerHTML = `<div style="text-align:center;padding:20px;color:#666;font-size:13px;">
-                        <div style="font-size:28px;margin-bottom:6px;">⭐</div>
-                        <div>暂无定制NPC</div>
-                        <div style="margin-top:6px;font-size:11px"><a href="/admin.html" target="_blank" style="color:#a5b4fc;text-decoration:none">前往后台管理创建 →</a></div>
-                    </div>`;
-                    return;
+                const resp = await fetch('/api/custom-npc/active', {cache: 'no-store'});
+                if (!resp.ok) throw Error();
+                const npcs = await resp.json();
+                container.textContent = npcs.length ? '' : '还没有已发布的定制 NPC';
+                for (const npc of npcs) {
+                    const link = document.createElement('a');
+                    link.href = '/admin.html#custom-npc/' + encodeURIComponent(npc.id) + '/map';
+                    link.rel = 'noopener';
+                    link.target = '_blank';
+                    link.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;color:#d7e2ee;background:#182333;padding:10px;border-radius:8px';
+                    const name = document.createElement('span');
+                    name.textContent = (npc.avatar_emoji || '◇') + ' ' + npc.name;
+                    const action = document.createElement('span');
+                    action.textContent = '调整位置 ↗';
+                    action.style.cssText = 'color:#65dec1;white-space:nowrap';
+                    link.append(name, action);
+                    container.appendChild(link);
                 }
-                container.innerHTML = data.map(npc => `
-                    <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;
-                        background:rgba(255,215,0,0.05);border:1px solid rgba(255,215,0,0.2);
-                        border-radius:8px;cursor:pointer;transition:border-color 0.2s;"
-                        onmouseenter="this.style.borderColor='rgba(255,215,0,0.5)'"
-                        onmouseleave="this.style.borderColor='rgba(255,215,0,0.2)'">
-                        <div style="font-size:24px;flex-shrink:0">${npc.avatar_emoji || '⭐'}</div>
-                        <div style="flex:1;min-width:0">
-                            <div style="font-size:13px;font-weight:700;color:#e5e7eb">${npc.name}</div>
-                            <div style="font-size:11px;color:#9ca3af;margin-top:2px">
-                                <span style="background:rgba(255,215,0,0.15);color:#fbbf24;padding:1px 5px;border-radius:3px;font-size:10px">定制</span>
-                                ${npc.tag ? `<span style="margin-left:4px">${npc.tag}</span>` : ''}
-                                ${npc.world_name ? `<span style="margin-left:4px">· ${npc.world_name}</span>` : ''}
-                            </div>
-                        </div>
-                        <div style="display:flex;flex-direction:column;gap:4px">
-                            <button onclick="placeCustomNPCInScene('${npc.id}','${npc.name}',${JSON.stringify(npc.shape_code||'').replace(/'/g,"\\'")})" style="
-                                padding:4px 8px;border:1px solid rgba(102,126,234,0.4);border-radius:5px;
-                                background:rgba(102,126,234,0.1);color:#a5b4fc;font-size:11px;cursor:pointer">
-                                📍 放置
-                            </button>
-                            <a href="/admin.html" target="_blank" style="
-                                padding:4px 8px;border:1px solid rgba(139,148,158,0.3);border-radius:5px;
-                                background:transparent;color:#9ca3af;font-size:11px;cursor:pointer;
-                                text-decoration:none;text-align:center">
-                                ✏️ 编辑
-                            </a>
-                        </div>
-                    </div>
-                `).join('');
-            } catch (e) {
-                container.innerHTML = `<div style="text-align:center;padding:16px;color:#f87171;font-size:12px;">❌ ${e.message}</div>`;
-            }
-        }
-
-        function placeCustomNPCInScene(id, name, shapeCode) {
-            if (typeof placeNPCInScene === 'function') {
-                placeNPCInScene({ id, name, is_custom: true, shape_code: shapeCode });
-            } else {
-                showStatus(`📍 定制NPC "${name}" 放置功能准备中`, 'info');
+            } catch {
+                container.textContent = '定制 NPC 加载失败，请刷新后重试';
             }
         }
 

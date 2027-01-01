@@ -139,8 +139,39 @@
     return info;
   }
 
+  // 同一个 Mixamo 导出文件可能带上之前的多个动作，名称仅有 .001、.002 等编号。
+  // 以角色自身的 +Z 前向为准。用首尾髋骨的水平朝向差区分左右转，排除挥剑时的短暂扭腰。
+  function selectClip(clips, type) {
+    const fallback = clips?.[0];
+    if (!fallback || clips.length === 1 || (type !== 'turn_left' && type !== 'turn_right')) return fallback;
+    const sign = type === 'turn_left' ? 1 : -1;
+    function heading(v, i) {
+      const x = v[i], y = v[i+1], z = v[i+2], w = v[i+3];
+      return Math.atan2(2 * (x*z + w*y), 1 - 2 * (x*x + y*y));
+    }
+    for (const clip of clips) {
+      const hips = clip.tracks.find(t => /(?:hips|pelvis)\]?\.quaternion$/i.test(t.name));
+      if (!hips || hips.times.length < 2 || hips.values.length !== hips.times.length * 4) continue;
+      const delta = heading(hips.values, hips.values.length - 4) - heading(hips.values, 0);
+      const turn = sign * Math.atan2(Math.sin(delta), Math.cos(delta));
+      // 忽略小幅摆动和方向不明确的掉头。无把握时仍按原来的顺序播放。
+      if (turn >= Math.PI / 6 && turn <= 5 * Math.PI / 6) return clip;
+    }
+    return fallback;
+  }
+
+  // 外部动作只借用骨骼姿态。保留目标模型的骨长，避免把不同单位的关节位移写进蒙皮。
+  function prepareExternalClip(clip, model, type) {
+    const mapped = processAnimClip(clip, model, type) || clip;
+    mapped.tracks = mapped.tracks.filter(t => !t.name.endsWith('.position'));
+    window.AnimConventionCompensator?.processClip(mapped, model, type);
+    return mapped;
+  }
+
   // 导出到全局
   window.AnimRetargetHelper = {
+    selectClip,
+    prepareExternalClip,
     processAnimClip: processAnimClip,
     getDebugInfo: getDebugInfo
   };

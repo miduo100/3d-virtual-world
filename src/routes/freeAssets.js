@@ -6,6 +6,7 @@
  * ------------------------------------------------------------------
  * 单件：
  *   GET  /api/free-assets/providers          → 资产源白名单（公开读）
+ *   GET  /api/free-assets/local              → 当前页资产的有效本地模型
  *   GET  /api/free-assets/search             → 搜索代理（仅给不支持 CORS 的源用；polyfork 前端直连）
  *   POST /api/free-assets/import             → 下载入库（管理员）
  * 成套场景（2026-11-12 新增，解决"一个个摆太麻烦"）：
@@ -22,7 +23,8 @@
  *   4. 批量导入有硬上限（见 KIT_LIMITS），一次请求不会无限拉取。
  */
 const express = require('express');
-const fs = require('fs');
+const { localHandler, findLocal, glbSize, assetPath } = require('../services/onlineShelf/local');
+const { createCatalog } = require('../services/onlineShelf/catalog');
 const fsp = require('fs').promises;
 const path = require('path');
 const router = express.Router();
@@ -74,6 +76,8 @@ async function fetchJson(url, apiKey) {
 
 /* ============================ 基础接口 ============================ */
 
+router.get('/local', localHandler(pool, PUBLIC_DIR));
+
 /** 公开：资产源列表（前端下拉框） */
 router.get('/providers', (req, res) => {
   res.json({ success: true, providers: providers.listPublic() });
@@ -121,10 +125,6 @@ router.get('/search', async (req, res) => {
  * @returns {Promise<{webPath,size,reused,modelId}>}
  */
 async function ensureLocalGlb(provider, assetId, title) {
-  const dirFs = path.join(PUBLIC_DIR, provider.saveDir);
-  const absFile = path.join(dirFs, assetId + '.glb');
-  const webPath = '/' + provider.saveDir.replace(/\\/g, '/') + '/' + assetId + '.glb';
-
   const built = providers.buildAssetUrl(provider.id, assetId);
   if (!built.ok) {
     const err = new Error(built.message);
@@ -132,14 +132,19 @@ async function ensureLocalGlb(provider, assetId, title) {
     throw err;
   }
 
-  let bytes = 0;
-  let reused = false;
-
-  const stat = await fsp.stat(absFile).catch(() => null);
-  if (stat && stat.size > 4) {
-    bytes = stat.size;
-    reused = true;
-  } else {
+  assetId = built.assetId;
+  provider = built.provider;
+  const dirFs = path.join(PUBLIC_DIR, provider.saveDir);
+  const absFile = path.join(dirFs, assetId + '.glb');
+  const webPath = assetPath(provider, assetId);
+  // A current _dec.glb record must not cause a second import of the original.
+  const [local] = await findLocal(pool, PUBLIC_DIR, provider, [assetId]);
+  if (local) {
+    return { webPath: local.path, size: local.file_size, reused: true, modelId: local.id };
+  }
+  let bytes = await glbSize(absFile);
+  const reused = !!bytes;
+  if (!reused) {
     /**
      * 下载带重试（2026-11-18 加）：
      * 对方 CDN 单请求 TTFB 约 1.3s，并发 3 时偶发超时/断流，原先一次失败就丢件，
@@ -394,86 +399,9 @@ router.post('/import', async (req, res) => {
 
 /* ============================ 成套场景（kit） ============================ */
 
-/**
- * 套件列表。公开可读（无 key）：给的是「有哪些成套场景、各多少件/多少摆放点」。
- */
-router.get('/kits', async (req, res) => {
-  try {
-    const built = providers.buildKitsListUrl(req.query.provider);
-    if (!built.ok) return res.status(400).json({ success: false, code: built.code, error: built.message });
-
-    const cacheKey = 'kits:' + built.provider.id;
-    let data = cacheGet(cacheKey);
-    if (!data) {
-      const j = await fetchJson(built.url);
-      data = (j.kits || []).map((k) => ({
-        id: k.id,
-        title: k.title || k.id,
-        status: k.status || '',
-        partsPublished: k.parts_published || 0,
-        partsPlanned: k.parts_planned || 0,
-        placements: (k.composition && k.composition.placements) || 0,
-        distinctParts: (k.composition && k.composition.distinct_parts) || 0,
-        page: k.page || ''
-      }));
-      cacheSet(cacheKey, data);
-    }
-    res.json({ success: true, provider: built.provider.id, total: data.length, kits: data });
-  } catch (e) {
-    res.status(502).json({ success: false, error: '拉取套件列表失败：' + String(e && e.message || e) });
-  }
-});
-
-/**
- * 套件详情。
- * - 无 key：返回 parts（可用零件）+ composition（有多少摆放点）+ layout:null + needsKey:true
- * - 有 key：额外返回 layout（整场景摆放关系）
- * 封面图取第一个零件的 thumbnail（官方列表接口不给 kit 封面）。
- */
-router.get('/kits/:id', async (req, res) => {
-  try {
-    const built = providers.buildKitUrl(req.query.provider || 'polyfork', req.params.id);
-    if (!built.ok) return res.status(400).json({ success: false, code: built.code, error: built.message });
-
-    const p = built.provider;
-    const apiKey = await providers.resolveApiKey(p.id);
-    const cacheKey = 'kit:' + p.id + ':' + built.kitId + ':' + (apiKey ? 'k' : 'n');
-    let data = cacheGet(cacheKey);
-
-    if (!data) {
-      const j = await fetchJson(built.url, apiKey);
-      const parts = (j.parts || []).map((a) => ({
-        id: a.id,
-        key: a.key || a.id,   // 短键：layout 的 part 字段用的就是它
-        title: a.title || a.id,
-        cls: a.class || '',
-        tris: a.triangles || 0,
-        size: a.size_m || null,
-        thumb: typeof a.thumbnail === 'string' ? a.thumbnail : ''
-      }));
-      const layout = Array.isArray(j.layout) ? j.layout : null;
-      data = {
-        id: j.id,
-        title: j.title || j.id,
-        status: j.status || '',
-        page: j.page || '',
-        partsPublished: j.parts_published || parts.length,
-        composition: j.composition || null,
-        usage: j.usage || null,
-        parts,
-        layout,
-        hasKey: !!apiKey,
-        // 有摆放点数据但拿不到 layout = 后端没配 key（不是对方不给我们）
-        needsKey: !layout && !!(j.composition && j.composition.placements)
-      };
-      cacheSet(cacheKey, data);
-    }
-    res.json({ success: true, kit: data });
-  } catch (e) {
-    const status = e && e.status === 404 ? 404 : 502;
-    res.status(status).json({ success: false, error: '拉取套件详情失败：' + String(e && e.message || e) });
-  }
-});
+const catalog = createCatalog({ cacheGet, cacheSet, fetchJson });
+router.get('/kits', catalog.list);
+router.get('/kits/:id', catalog.get);
 
 /**
  * 整套导入：按 layout 把整块场景写进 world_objects。

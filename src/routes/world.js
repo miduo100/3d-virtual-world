@@ -25,11 +25,6 @@ router.get('/state', async (req, res) => {
        AND position != '{"x": 0, "y": 0, "z": 0}'::jsonb`
     );
 
-    // Get all monsters
-    const monstersResult = await query(
-      'SELECT id, monster_type, spawn_position, health FROM monsters WHERE is_active = TRUE'
-    );
-
     // Get all shops
     const shopsResult = await query(
       'SELECT id, shop_name, position FROM shops'
@@ -59,7 +54,7 @@ router.get('/state', async (req, res) => {
 
     res.json({
       characters,
-      monsters: monstersResult.rows,
+      monsters: require('../services/monsterRuntime').activeMonsters(),
       shops: shopsResult.rows,
       plots: plotsResult.rows,
       timestamp: new Date(),
@@ -539,7 +534,7 @@ router.put('/objects/:id', async (req, res) => {
           npcValues.push(id);
           try {
             const npcResult = await query(
-              `UPDATE custom_npcs SET ${npcUpdateFields.join(', ')} WHERE id = $${npcParamIndex} RETURNING *`,
+              `UPDATE custom_npcs SET ${npcUpdateFields.join(', ')} WHERE id = $${npcParamIndex} RETURNING id, name, position`,
               npcValues
             );
             if (npcResult.rows.length > 0) {
@@ -822,7 +817,7 @@ router.delete('/objects/:id', async (req, res) => {
         return res.json({ success: true, message: 'Object deleted successfully' });
       }
       try {
-        const npcResult = await query('DELETE FROM custom_npcs WHERE id = $1 RETURNING *', [id]);
+        const npcResult = await query('DELETE FROM custom_npcs WHERE id = $1 RETURNING id', [id]);
         if (npcResult.rows.length > 0) {
           return res.json({ success: true, message: 'Custom NPC deleted successfully' });
         }

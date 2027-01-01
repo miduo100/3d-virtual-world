@@ -420,7 +420,8 @@ class FederationSystem {
         achievements:    context.achievements    || [],
         customData:      context.customData      || {},
         characterConfig: context.characterConfig || null,
-        inventoryInfo:   context.inventoryInfo   || null
+        inventoryInfo:   context.inventoryInfo   || null,
+        petConfig:       context.petConfig       || null
       },
       
       // 时间戳和过期时间

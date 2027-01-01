@@ -86,7 +86,7 @@ const paymentAccounts = {
 };
 
 // ==================== 中英文文案 ====================
-const i18n = {
+const subscriptionMessages = {
   zh: {
     pageTitle: '订阅管理',
     companyLine: '济宁米多信息科技有限公司 版权所有',
@@ -238,7 +238,7 @@ const i18n = {
     qrDemoItem3: '✅ 支付金额',
     qrDemoItem4: '✅ 收款方：米多科技',
     qrDemoItem5: '✅ 支付时间',
-    amountHint: ''
+    amountHint: '金额以人民币显示。'
   },
   en: {
     pageTitle: 'Subscription Management',
@@ -395,7 +395,7 @@ const i18n = {
   }
 };
 
-function t(key) { return i18n[currentLang][key] || key; }
+function t(key) { return subscriptionMessages[currentLang][key] || key; }
 function tf(key, replacements) {
   let str = t(key);
   Object.entries(replacements).forEach(([k, v]) => { str = str.replace(`{${k}}`, v); });
@@ -403,15 +403,20 @@ function tf(key, replacements) {
 }
 
 // ==================== 语言切换 ====================
-function switchLang(lang) {
+function switchLang(lang, remember = true) {
   currentLang = lang;
   document.getElementById('langZh').classList.toggle('active', lang === 'zh');
   document.getElementById('langEn').classList.toggle('active', lang === 'en');
-  try { localStorage.setItem('locale', lang === 'en' ? 'en-US' : 'zh-CN'); } catch(e) { /* ignore */ }
+  const locale = lang === 'en' ? 'en-US' : 'zh-CN';
+  document.documentElement.lang = locale;
+  if (remember) window.i18n.setLocaleLocal(locale);
   applyTranslations();
 }
 
 function applyTranslations() {
+  document.title = t('pageTitle');
+  document.querySelector('.btn-close').title = t('historyClose');
+  document.querySelectorAll('button[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
   document.getElementById('pageTitle').textContent = t('pageTitle');
   document.getElementById('companyLine').textContent = t('companyLine');
   document.getElementById('statusLabel').textContent = t('statusLabel');
@@ -1154,21 +1159,13 @@ function closeSuccessConfirm() {
 
 // ==================== 初始化 ====================
 document.addEventListener('DOMContentLoaded', () => {
-  // 优先从 localStorage 读取管理后台设置的语言（与 i18n 系统共用 locale key）
-  let lang = 'zh';
-  try {
-    const storedLocale = localStorage.getItem('locale'); // admin i18n 使用 'zh-CN' / 'en-US'
-    if (storedLocale === 'en-US') lang = 'en';
-  } catch(e) { /* ignore */ }
-
-  // 其次检测浏览器语言
-  if (lang === 'zh') {
-    const browserLang = navigator.language || navigator.userLanguage;
-    if (browserLang && browserLang.startsWith('en')) lang = 'en';
-  }
-
-  switchLang(lang);
-  if (lang === 'zh') updatePaymentOptions(); // switchLang('zh') 已调用 applyTranslations，但要补 tile 事件
+  const applyPreference = () => {
+    const lang = window.i18n.getCurrentLocale() === 'en-US' ? 'en' : 'zh';
+    if (currentLang !== lang) switchLang(lang, false);
+  };
+  switchLang(window.i18n.getCurrentLocale() === 'en-US' ? 'en' : 'zh', false);
+  window.i18n.onLocaleChange(applyPreference);
+  window.i18n.init();
   loadSubscriptionData();
 
   // 绑定按钮事件

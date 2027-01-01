@@ -8,481 +8,153 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title data-i18n="adminUIControls.ucTitleTag">创世虚拟世界 - UI控件管理</title>
-  <link rel="stylesheet" href="/css/admin-ui-controls.css?v=2">
-  <style>
-    /* 基础样式 */
-    * {
-      margin: 0;
-      padding: 0;
-      box-sizing: border-box;
-    }
-
-    :root {
-      --green: #00ff00;
-      --green-dim: rgba(0,255,0,0.12);
-      --green-dark: #00cc00;
-      --bg: #0d1117;
-      --sidebar-bg: #161b22;
-      --card-bg: rgba(22,27,34,0.95);
-      --border: rgba(0,255,0,0.2);
-      --text: #e6edf3;
-      --muted: #8b949e;
-      --red: #ff4444;
-      --blue: #58a6ff;
-      --yellow: #ffd700;
-      --purple: #bc8cff;
-    }
-
-    body {
-      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      min-height: 100vh;
-      overflow: hidden;
-    }
-
-    /* 顶部导航栏 */
-    .top-nav {
-      height: 56px;
-      background: var(--sidebar-bg);
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 0 20px;
-      position: fixed;
-      top: 0;
-      left: 0;
-      right: 0;
-      z-index: 1000;
-    }
-
-    .nav-left {
-      display: flex;
-      align-items: center;
-      gap: 20px;
-    }
-
-    .nav-brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      color: var(--green);
-      font-size: 16px;
-      font-weight: 700;
-      text-decoration: none;
-    }
-
-    .nav-brand:hover {
-      color: var(--green-dark);
-    }
-
-    .nav-back {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      color: var(--muted);
-      font-size: 13px;
-      text-decoration: none;
-      padding: 6px 12px;
-      border-radius: 6px;
-      transition: all 0.2s;
-    }
-
-    .nav-back:hover {
-      color: var(--text);
-      background: var(--green-dim);
-    }
-
-    .nav-right {
-      display: flex;
-      align-items: center;
-      gap: 16px;
-    }
-
-    /* 主内容区 */
-    .main-container {
-      padding-top: 56px;
-      height: 100vh;
-      display: flex;
-    }
-
-    /* 左侧控件列表 */
-    .controls-sidebar {
-      width: 280px;
-      background: rgba(13, 17, 23, 0.95);
-      border-right: 1px solid var(--border);
-      overflow-y: auto;
-      padding: 16px;
-      flex-shrink: 0;
-    }
-
-    .sidebar-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 16px;
-      padding-bottom: 12px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .sidebar-title {
-      color: var(--green);
-      font-size: 14px;
-      font-weight: 600;
-    }
-
-    /* 中间预览区 */
-    .preview-section {
-      flex: 1;
-      background: var(--bg);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-      overflow: auto;
-      position: relative;
-    }
-
-    .preview-toolbar {
-      position: absolute;
-      top: 16px;
-      left: 50%;
-      transform: translateX(-50%);
-      display: flex;
-      gap: 12px;
-      background: var(--card-bg);
-      padding: 8px 16px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      z-index: 100;
-    }
-
-    /* 右侧编辑器 */
-    .editor-panel {
-      width: 320px;
-      background: rgba(22, 27, 34, 0.95);
-      border-left: 1px solid var(--border);
-      overflow-y: auto;
-      padding: 20px;
-      flex-shrink: 0;
-    }
-
-    /* 按钮样式 */
-    .btn {
-      padding: 8px 16px;
-      background: var(--green);
-      color: #000;
-      border: none;
-      border-radius: 6px;
-      cursor: pointer;
-      font-weight: 600;
-      font-size: 13px;
-      transition: all 0.2s;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .btn:hover {
-      background: var(--green-dark);
-    }
-
-    .btn-sm {
-      padding: 6px 12px;
-      font-size: 12px;
-    }
-
-    .btn-secondary {
-      background: rgba(139, 148, 158, 0.2);
-      color: var(--text);
-    }
-
-    .btn-secondary:hover {
-      background: rgba(139, 148, 158, 0.35);
-    }
-
-    .btn-blue {
-      background: rgba(88, 166, 255, 0.2);
-      color: var(--blue);
-    }
-
-    .btn-blue:hover {
-      background: rgba(88, 166, 255, 0.35);
-    }
-
-    .btn-danger {
-      background: rgba(255, 68, 68, 0.2);
-      color: var(--red);
-    }
-
-    .btn-danger:hover {
-      background: rgba(255, 68, 68, 0.35);
-    }
-
-    /* 平台切换按钮组 */
-    .platform-btn-group {
-      display: flex;
-      gap: 4px;
-      background: rgba(0, 255, 0, 0.08);
-      border-radius: 8px;
-      padding: 3px;
-      border: 1px solid var(--border);
-    }
-
-    .platform-btn {
-      padding: 6px 12px;
-      border: none;
-      border-radius: 6px;
-      background: transparent;
-      color: var(--muted);
-      font-size: 12px;
-      cursor: pointer;
-      transition: all 0.2s;
-      white-space: nowrap;
-      display: flex;
-      align-items: center;
-      gap: 4px;
-    }
-
-    .platform-btn:hover {
-      color: var(--text);
-      background: rgba(0, 255, 0, 0.1);
-    }
-
-    .platform-btn.active {
-      background: var(--green);
-      color: #000;
-      font-weight: 600;
-    }
-
-    .platform-btn.active:hover {
-      background: var(--green-dark);
-    }
-
-    /* 加载状态 */
-    .loading-overlay {
-      position: fixed;
-      top: 0;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      background: rgba(13, 17, 23, 0.95);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      z-index: 10000;
-    }
-
-    .loading-spinner {
-      width: 50px;
-      height: 50px;
-      border: 3px solid var(--border);
-      border-top-color: var(--green);
-      border-radius: 50%;
-      animation: spin 1s linear infinite;
-    }
-
-    @keyframes spin {
-      to { transform: rotate(360deg); }
-    }
-
-    .loading-text {
-      margin-top: 16px;
-      color: var(--muted);
-      font-size: 14px;
-    }
-
-    /* 错误提示 */
-    .error-message {
-      position: fixed;
-      top: 80px;
-      left: 50%;
-      transform: translateX(-50%);
-      background: rgba(255, 68, 68, 0.9);
-      color: white;
-      padding: 12px 24px;
-      border-radius: 8px;
-      font-size: 14px;
-      z-index: 10001;
-      animation: slideDown 0.3s ease;
-    }
-
-    @keyframes slideDown {
-      from {
-        transform: translateX(-50%) translateY(-20px);
-        opacity: 0;
-      }
-      to {
-        transform: translateX(-50%) translateY(0);
-        opacity: 1;
-      }
-    }
-
-    /* 隐藏滚动条但保持功能 */
-    .controls-sidebar::-webkit-scrollbar,
-    .editor-panel::-webkit-scrollbar {
-      width: 6px;
-    }
-
-    .controls-sidebar::-webkit-scrollbar-track,
-    .editor-panel::-webkit-scrollbar-track {
-      background: rgba(0, 0, 0, 0.2);
-    }
-
-    .controls-sidebar::-webkit-scrollbar-thumb,
-    .editor-panel::-webkit-scrollbar-thumb {
-      background: rgba(0, 255, 0, 0.3);
-      border-radius: 3px;
-    }
-
-    .controls-sidebar::-webkit-scrollbar-thumb:hover,
-    .editor-panel::-webkit-scrollbar-thumb:hover {
-      background: rgba(0, 255, 0, 0.5);
-    }
-  </style>
+  <link rel="stylesheet" href="/css/admin-ui-controls.css?v=20261231b">
+  <link rel="stylesheet" href="/css/ui-button-theme.css?v=20261231b">
+  <link rel="stylesheet" href="/css/ui-editor-tools.css?v=20261231b">
 </head>
-<body>
-  <!-- 加载遮罩 -->
-  <div class="loading-overlay" id="loadingOverlay">
-    <div class="loading-spinner"></div>
+<body class="ui-controls-editor">
+  <div class="loading-overlay" id="loadingOverlay" role="status">
+    <div class="loading-spinner" aria-hidden="true"></div>
     <div class="loading-text" data-i18n="adminUIControls.ucLoading">正在加载UI控件配置...</div>
   </div>
 
-  <!-- 顶部导航 -->
   <nav class="top-nav">
     <div class="nav-left">
       <a href="/admin.html" class="nav-back">
-        <span>←</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 5-7 7 7 7M3 12h18"/></svg>
         <span data-i18n="adminUIControls.ucBackAdmin">返回管理后台</span>
       </a>
       <a href="/" class="nav-brand">
-        <span>🎨</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 7 9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5"/></svg>
         <span data-i18n="adminUIControls.ucTitle">UI控件管理器</span>
       </a>
     </div>
-    <div class="nav-right">
+
+    <div class="nav-modes">
       <div class="platform-btn-group" id="platformBtnGroup">
-        <button class="platform-btn active" data-mode="desktop" data-i18n="adminUIControls.ucDesktop">💻 桌面</button>
-        <button class="platform-btn" data-mode="mobile" data-i18n="adminUIControls.ucMobile">📱 手机</button>
-        <button class="platform-btn" data-mode="vr" data-i18n="adminUIControls.ucVR">🥽 VR</button>
+        <button type="button" class="platform-btn active" data-mode="desktop" aria-pressed="true">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="19" height="13" rx="2"/><path d="M12 16.5V21m-4 0h8"/></svg>
+          <span data-i18n="adminUIControls.ucDesktop">桌面</span>
+        </button>
+        <button type="button" class="platform-btn" data-mode="mobile" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="2" width="13" height="20" rx="2.5"/><path d="M11 18.5h2"/></svg>
+          <span data-i18n="adminUIControls.ucMobile">手机</span>
+        </button>
+        <button type="button" class="platform-btn" data-mode="vr" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-4.5l-2.1-3.1a1.7 1.7 0 0 0-2.8 0l-2.1 3.1H4a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z"/><path d="M6 11h2m8 0h2"/></svg>
+          <span data-i18n="adminUIControls.ucVR">VR</span>
+        </button>
       </div>
-      <!-- 手机模式下的横竖屏切换，默认隐藏 -->
-      <div class="platform-btn-group" id="orientationBtnGroup" style="display:none;">
-        <button class="platform-btn active" data-orientation="portrait" data-i18n="adminUIControls.ucPortrait">📱 竖屏</button>
-        <button class="platform-btn" data-orientation="landscape" data-i18n="adminUIControls.ucLandscape">📱 横屏</button>
+      <div class="platform-btn-group" id="orientationBtnGroup" style="display:none">
+        <button type="button" class="platform-btn active" data-orientation="portrait" aria-pressed="true">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="2.5" width="14" height="19" rx="2"/></svg>
+          <span data-i18n="adminUIControls.ucPortrait">竖屏</span>
+        </button>
+        <button type="button" class="platform-btn" data-orientation="landscape" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="2"/></svg>
+          <span data-i18n="adminUIControls.ucLandscape">横屏</span>
+        </button>
       </div>
-      <button class="btn btn-sm" id="addControlBtn">
-        <span>➕</span>
-        <span data-i18n="adminUIControls.ucAddControl">添加控件</span>
-      </button>
-      <button class="btn btn-sm btn-blue" id="batchSaveBtn">
-        <span>💾</span>
-        <span data-i18n="adminUIControls.ucBatchSave">批量保存</span>
-      </button>
-      <button class="btn btn-sm btn-secondary" id="refreshBtn">
-        <span>🔄</span>
+    </div>
+
+    <label class="language-switcher">
+      <span class="nav-lang-label" data-i18n="adminUIControls.ucLang">语言</span>
+      <select id="uiLangSelect" onchange="changeUILanguage(this.value)">
+        <option value="zh-CN">中文</option>
+        <option value="en-US">English</option>
+      </select>
+    </label>
+
+    <div class="nav-right">
+      <button type="button" class="btn btn-secondary" id="refreshBtn">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 4v6h-6M3.5 20v-6h6M3.8 9A8.5 8.5 0 0 1 18 5.8l2.5 3.6M20.2 15A8.5 8.5 0 0 1 6 18.2l-2.5-3.6"/></svg>
         <span data-i18n="adminUIControls.ucRefresh">刷新</span>
       </button>
-      <div class="language-switcher" style="display:flex;align-items:center;gap:6px;margin-left:4px;">
-        <span style="color:var(--muted);font-size:12px;" data-i18n="adminUIControls.ucLang">语言</span>
-        <select id="uiLangSelect" onchange="changeUILanguage(this.value)" style="padding:6px 8px;background:rgba(0,0,0,0.5);border:1px solid var(--border);border-radius:5px;color:var(--text);font-size:12px;cursor:pointer;">
-          <option value="zh-CN">中文</option>
-          <option value="en-US">English</option>
-        </select>
-      </div>
+      <button type="button" class="btn btn-secondary" id="addControlBtn">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
+        <span data-i18n="adminUIControls.ucAddControl">添加控件</span>
+      </button>
+      <button type="button" class="btn" id="batchSaveBtn" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h12l4 4v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 3v6h9V3M7 21v-7h10v7"/></svg>
+        <span id="ui-save-all-label">保存全部</span>
+        <span id="ui-dirty-count" aria-live="polite">0</span>
+      </button>
     </div>
   </nav>
 
-  <!-- 主内容区 -->
-  <div class="main-container">
-    <!-- 左侧控件列表 -->
-    <aside class="controls-sidebar" id="controlsList">
-      <div class="sidebar-header">
-        <span class="sidebar-title" data-i18n="adminUIControls.ucControlsList">📋 控件列表</span>
-      </div>
-      <!-- 控件列表将在这里渲染 -->
-    </aside>
-
-    <!-- 中间预览区 -->
-    <section class="preview-section" id="previewContainer">
-      <div class="preview-toolbar">
-        <span style="color: var(--muted); font-size: 12px;" data-i18n="adminUIControls.ucPreviewHint">💡 提示：拖拽控件可调整位置</span>
-      </div>
-      <!-- 预览区域 -->
-    </section>
-
-    <!-- 右侧编辑器 -->
+  <main class="main-container">
+    <aside class="controls-sidebar" id="controlsList"></aside>
+    <section class="preview-section" id="previewContainer"></section>
     <aside class="editor-panel" id="editorPanel">
       <div class="ui-editor-placeholder" data-i18n="adminUIControls.ucSelectPlaceholder">请选择一个控件进行编辑</div>
     </aside>
-  </div>
+  </main>
 
-  <!-- 引入管理脚本 -->
   <script src="/js/coordFormat.js"></script>
   <script src="/js/debugPanelPreview.js"></script>
-  <script src="/i18n/i18n.js"></script>
-  <script src="/js/adminUIControls.js?v=7"></script>
+  <script src="/i18n/i18n.js?v=3"></script>
+  <script src="/js/mobileDpad.js?v=20261231b"></script>
+  <script src="/js/uiButtonTheme.js?v=20261231b"></script>
+  <script src="/js/uiControlsStudio.js?v=20261231b"></script>
+  <script src="/js/adminUIControls.js?v=20261231b"></script>
   <script>
-    // 页面加载完成后初始化
+    function applyEditorLanguage() {
+      applyUITranslations();
+      // 共用语言包的平台名称自带表情，独立编辑器已使用矢量图标。
+      document.querySelectorAll('.platform-btn span').forEach(label => {
+        label.textContent = label.textContent.replace(/^[^\p{L}\p{N}]+/u, '');
+      });
+      document.querySelectorAll('.nav-back, #refreshBtn, #addControlBtn').forEach(button => {
+        button.title = button.querySelector('span').textContent;
+      });
+      document.getElementById('ui-save-all-label').textContent =
+        window.i18n?.getCurrentLocale() === 'en-US' ? 'Save all' : '保存全部';
+    }
+
     document.addEventListener('DOMContentLoaded', async function() {
-      // 检查登录状态
-      const token = localStorage.getItem('adminToken');
-      if (!token) {
-        showError(ucT('ucNotLoggedIn'));
-        setTimeout(() => {
-          window.location.href = '/admin_login.html';
-        }, 2000);
+      if (!localStorage.getItem('adminToken')) {
+        showError(ucT('ucNotLoggedIn', '未登录，请先登录管理后台'));
+        setTimeout(() => { window.location.href = '/admin_login.html'; }, 2000);
         return;
       }
-
-      // 初始化 i18n（从服务器拉取系统语言并加载语言包）
-      if (window.i18n) {
-        try {
-          await window.i18n.init();
-          applyUITranslations();
-        } catch (e) {
-          console.warn('[ui_controls_editor] i18n 初始化失败:', e);
-        }
+      try {
+        await window.i18n?.init();
+      } catch (e) {
+        console.warn('[ui_controls_editor] i18n 初始化失败:', e);
       }
-
-      // 初始化UI控件管理器（内部已包含所有事件绑定）
+      applyEditorLanguage();
       AdminUIControls.init();
     });
 
-    // 切换语言（写入服务器，全局生效；其他页面刷新即跟随）
     async function changeUILanguage(locale) {
-      if (!window.i18n) return;
-      if (locale === window.i18n.getCurrentLocale()) return;
-      const success = await window.i18n.setLocaleToServer(locale);
-      if (success) {
-        applyUITranslations();
-        // 重新渲染动态内容
+      if (!window.i18n || locale === window.i18n.getCurrentLocale()) return;
+      const sel = document.getElementById('uiLangSelect');
+      sel.disabled = true;
+      try {
+        if (!await window.i18n.setLocaleLocal(locale)) {
+          showError(window.i18n.getCurrentLocale() === 'en-US'
+            ? 'Unable to save language preference. Try again.' : '语言设置保存失败，请重试');
+          return;
+        }
+        // 直接使用内存中的草稿重绘，不重新请求控件列表。
+        applyEditorLanguage();
         AdminUIControls.renderControlsList();
         AdminUIControls.renderEditor();
         AdminUIControls.renderPreview();
-      } else {
-        showError('语言设置保存失败，请重试');
-        const sel = document.getElementById('uiLangSelect');
-        if (sel) sel.value = window.i18n.getCurrentLocale();
+      } finally {
+        sel.value = window.i18n.getCurrentLocale();
+        sel.disabled = false;
       }
     }
 
-    // 显示错误消息
     function showError(message) {
-      const existing = document.querySelector('.error-message');
-      if (existing) existing.remove();
-
+      document.querySelector('.error-message')?.remove();
       const error = document.createElement('div');
       error.className = 'error-message';
+      error.setAttribute('role', 'alert');
       error.textContent = message;
       document.body.appendChild(error);
-
-      setTimeout(() => {
-        error.remove();
-      }, 3000);
+      setTimeout(() => error.remove(), 3000);
     }
   </script>
 </body>

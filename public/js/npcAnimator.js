@@ -316,6 +316,7 @@
    *
    * @returns {number} 修好的蒙皮网格数量
    */
+  const ownedRigs = new WeakMap();
   function rebindSkeletons(root) {
     var byName = Object.create(null);
     root.traverse(function (n) {
@@ -339,6 +340,8 @@
       if (same) return;                 // 本来就绑对了
       try {
         mesh.skeleton = new THREE.Skeleton(mapped, mesh.skeleton.boneInverses);
+        if (!ownedRigs.has(root)) ownedRigs.set(root, new Set());
+        ownedRigs.get(root).add(mesh.skeleton);
         fixed++;
       } catch (e) {
         console.warn(LOG, '骨架重绑失败：', e && e.message);
@@ -516,7 +519,12 @@
     for (var i = targets.length - 1; i >= 0; i--) {
       var t = targets[i];
       var o = t.obj;
-      if (!o || !o.parent) { targets.splice(i, 1); continue; }  // 已出场景，回收
+      if (!o || !o.parent) {
+        t.mixer.stopAllAction();
+        if (o) t.mixer.uncacheRoot(o);
+        targets.splice(i, 1);
+        continue;
+      }
       if (o.visible === false) continue;
       try { t.mixer.update(dt); } catch (e) { targets.splice(i, 1); }
     }
@@ -536,6 +544,12 @@
   /* ====================== 调试接口 ====================== */
 
   window.NpcAnimator = {
+    releaseRigs: function (root) {
+      const rigs = ownedRigs.get(root);
+      if (!rigs) return;
+      for (const rig of rigs) rig.dispose();
+      ownedRigs.delete(root);
+    },
     /** 当前接管了几个角色 / 参考动作是否就绪 */
     stats: function () {
       return {

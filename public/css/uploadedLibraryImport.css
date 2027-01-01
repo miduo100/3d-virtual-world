@@ -1,0 +1,52 @@
+.uli-modal {
+  margin:auto; width:min(500px,95vw); max-height:calc(100dvh - 32px); overflow:hidden;
+  border:1px solid #dfe5ef; border-radius:16px; background:white; color:#21324e;
+  font:13px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; box-shadow:0 20px 80px #101d4552;
+}
+.uli-modal[open] {display:flex; flex-direction:column}
+.uli-modal::backdrop {background:#101d4575}
+.uli-modal [hidden] {display:none!important}
+.uli-modal header,.uli-modal footer {
+  display:flex; gap:8px; flex:none; align-items:center; padding:13px 20px;
+}
+.uli-modal header {justify-content:space-between; border-bottom:1px solid #e5e9f3}
+.uli-modal h2 {font-size:17px}
+.uli-modal button {
+  cursor:pointer; font:inherit; font-weight:600; color:#405276; border:1px solid #d8deeb;
+  border-radius:8px; background:white; padding:7px 14px;
+}
+.uli-modal button:hover:not(:disabled) {background:#edf2ff}
+.uli-modal button:disabled {opacity:.55; cursor:default}
+.uli-modal :is(input,button):focus-visible {outline:2px solid #5069d6; outline-offset:1px}
+.uli-modal .uli-close {border:0; width:28px; height:28px; padding:0; font-size:20px; line-height:1}
+.uli-body {padding:17px 20px; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin}
+.uli-modal .uli-pick {
+  display:flex; width:100%; flex-direction:column; align-items:center; gap:4px;
+  border:1px dashed #95a7e9; background:#f5f7ff; color:#3956be; padding:16px 8px;
+}
+.uli-modal .uli-pick.uli-over {background:#e5ecff; border-color:#5069d6}
+.uli-pick strong {font-size:14px}
+.uli-pick span,.uli-modal p {color:#61738e; font-size:12px; font-weight:400}
+.uli-modal p {margin-top:7px}
+.uli-files {margin-top:12px; border:1px solid #dfe5f0; border-radius:8px}
+.uli-files>div {display:grid; grid-template-columns:minmax(0,1fr) auto; gap:2px 7px; padding:8px 10px}
+.uli-files>div+div {border-top:1px solid #e5e9f3}
+.uli-files strong {white-space:nowrap; text-overflow:ellipsis; overflow:hidden}
+.uli-files small,.uli-files span {font-size:12px; color:#596f8f}
+.uli-files small,.uli-files p {grid-column:1/-1}
+.uli-files p {color:#3956be; margin-top:0}
+.uli-files .uli-error p {color:#b42318}
+.uli-name {display:grid; gap:6px; margin-top:14px}
+.uli-name input {padding:8px 10px; width:100%; color:inherit; font:inherit; border:1px solid #d8deeb; border-radius:8px}
+.uli-modal fieldset {margin:14px 0 0; border:0; padding:0}
+.uli-modal legend {font-weight:600; margin-bottom:6px}
+.uli-modal fieldset div {display:flex; gap:7px}
+.uli-modal fieldset label {
+  display:flex; flex:1; gap:6px; align-items:center; padding:8px; border:1px solid #d8deeb;
+  border-radius:8px; cursor:pointer; accent-color:#5069d6;
+}
+.uli-modal fieldset label:has(:checked) {background:#eef1ff; border-color:#9baaf2; color:#3956be}
+.uli-modal footer {justify-content:flex-end; border-top:1px solid #e5e9f3}
+.uli-modal #upload-status {flex:1; font-size:12px; overflow-wrap:anywhere; max-height:70px; overflow:auto}
+.uli-modal .uli-submit {background:#5069d6; color:white; border-color:#5069d6}
+.uli-modal .uli-submit:hover:not(:disabled) {background:#405abb}

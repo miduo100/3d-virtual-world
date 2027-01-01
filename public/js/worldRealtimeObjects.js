@@ -2,28 +2,21 @@
  * 济宁米多信息科技有限公司 版权所有
  * 如需获取软件授权请联系：888@miduo100.com / 15660440944
  *
- * worldRealtimeObjects.js — 监听 WS「WORLD_OBJECTS_CHANGED」→ 防抖重拉附近对象（2026-12-16）
- *
- * 旁路包装（不改 world.js / websocket.js）：
- *   publish → 防抖 300ms → _spatialMgr._fetchAroundAll + _merge（新增对象 1~2s 上屏，_merge 实测有效）；
- *   rollback → _merge 对「移除已加载对象」不可靠 → 兜底显示「世界已更新，点击刷新」浮条。
- * 依赖缺失时安静退出（不抛 pageerror）。
- * 诊断：window.worldRealtimeObjects._diag()
+ * 接收 MCP 发布、回滚通知并按对象 id 取最新数据。复用世界的卸载、占位与距离调度。
  */
 (function () {
   'use strict';
   if (window.worldRealtimeObjects) return;
 
-  const DEBOUNCE_MS = 300;
+  const pending = new Set();
+  const revisions = new Set();
+  const BATCH_SIZE = 200;
   let lastRev = 0;
   let timer = null;
+  let running = false;
   let toastEl = null;
-
-  function playerPos() {
-    const p = window.player;
-    if (p && p.position && typeof p.position.x === 'number') return { x: p.position.x, z: p.position.z };
-    return null;
-  }
+  let toastTimer;
+  let listener;
 
   function showToast(text) {
     if (!toastEl) {
@@ -34,55 +27,144 @@
       toastEl.addEventListener('click', () => { location.reload(); });
       document.body.appendChild(toastEl);
     }
-    toastEl.textContent = text;
+    if (window.PlayerText) window.PlayerText.bind(toastEl, text);
+    else toastEl.textContent = text;
     toastEl.style.display = 'block';
-    setTimeout(() => { if (toastEl) toastEl.style.display = 'none'; }, 4000);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.style.display = 'none'; }, 5000);
   }
 
-  /** 防抖重拉：合并新增对象 */
-  function scheduleReload() {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(async () => {
-      timer = null;
+  async function fetchChanged(ids) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    try {
+      const response = await fetch('/api/world/spatial/by-ids?ids=' + ids.join(','), {
+        cache: 'no-store', signal: controller.signal,
+      });
+      if (!response.ok) throw new Error('增量请求失败 ' + response.status);
+      const data = await response.json();
+      if (!data.success || !Array.isArray(data.objects) || !Array.isArray(data.missing)) throw new Error('增量数据格式异常');
+      const expected = new Set(ids);
+      for (const id of [...data.objects.map(o => o.id), ...data.missing]) {
+        if (!expected.delete(id)) throw new Error('返回了重复或未请求的对象');
+      }
+      if (expected.size) throw new Error('增量数据不完整');
+      return data.objects;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  // GLB 与媒体仍在加载时先等待，避免旧异步回调完成后再把模型放回去。
+  async function waitForIdle(ids) {
+    const start = Date.now();
+    for (;;) {
       const w = window.gameWorld;
-      const mgr = w && w._spatialMgr;
-      const pos = playerPos();
-      if (!mgr || !pos || typeof mgr._fetchAroundAll !== 'function' || typeof mgr._merge !== 'function') {
-        showToast('世界已更新，点击刷新查看');
-        return;
+      const mgr = w?._spatialMgr;
+      if (mgr?.loadedIds && mgr._merge && w.unloadObject && !mgr.pending && !w.isLoadingBuildings &&
+          !w.loadingBatch.some(o => ids.has(o.id)) && ![...ids].some(id => w._mediaLoadingSet?.has(id))) return w;
+      if (Date.now() - start >= 8000) throw new Error('相关对象仍在加载');
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+
+  function applyChanges(w, ids, fresh) {
+    const mgr = w._spatialMgr;
+    const previous = w.allWorldObjects.filter(o => ids.has(o.id));
+    const hasSound = o => !!o.custom_config?.audio;
+    const reloadSound = previous.some(hasSound) || fresh.some(hasSound);
+    if (previous.some(o => o.type === 'gaussian_splat')) throw new Error('该场景类型需要刷新');
+    for (const old of previous) w.unloadObject(old);
+    // unloadObject 会为走远的物件重建占位，增量删除或移位时要同时清理。
+    for (const id of ids) {
+      mgr.loadedIds.delete(id);
+      w.loadedObjects.delete(id);
+      w.loadRetryCount?.delete(id);
+      w._loadedAt?.delete(id);
+      w.generatedBuildings?.delete(id);
+      window.PlaceholderField?.hide(id);
+      window.CapsuleCollision?.unregisterModel(id);
+      window.LoadingProgress?.fail?.(id);
+    }
+    w.loadingQueue = w.loadingQueue.filter(o => !ids.has(o.id));
+    if (w.collisionObjects) w.collisionObjects = w.collisionObjects.filter(o => !ids.has(o.id));
+    w.allWorldObjects = w.allWorldObjects.filter(o => !ids.has(o.id));
+    for (const o of fresh) if (o.visible === false) mgr.loadedIds.add(o.id);
+    const visible = fresh.filter(o => o.visible !== false);
+    mgr._merge(visible);
+    // 保持常规加载半径、帧预算和重模型限制。即使队列未空也让附近的新模型参与排序。
+    const pos = window.player?.position;
+    if (pos && window.WorldLoadScheduler?.admit && w._surfaceDistSq) {
+      const candidates = [];
+      for (const obj of visible) {
+        if (obj.type === 'media_image' || obj.type === 'media_video') continue;
+        const d = w._surfaceDistSq(obj, pos.x, pos.z);
+        if (d < w.loadDistance ** 2 && !window.WorldLodAssets?.deferHeavy?.(obj, d, w)) candidates.push({ obj, d });
       }
-      try {
-        const objs = await mgr._fetchAroundAll(pos.x, pos.z, 800);
-        const added = mgr._merge(objs);
-        console.log('[实时上屏] WORLD_OBJECTS_CHANGED 重拉完成，新增合并 ' + added + ' 个');
-      } catch (e) {
-        console.warn('[实时上屏] 重拉失败，兜底提示刷新:', e && e.message);
-        showToast('世界已更新，点击刷新查看');
+      window.WorldLoadScheduler.admit(w, candidates.sort((a, b) => a.d - b.d));
+    }
+    w._lastEnqueueScanAt = 0;
+    w.updateObjectLoading?.();
+    return reloadSound;
+  }
+
+  async function flush() {
+    timer = null;
+    if (running) return;
+    running = true;
+    let reloadSound = false;
+    try {
+      while (pending.size) {
+        const batch = [...pending].slice(0, BATCH_SIZE);
+        for (const id of batch) pending.delete(id);
+        try {
+          const rows = await fetchChanged(batch);
+          const ids = new Set(batch);
+          const w = await waitForIdle(ids);
+          if (applyChanges(w, ids, rows)) reloadSound = true;
+        } catch (e) {
+          console.warn('[实时上屏] 增量同步失败', e.message);
+          showToast('世界已更新，点击刷新查看');
+        }
       }
-    }, DEBOUNCE_MS);
+    } finally {
+      running = false;
+    }
+    if (reloadSound && window.SoundRuntime?.reload) {
+      try { await window.SoundRuntime.reload(); } catch (e) { showToast('声音已更新，点击刷新查看'); }
+    }
+  }
+
+  function changed(data) {
+    const rev = Number(data.rev);
+    if (rev > 0) {
+      // 事务提交与推送顺序可能不同。去重相同 rev，同时保留乱序到达的其他 id。
+      if (revisions.has(rev)) return;
+      revisions.add(rev);
+      if (revisions.size > 128) revisions.delete(revisions.values().next().value);
+      lastRev = Math.max(lastRev, rev);
+    }
+    const ids = data.objectIds ?? data.ids;
+    if (data.action === 'terrain_set_active' || data.tools?.some(t => t === 'portal_create' || t === 'npc_spawn')) {
+      showToast('世界设置或角色已更新，点击刷新查看');
+    }
+    if (!Array.isArray(ids)) { showToast('世界已更新，点击刷新查看'); return; }
+    for (const raw of ids) {
+      const id = Number(raw);
+      if (Number.isInteger(id) && id > 0 && id <= 2147483647) pending.add(id);
+    }
+    if (pending.size && !running && !timer) timer = setTimeout(flush, 200);
   }
 
   function install() {
-    if (!window.WSClient || typeof window.WSClient.handleMessage !== 'function') return;
-    const orig = window.WSClient.handleMessage;
-    if (orig.__wrappedWorldObjects) return; // 幂等
-    window.WSClient.handleMessage = function (data) {
-      if (data && data.type === 'WORLD_OBJECTS_CHANGED') {
-        const rev = Number(data.rev) || 0;
-        if (rev > lastRev) {
-          lastRev = rev;
-          if (data.action === 'rollback') {
-            // 回滚会「移除/恢复」已渲染对象，_merge 语义下不可靠 → 兜底提示刷新
-            showToast('世界已回滚，点击刷新查看');
-          } else {
-            scheduleReload();
-          }
-        }
-        return; // 原 handleMessage 不认这个 type，无需再转发
-      }
+    const ws = window.WSClient;
+    if (!ws || typeof ws.handleMessage !== 'function' || listener) return;
+    const orig = ws.handleMessage;
+    listener = ws.handleMessage = function (data) {
+      if (data?.type === 'WORLD_OBJECTS_CHANGED') return changed(data);
       return orig.apply(this, arguments);
     };
-    window.WSClient.handleMessage.__wrappedWorldObjects = true;
+    listener.__wrappedWorldObjects = true;
   }
 
   function init() {
@@ -95,6 +177,6 @@
   else init();
 
   window.worldRealtimeObjects = {
-    _diag: () => ({ installed: true, lastRev, wrapped: !!(window.WSClient && window.WSClient.handleMessage && window.WSClient.handleMessage.__wrappedWorldObjects) }),
+    _diag: () => ({ installed: true, lastRev, wrapped: !!listener, running, pending: pending.size }),
   };
 })();

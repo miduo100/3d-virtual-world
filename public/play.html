@@ -12,6 +12,17 @@
   #hud #hudUser { cursor: pointer; }
   #hud button { background: none; border: 0; color: #9aa3b2; font-size: 12px; cursor: pointer; padding: 0 2px; }
   #hud button:hover { color: #fff; }
+  #play-locale { position:fixed;top:8px;right:8px;z-index:34;border:1px solid #52617b;background:rgba(12,16,24,.85);color:#e8e6e0;border-radius:16px;padding:6px 12px;cursor:pointer;font-size:12px; }
+  #hud { max-width:calc(100vw - 102px);flex-wrap:wrap; }
+  #hud #hudUser { max-width:115px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
+  #rewardBar { max-width:calc(100vw - 40px); }
+  .overlay { overflow:auto; }
+  .overlay .card { margin:auto; }
+  @media (max-width:500px) {
+    #hud { border-radius:10px;gap:5px; }
+    #hud #hudUser { max-width:68px; }
+    #rewardBar { top:68px; }
+  }
   #rewardBar { position: fixed; top: 44px; left: 8px; z-index: 31; display: none; align-items: center; gap: 8px; padding: 5px 8px 5px 12px; border-radius: 999px; background: rgba(12, 16, 24, .82); border: 1px solid rgba(255, 217, 127, .45); font-size: 12px; color: #ffe9b0; user-select: none; }
   #rewardBar button { border: 0; border-radius: 999px; font-size: 12px; padding: 3px 10px; cursor: pointer; }
   #rewardBarClaim { background: #ffd97f; color: #1b1b1b; font-weight: 600; }
@@ -852,17 +863,18 @@
 </style>
 </head>
 <body>
-  <iframe id="gameFrame" title="game" allow="fullscreen; pointer-lock" referrerpolicy="no-referrer"></iframe>
-  <div id="hud"><span class="dot"></span><span id="hudUser" title="个人中心（点击查看角色模板 / 资料）"></span><button id="hudBack" type="button" title="退出场景并返回主世界">返回</button><button id="hudBag" type="button">🎒 背包</button><button id="hudTeleport" type="button">🌐 传送</button><button id="hudLogout" type="button">退出</button></div>
-  <div id="rewardBar"><span id="rewardBarText"></span><button id="rewardBarClaim" type="button">领取</button><button id="rewardBarLater" type="button">稍后</button></div>
+  <button id="play-locale" type="button" title="Language / 语言">English</button>
+  <iframe id="gameFrame" title="作品" data-pt-title="作品" allow="fullscreen; pointer-lock" referrerpolicy="no-referrer"></iframe>
+  <div id="hud"><span class="dot"></span><span id="hudUser" title="个人中心（点击查看角色模板 / 资料）" data-pt-title="个人中心（点击查看角色模板 / 资料）"></span><button id="hudBack" type="button" title="退出场景并返回主世界" data-pt-title="退出场景并返回主世界" data-pt="返回">返回</button><button id="hudBag" type="button" data-pt="🎒 背包">🎒 背包</button><button id="hudTeleport" type="button" data-pt="🌐 传送">🌐 传送</button><button id="hudLogout" type="button" data-pt="退出">退出</button></div>
+  <div id="rewardBar"><span id="rewardBarText"></span><button id="rewardBarClaim" type="button" data-pt="领取">领取</button><button id="rewardBarLater" type="button" data-pt="稍后">稍后</button></div>
   <div id="runtimeWarn" style="display:none;position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:40;align-items:center;gap:10px;max-width:90vw;padding:8px 12px;border-radius:9px;background:rgba(20,14,14,.94);border:1px solid #7a3b3b;color:#f0c9c9;font-size:12px;box-shadow:0 8px 30px rgba(0,0,0,.45);">
     <span id="runtimeWarnText"></span>
-    <button id="runtimeWarnRetry" type="button" style="flex:none;background:#5a2b2b;color:#ffe4e4;border:1px solid #a35;border-radius:6px;padding:4px 10px;font-size:12px;cursor:pointer;">重试</button>
+    <button id="runtimeWarnRetry" type="button" style="flex:none;background:#5a2b2b;color:#ffe4e4;border:1px solid #a35;border-radius:6px;padding:4px 10px;font-size:12px;cursor:pointer;" data-pt="重试">重试</button>
   </div>
 
   <div id="profile-page">
       <div class="pf-panel">
-        <button type="button" class="pf-close" id="profile-close-btn" title="关闭" aria-label="关闭">✕</button>
+        <button type="button" class="pf-close" id="profile-close-btn" title="关闭" data-pt-title="关闭" aria-label="关闭" data-pt-aria-label="关闭">✕</button>
 
         <aside class="pf-side">
           <div class="pf-id">
@@ -1046,59 +1058,62 @@
 
   <div id="overlay" class="overlay">
     <div class="card">
-      <div class="brand">创世 · <b id="sceneName">作品</b></div>
+      <div class="brand"><span data-pt="创世">创世</span> · <b id="sceneName">作品</b></div>
       <div class="sub" id="sceneSub">登录后进入作品</div>
 
       <div id="viewLoading" class="center">
-        <div id="loadTitle" style="font-size:14px;color:#e8e1d0;">正在载入场景…</div>
+        <div id="loadTitle" style="font-size:14px;color:#e8e1d0;" data-pt="正在载入场景…">正在载入场景…</div>
         <div id="loadStage" style="font-size:12px;color:#8b95a7;margin-top:6px;min-height:16px;"></div>
         <div style="width:100%;height:4px;background:#1a2438;border-radius:999px;margin:12px 0 6px;overflow:hidden;">
           <div id="loadBar" style="display:none;height:100%;width:0;background:#2f6fd0;transition:width .18s linear;"></div>
         </div>
         <div id="loadElapsed" style="font-size:12px;color:#8b95a7;">已等待 0 秒</div>
-        <div style="font-size:11px;color:#5f6b7e;margin-top:6px;">场景加载多久都行，平台不会超时打断；等不及可以放弃。</div>
-        <button id="giveUpBtn" class="btn btn-ghost" type="button" style="width:auto;height:30px;margin-top:10px;padding:0 16px;font-size:12px;">放弃并返回主世界</button>
+        <div style="font-size:11px;color:#5f6b7e;margin-top:6px;" data-pt="场景加载多久都行，平台不会超时打断；等不及可以放弃。">场景加载多久都行，平台不会超时打断；等不及可以放弃。</div>
+        <button id="giveUpBtn" class="btn btn-ghost" type="button" style="width:auto;height:30px;margin-top:10px;padding:0 16px;font-size:12px;" data-pt="放弃并返回主世界">放弃并返回主世界</button>
       </div>
 
       <div id="viewError" style="display:none" class="center">
         <div id="errorText" style="white-space:pre-line;line-height:1.7;"></div>
         <div style="margin-top:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
-          <button id="errRetry" class="btn btn-primary" type="button" style="width:auto;height:30px;margin-top:0;padding:0 14px;font-size:12px;">重试</button>
-          <button id="errBack" class="btn btn-ghost" type="button" style="width:auto;height:30px;margin-top:0;padding:0 14px;font-size:12px;">返回主世界</button>
+          <button id="errRetry" class="btn btn-primary" type="button" style="width:auto;height:30px;margin-top:0;padding:0 14px;font-size:12px;" data-pt="重试">重试</button>
+          <button id="errBack" class="btn btn-ghost" type="button" style="width:auto;height:30px;margin-top:0;padding:0 14px;font-size:12px;" data-pt="返回主世界">返回主世界</button>
         </div>
       </div>
 
       <div id="viewAuth" style="display:none">
         <div class="tabs">
-          <button id="tabLogin" type="button" class="active">登录</button>
-          <button id="tabRegister" type="button">注册</button>
+          <button id="tabLogin" type="button" class="active" data-pt="登录">登录</button>
+          <button id="tabRegister" type="button" data-pt="注册">注册</button>
         </div>
 
         <form id="loginForm" autocomplete="on">
-          <div class="field"><label>用户名</label><input id="loginUsername" name="username" type="text" autocomplete="username" required></div>
-          <div class="field"><label>密码</label><input id="loginPassword" name="password" type="password" autocomplete="current-password" required></div>
-          <button id="loginSubmit" class="btn btn-primary" type="submit">登录</button>
+          <div class="field"><label data-pt="用户名">用户名</label><input id="loginUsername" name="username" type="text" autocomplete="username" required></div>
+          <div class="field"><label data-pt="密码">密码</label><input id="loginPassword" name="password" type="password" autocomplete="current-password" required></div>
+          <button id="loginSubmit" class="btn btn-primary" type="submit" data-pt="登录">登录</button>
         </form>
 
         <form id="registerForm" style="display:none" autocomplete="off">
-          <div class="field"><label>用户名（2-32 位，中文/字母/数字/下划线/连字符）</label><input id="regUsername" type="text" required></div>
-          <div class="field"><label>邮箱</label><input id="regEmail" type="email" required></div>
-          <div class="field"><label>密码（至少 6 位）</label><input id="regPassword" type="password" required></div>
-          <div class="field"><label>安全问题</label><select id="regQuestion" required></select></div>
-          <div class="field"><label>安全问题答案（用于找回密码）</label><input id="regAnswer" type="text" required></div>
-          <button id="regSubmit" class="btn btn-primary" type="submit">注册并进入</button>
+          <div class="field"><label data-pt="用户名（2-32 位，中文/字母/数字/下划线/连字符）">用户名（2-32 位，中文/字母/数字/下划线/连字符）</label><input id="regUsername" type="text" required></div>
+          <div class="field"><label data-pt="邮箱">邮箱</label><input id="regEmail" type="email" required></div>
+          <div class="field"><label data-pt="密码（至少 6 位）">密码（至少 6 位）</label><input id="regPassword" type="password" required></div>
+          <div class="field"><label data-pt="安全问题">安全问题</label><select id="regQuestion" required></select></div>
+          <div class="field"><label data-pt="安全问题答案（用于找回密码）">安全问题答案（用于找回密码）</label><input id="regAnswer" type="text" required></div>
+          <button id="regSubmit" class="btn btn-primary" type="submit" data-pt="注册并进入">注册并进入</button>
         </form>
 
         <div id="guestBox" class="guest-box" style="display:none">
-          <button id="btnGuest" class="btn btn-ghost" type="button">游客身份进入</button>
+          <button id="btnGuest" class="btn btn-ghost" type="button" data-pt="游客身份进入">游客身份进入</button>
         </div>
 
         <div class="msg" id="authMsg"></div>
-        <div class="hint">登录使用你在创世注册的账号；没有账号可在上方「注册」，或前往 <a href="/world" target="_blank" rel="noopener">创世主世界入口</a>。</div>
+        <div class="hint"><span data-pt="登录使用你在创世注册的账号；没有账号可在上方「注册」，或前往">登录使用你在创世注册的账号；没有账号可在上方「注册」，或前往</span> <a href="/world" target="_blank" rel="noopener" data-pt="创世主世界入口">创世主世界入口</a></div>
       </div>
     </div>
   </div>
 
-  <script src="/js/playShell.js?v=9"></script>
+  <script src="/i18n/i18n.js?v=3"></script>
+  <script src="/i18n/content.js?v=2"></script>
+  <script src="/i18n/player.js?v=2"></script>
+  <script src="/js/playShell.js?v=11"></script>
 </body>
 </html>

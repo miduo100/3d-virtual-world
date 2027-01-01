@@ -117,9 +117,12 @@
     var dict = (type === 'weapon') ? weaponSounds : animSounds;
     var slot = normalizeSlot(dict ? dict[key] : null);
 
-    if (slot && slot.muted) {
+    if (slot && (slot.muted || slot.volume === 0)) {
       return { source: 'muted', title: tr('adminSound.mutedBadge', '已静音'), sub: tr('adminSound.slotMutedSub', '你手动关掉了这个声音'), color: COLOR.muted };
     }
+    var pack = window.GenesisSounds?.defaults(type, key, slot);
+    if (pack?.length) return {source:'pack', color:'#5DCAA5', title:tr('adminSound.packLabel','创世 · 原创音效'),
+      sub:desc + ' · ×' + pack.length, files:pack};
     if (slot && slot.urls && slot.urls.length) {
       var name = slot.urls[0].split('/').pop() || slot.urls[0];
       var extra = slot.urls.length > 1 ? tr('adminSound.slotVariantSuffix', '（共 {{n}} 个变体）').replace('{{n}}', slot.urls.length) : '';
@@ -183,6 +186,7 @@
   async function preview(type, key, desc) {
     if (!state.tpl) return;
     var row = resolveSlot(type, key, desc, asObject(state.tpl.anim_sounds), asObject(state.tpl.weapon_sounds));
+    if (row.files) { playFile(row.files[0]); return; }
     if (row.source === 'custom' && row.url) { playFile(row.url); return; }
     if (row.source === 'muted' || row.source === 'none' || row.source === 'off') return;
     var synth = window.audioSynth;
@@ -241,11 +245,12 @@
     if (!el) return;
     if (!state.tpl) { el.textContent = ''; return; }
     var anim = asObject(state.tpl.anim_sounds), wpn = asObject(state.tpl.weapon_sounds);
-    var c = { custom: 0, synth: 0, placeholder: 0, muted: 0, none: 0, off: 0 };
+    var c = { pack: 0, custom: 0, synth: 0, placeholder: 0, muted: 0, none: 0, off: 0 };
     var ak = animKeys(), wk = weaponKeys();
     ak.forEach(function (k) { c[resolveSlot('anim', k.key, k.desc, anim, wpn).source]++; });
     wk.forEach(function (k) { c[resolveSlot('weapon', k.key, k.desc, anim, wpn).source]++; });
-    el.innerHTML = tr('adminSound.statsTotal', '共 20 项') + ' · ' +
+    el.innerHTML = tr('adminSound.statsTotal', '共 23 项') + ' · ' +
+      '<span style="color:#5DCAA5">' + tr('adminSound.statsPack', '内置音效') + ' ' + c.pack + '</span> · ' +
       '<span style="color:#888780">' + tr('adminSound.statsSynth', '合成') + ' ' + c.synth + '</span> · ' +
       '<span style="color:#EF9F27">' + tr('adminSound.statsPlaceholder', '占位') + ' ' + c.placeholder + '</span> · ' +
       '<span style="color:#85B7EB">' + tr('adminSound.statsCustom', '自定义') + ' ' + c.custom + '</span>' +
@@ -255,13 +260,14 @@
 
   function rowHtml(type, item, anim, wpn) {
     var r = resolveSlot(type, item.key, item.desc, anim, wpn);
+    if (state.filter === 'pack' && r.source !== 'pack') return '';
     if (state.filter === 'placeholder' && r.source !== 'placeholder') return '';
     if (state.filter === 'custom' && r.source !== 'custom') return '';
     if (state.keyword) {
       var hay = (item.label + ' ' + item.key + ' ' + r.title + ' ' + r.sub).toLowerCase();
       if (hay.indexOf(state.keyword.toLowerCase()) < 0) return '';
     }
-    var isOff = (r.source === 'off');
+    var isOff = (r.source === 'off' || r.source === 'muted');
     var dotStyle = (r.source === 'muted' || isOff)
       ? 'background:transparent;border:1px solid #5F5E5A'
       : 'background:' + r.color;
@@ -270,6 +276,10 @@
       ? '<button class="btn btn-secondary btn-sm" disabled title="' + esc(tr('adminSound.idleMuteTitle', '按你的要求待机静音')) + '" style="opacity:.35;cursor:not-allowed">' + esc(tr('adminSound.mutedBadge', '已静音')) + '</button>'
       : '<button class="btn btn-secondary btn-sm" data-play="' + type + '" data-key="' + esc(item.key) + '" data-desc="' + esc(item.desc) + '">' + esc(tr('adminSound.btnPreview', '试听')) + '</button>' +
         '<button class="btn btn-secondary btn-sm" data-var="' + type + '" data-key="' + esc(item.key) + '" data-desc="' + esc(item.desc) + '">' + esc(tr('adminSound.btnVariants', '变体')) + '</button>';
+    if (r.files) btns = r.files.map(function (file,i) {
+      return '<button class="btn btn-secondary btn-sm" data-take="' + esc(file) + '">' +
+        esc(tr('adminSound.btnPreview','试听')) + (r.files.length>1 ? ' '+(i+1) : '') + '</button>';
+    }).join('');
     return '<div class="sl-row">' +
       '<span class="sl-dot" style="' + dotStyle + '"></span>' +
       '<span class="sl-name">' + esc(item.label) + '</span>' +
@@ -295,6 +305,9 @@
     html += wk.map(function (k) { return rowHtml('weapon', k, anim, wpn); }).join('');
     box.innerHTML = html || '<div style="padding:28px;color:var(--muted);text-align:center">' + esc(tr('adminSound.filterEmpty', '当前筛选条件下没有内容')) + '</div>';
     renderStats();
+    box.querySelectorAll('button[data-take]').forEach(function (btn) {
+      btn.onclick = function () { playFile(btn.dataset.take); };
+    });
     box.querySelectorAll('button[data-play]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         preview(btn.getAttribute('data-play'), btn.getAttribute('data-key'), btn.getAttribute('data-desc'));
@@ -333,7 +346,7 @@
   //   前者由统一编辑器的对象属性承接，后者搬进「世界与场景 → 天气控制」。
   var PANE_MODULES = {
     scenes:  { global: 'SoundRegions', src: 'js/soundRegions.js?v=6' },
-    assets:  { global: 'SoundAssets',  src: 'js/soundAssets.js?v=4' },
+    assets:  { global: 'SoundAssets',  src: 'js/soundAssets.js?v=5' },
     // ★ AI 生成声音：按需加载，不进主包（跟 soundEditor.js 一个套路）
     aigen:   { global: 'SoundAIGen',   src: 'js/soundAIGen.js?v=1' }
   };
@@ -409,7 +422,7 @@
     '.sl-toolbar select{background:rgba(0,0,0,0.5);border:1px solid var(--border);border-radius:5px;color:var(--text);padding:5px 8px;font-size:12px;min-width:190px}',
     '.sl-toolbar input{background:rgba(0,0,0,0.5);border:1px solid var(--border);border-radius:5px;color:var(--text);padding:5px 8px;font-size:12px;width:140px}',
     '.sl-group{font-size:12px;color:var(--green);font-weight:600;margin:12px 0 5px;padding-bottom:4px;border-bottom:1px solid rgba(0,255,0,0.15)}',
-    '.sl-row{display:flex;align-items:center;gap:10px;padding:7px 8px;border-bottom:1px solid rgba(255,255,255,0.05)}',
+    '.sl-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:7px 8px;border-bottom:1px solid rgba(255,255,255,0.05)}',
     '.sl-row:hover{background:rgba(255,255,255,0.03)}',
     '.sl-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}',
     '.sl-name{width:62px;flex-shrink:0;font-size:12px;color:var(--text)}',
@@ -441,6 +454,7 @@
             '<span style="flex:1"></span>' +
             '<select id="sl-filter">' +
               '<option value="all" data-i18n="adminSound.filterAll">全部</option>' +
+              '<option value="pack" data-i18n="adminSound.packFilter">只看内置音效</option>' +
               '<option value="placeholder" data-i18n="adminSound.filterPlaceholder">只看占位（待替换）</option>' +
               '<option value="custom" data-i18n="adminSound.filterCustom">只看自定义</option>' +
             '</select>' +
@@ -448,6 +462,7 @@
           '</div>' +
           '<div style="font-size:11px;color:var(--muted);margin-bottom:8px;line-height:1.7">' +
             '<span data-i18n="adminSound.legendLabel">色点：</span>' +
+            '<span style="color:#5DCAA5" data-i18n="adminSound.packLegend">绿=内置音效</span>　' +
             '<span style="color:#888780" data-i18n="adminSound.legendSynth">灰=合成</span>　' +
             '<span style="color:#EF9F27" data-i18n="adminSound.legendPlaceholder">黄=占位（建议替换）</span>　' +
             '<span style="color:#85B7EB" data-i18n="adminSound.legendCustom">蓝=你上传的</span>　' +

@@ -23,6 +23,11 @@ async function ensurePortalColumns() {
     await query(
       'ALTER TABLE portals ALTER COLUMN target_position DROP NOT NULL'
     );
+    // Existing worlds can run add_portal_localization.sql to seed matching
+    // translations. Startup never changes the user's original text or drafts.
+    await query(`ALTER TABLE portals
+      ADD COLUMN IF NOT EXISTS source_locale varchar(5),
+      ADD COLUMN IF NOT EXISTS translations jsonb NOT NULL DEFAULT '{}'::jsonb`);
     ensured = true;
   } catch (error) {
     console.error('[portals] 列迁移失败:', error.message);

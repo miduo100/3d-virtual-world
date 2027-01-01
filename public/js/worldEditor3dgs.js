@@ -48,7 +48,7 @@
         try {
             const res = await fetch('/api/three-dgs/list');
             const data = await res.json();
-            if (!data.success) throw new Error(data.error || '加载失败');
+            if (!data.success) throw new Error(data.error || adminText("加载失败", "Load failed"));
             dgsFiles = data.files || [];
             renderDgsList();
         } catch (err) {
@@ -130,7 +130,22 @@
 (function () {
     'use strict';
 
-    const PREVIEW_MAX_POINTS = 40000; // 预览抽稀上限：拖拽编辑要最流畅, 4 万点即可看清效果
+    // 预览和保存后的对象使用同一份抽稀结果，调整尺寸时只更新变换矩阵。
+    const MAX_POINTS = 50000;
+    function createEditorSplat(data, span = 1) {
+        const splat = GaussianSplatRenderer.createSplatNode(data, {
+            maxPointSize: 10,
+            initialCount: Math.min(20000, data.count),
+            incrementPerFrame: Math.max(2000, Math.ceil(data.count / 120))
+        });
+        // 仅归一化点云子节点。编辑器读取、拖动、保存的都是根节点的实际尺寸。
+        // 子节点自身的 scale 不缩放 position，贴地偏移也要乘相同系数。
+        const radius = data.boundingSphere?.radius;
+        const factor = radius > 0.01 ? span / (2 * radius) : span;
+        splat.object3D.scale.setScalar(factor);
+        splat.object3D.position.y = -(data.minY || 0) * factor;
+        return splat;
+    }
 
     let _group = null;      // 当前预览 group（即 mediaPreviewMesh）
     let _splat = null;      // 当前 splat 节点 { object3D, update, dispose, setProgressCallback }
@@ -141,11 +156,16 @@
 
     const _isCurrent = (t) => t === _token;
 
-    function _disposeSplat() {
+    function disposePreview() {
+        _token++;
         if (_splat) {
+            _splat.object3D.removeFromParent();
             try { _splat.dispose(); } catch (e) { console.warn('[3DGS预览] dispose 异常:', e); }
             _splat = null;
         }
+        disposeObject3D(_placeholder);
+        disposeObject3D(_sprite);
+        _group = null; _splatRoot = null; _placeholder = null; _sprite = null;
     }
 
     // 固定尺寸进度文字精灵（CanvasTexture，r128 兼容）
@@ -166,7 +186,8 @@
     }
 
     function _setText(text) {
-        if (!_sprite) return;
+        if (!_sprite || _sprite.userData.lastText === text) return;
+        _sprite.userData.lastText = text;
         const canvas = _sprite.userData.canvas;
         const ctx = _sprite.userData.ctx;
         const tex = _sprite.userData.tex;
@@ -196,9 +217,7 @@
 
     window.editorGaussianCreatePreview = function (item, x, y, z, ry, w, h) {
         // 清理旧预览（连续放置不同文件时不泄漏 GPU 资源）
-        _token++;
-        _disposeSplat();
-        _group = null; _splatRoot = null; _placeholder = null; _sprite = null;
+        disposePreview();
 
         const group = new THREE.Group();
         group.position.set(x, y, z);
@@ -230,60 +249,47 @@
         sprite.position.set(0, 2.4, 0);
         group.add(sprite);
         _sprite = sprite;
-        _setText('加载中 0%');
+        _setText(adminText("加载中 0%", "Loading 0%"));
 
         const token = _token;
         const url = (item && item.url) || '';
-        if (!url) { _setText('加载失败'); return group; }
+        if (!url) { _setText(adminText("加载失败", "Load failed")); return group; }
 
         GaussianSplatLoader.loadPLY(url, {
             onDownload: function (p) {
                 if (!_isCurrent(token)) return;
-                _setText(p > 0 ? '下载中 ' + Math.round(p * 70) + '%' : '下载中 …');
+                _setText(p > 0 ? (adminText("下载中", "Downloading") + ' ') + Math.round(p * 70) + '%' : adminText("下载中 …", "Downloading…"));
             },
             onParse: function (p) {
                 if (!_isCurrent(token)) return;
-                _setText('解析中 ' + Math.round(70 + p * 30) + '%');
+                _setText((adminText("解析中", "Parsing") + ' ') + Math.round(70 + p * 30) + '%');
             },
-            maxPoints: PREVIEW_MAX_POINTS
+            maxPoints: MAX_POINTS
         }).then(function (data) {
             // 已取消（group 被 scene.remove）或已切换文件 → 静默丢弃
             if (!_isCurrent(token) || !_group || _group.parent === null) return;
 
-            _disposeSplat();
-            const splat = GaussianSplatRenderer.createSplatNode(data, {
-                maxPointSize: 12,
-                initialCount: 15000
-            });
+            const splat = createEditorSplat(data, 3); // 预览根节点尺寸为 w/3、h/3、w/3
+            _splat = splat;
             splat.setProgressCallback(function (p) {
                 if (!_isCurrent(token)) return;
                 if (p >= 1) {
                     // 上屏完成：移除进度文字
-                    if (_sprite && _sprite.parent) _sprite.parent.remove(_sprite);
+                    splat.setProgressCallback(null);
+                    disposeObject3D(_sprite);
                     _sprite = null;
                 } else {
-                    _setText('渲染中 ' + Math.round(p * 100) + '%');
+                    _setText((adminText("渲染中", "Rendering") + ' ') + Math.round(p * 100) + '%');
                 }
             });
-            _splat = splat;
-
             // 替换占位：移除线框盒与中心点，挂上真实点云（进度文字保留到上屏完成）
-            if (_placeholder && _placeholder.parent) _placeholder.parent.remove(_placeholder);
+            disposeObject3D(_placeholder);
             _placeholder = null;
-            // 底部贴地（与已保存对象/世界内一致）：root.scale 已按面板尺寸设置,
-            // position.y = -minY 随 root.scale.y 同步缩放, 与点云同尺度,
-            // 任意缩放下点云最低点都落在放置点 y=0, 预览所见即世界所得。
-            splat.object3D.position.set(0, -(typeof data.minY === 'number' ? data.minY : 0), 0);
-            // 点云直径归一化到面板宽度 w：root.scale=(w/3,h/3,w/3)，splat 内 scale=3/(2R)，
-            // 显示直径恒等于 w，且拖拽改宽时直径自动跟随（预览所见 = 保存所得）
-            if (data.boundingSphere && data.boundingSphere.radius > 0.01) {
-                splat.object3D.scale.setScalar(3 / (2 * data.boundingSphere.radius));
-            }
             _splatRoot.add(splat.object3D);
         }).catch(function (err) {
             if (!_isCurrent(token)) return;
             console.error('[3DGS预览] 加载失败:', err);
-            _setText('加载失败');
+            _setText(adminText("加载失败", "Load failed"));
         });
 
         return group;
@@ -296,18 +302,12 @@
     };
 
     // 每帧渲染前调用（world_editor.html animate 中 renderer.render 之前）
-    window.onEditorGaussianTick = function (camera, renderer) {
-        if (!_splat) return;
-        if (_group && _group.parent !== null) {
-            // 预览存活：驱动渐进上屏 + 焦距更新
-            _splat.update(camera, renderer);
-        } else {
-            // 预览已被取消/保存/关闭（group 被 scene.remove）→ 自愈释放 GPU 资源
-            _disposeSplat();
-            _group = null; _splatRoot = null; _placeholder = null; _sprite = null;
-        }
-    };
-})();
+    function tickPreview(camera, renderer) {
+        if (!_group) return;
+        // 下载途中取消、加载失败后关闭也要释放占位和画布。
+        if (!_group.parent) disposePreview();
+        else if (_splat) _splat.update(camera, renderer);
+    }
 
 /* =========================================================================
  * 编辑器 3DGS 已保存对象真实渲染
@@ -317,13 +317,8 @@
  * 保证编辑器所见 = 世界所得（同一 group.scale × 同一点云）。
  * 资源释放沿用 tick 自检自愈：刷新/删除对象 group 被 scene.remove → 下一帧 dispose。
  * ========================================================================= */
-(function () {
-    'use strict';
-
     // 编辑器内所有"已保存对象"splat 注册表（key: 'obj-'+id -> record）
-    // record: { group, splat, token, disposed }
     const records = new Map();
-    let tokenSeq = 0;
 
     // 简洁进度精灵（CanvasTexture，r128 兼容）
     function makeProgressSprite() {
@@ -343,7 +338,8 @@
     }
 
     function setSpriteText(sprite, text) {
-        if (!sprite) return;
+        if (!sprite || sprite.userData.lastText === text) return;
+        sprite.userData.lastText = text;
         const canvas = sprite.userData.canvas;
         const ctx = sprite.userData.ctx;
         const tex = sprite.userData.tex;
@@ -360,8 +356,10 @@
 
     function disposeObject3D(obj) {
         if (!obj) return;
+        obj.removeFromParent();
         obj.traverse(function (node) {
-            if (node.geometry) { try { node.geometry.dispose(); } catch (e) {} }
+            // Three.Sprite 内部四边形由所有精灵共享。
+            if (!node.isSprite && node.geometry) { try { node.geometry.dispose(); } catch (e) {} }
             if (node.material) {
                 const mats = Array.isArray(node.material) ? node.material : [node.material];
                 mats.forEach(function (m) {
@@ -378,11 +376,7 @@
         for (let i = group.children.length - 1; i >= 0; i--) {
             const child = group.children[i];
             if (!child.userData) continue;
-            if (child.userData.gsPlaceholder) {
-                group.remove(child);
-                disposeObject3D(child);
-            } else if (child.userData.gsProgress && !keepSprite) {
-                group.remove(child);
+            if (child.userData.gsPlaceholder || (child.userData.gsProgress && !keepSprite)) {
                 disposeObject3D(child);
             }
         }
@@ -392,13 +386,14 @@
         if (!rec || rec.disposed) return;
         rec.disposed = true;
         if (rec.splat) {
+            rec.splat.object3D.removeFromParent();
             try { rec.splat.dispose(); } catch (e) { console.warn('[3DGS对象] dispose 异常:', e); }
             rec.splat = null;
         }
         if (rec.group) removePlaceholderVisuals(rec.group, false);
     }
 
-    window.editorGaussianLoadIntoGroup = function (obj, group) {
+    window.editorGaussianLoadIntoGroup = function (obj, group, onReady) {
         if (!obj || !group) return;
 
         // 同一对象重复加载（刷新场景）→ 释放旧记录，防 GPU 泄漏
@@ -406,100 +401,84 @@
         const key = 'obj-' + id;
         if (records.has(key)) {
             const old = records.get(key);
-            if (old.group !== group) disposeRecord(old);
+            if (old.group === group) return;
+            disposeRecord(old);
             records.delete(key);
         }
 
         const url = obj.model_path || obj.url || '';
         if (!url || !window.GaussianSplatLoader || !window.GaussianSplatRenderer) return;
 
-        const token = ++tokenSeq;
-        const rec = { group: group, splat: null, token: token, disposed: false };
+        const rec = { group, splat: null, disposed: false };
         records.set(key, rec);
 
         // 进度精灵（固定在 group 下，不受 group.scale 影响文字清晰度）
         const sprite = makeProgressSprite();
+        rec.sprite = sprite;
         sprite.position.set(0, 2.2, 0);
         sprite.userData.gsProgress = true;
         group.add(sprite);
-        setSpriteText(sprite, '加载中 0%');
+        setSpriteText(sprite, adminText("加载中 0%", "Loading 0%"));
 
         // 与世界内一致: 按重要度抽稀到 5 万点(与 world3dgs.js 相同预算), 编辑器所见 = 世界所得
         GaussianSplatLoader.loadPLY(url, {
-            maxPoints: 50000,
-            noCache: true, // 编辑器不缓存全量解析，加载完即释放约 144MB 常驻内存
+            maxPoints: MAX_POINTS,
             onDownload: function (p) {
-                if (rec.disposed || token !== rec.token) return;
-                setSpriteText(sprite, p > 0 ? '下载中 ' + Math.round(p * 70) + '%' : '下载中 …');
+                if (rec.disposed) return;
+                setSpriteText(sprite, p > 0 ? (adminText("下载中", "Downloading") + ' ') + Math.round(p * 70) + '%' : adminText("下载中 …", "Downloading…"));
             },
             onParse: function (p) {
-                if (rec.disposed || token !== rec.token) return;
-                setSpriteText(sprite, '解析中 ' + Math.round(70 + p * 30) + '%');
+                if (rec.disposed) return;
+                setSpriteText(sprite, (adminText("解析中", "Parsing") + ' ') + Math.round(70 + p * 30) + '%');
             }
         }).then(function (data) {
             // 已释放/已刷新（group 出场景）→ 静默丢弃
-            if (rec.disposed || token !== rec.token || !group || group.parent === null) return;
+            if (rec.disposed || group.parent === null) return;
 
-            const splat = GaussianSplatRenderer.createSplatNode(data, {
-                maxPointSize: 10,
-                initialCount: Math.min(20000, data.count || 50000),
-                incrementPerFrame: Math.max(2000, Math.ceil((data.count || 50000) / 120))
-            });
+            const splat = createEditorSplat(data);
             rec.splat = splat;
 
-            // 点云尺寸归一化 + 底部贴地（与 world3dgs.js fitSplatToGroup 一致）：
-            // scale_x/scale_y 解释为"目标显示跨度(米)"，点云按真实半径归一化到该跨度，
-            // 编辑器所见 = 世界所得（同一 group.scale × 同一点云）。
-            const bs = data.boundingSphere;
-            const radius = bs ? bs.radius : 0;
-            if (radius > 0.01) {
-                const userW = parseFloat(obj.scale_x);
-                const userH = parseFloat(obj.scale_y);
-                const spanW = (isFinite(userW) && userW > 0) ? userW : 20;
-                const spanH = (isFinite(userH) && userH > 0) ? userH : spanW;
-                group.scale.set(
-                    spanW / (2 * radius),
-                    spanH / (2 * radius),
-                    spanW / (2 * radius)
-                );
-            }
-            // 先在 group 缩放后设置位置, minY 随 group.scale 同步缩放,
-            // 点云最低点严格落在放置点 y=0, 与 GLB 模型底贴地语义一致。
-            const minY = (typeof data.minY === 'number') ? data.minY : 0;
-            splat.object3D.position.set(0, -minY, 0);
-
-            // 移除占位盒/中心点，挂真实点云（进度精灵保留到上屏完成）
-            removePlaceholderVisuals(group, true);
+            // 等待期间镜头可能已经远离，保留范围巡检要求显示的占位。
+            const show = group.userData._showReal !== false;
+            splat.object3D.visible = sprite.visible = show;
+            if (show) removePlaceholderVisuals(group, true);
 
             splat.setProgressCallback(function (p) {
-                if (rec.disposed || token !== rec.token) return;
+                if (rec.disposed) return;
                 if (p >= 1) {
                     // 上屏完成：移除进度精灵
-                    if (sprite.parent) sprite.parent.remove(sprite);
+                    splat.setProgressCallback(null);
                     disposeObject3D(sprite);
+                    rec.sprite = null;
                 } else {
-                    setSpriteText(sprite, '渲染中 ' + Math.round(p * 100) + '%');
+                    setSpriteText(sprite, (adminText("渲染中", "Rendering") + ' ') + Math.round(p * 100) + '%');
                 }
             });
 
             group.add(splat.object3D);
+            if (onReady) onReady(group);
         }).catch(function (err) {
-            if (rec.disposed || token !== rec.token) return;
+            if (rec.disposed) return;
             console.error('[3DGS对象] 加载失败:', url, err);
-            setSpriteText(sprite, '加载失败');
+            setSpriteText(sprite, adminText("加载失败", "Load failed"));
         });
     };
 
-    // 每帧驱动：先执行原 tick（放置预览），再驱动已保存对象注册表
-    const origTick = window.onEditorGaussianTick;
+    // 每帧驱动预览和已保存对象。占位模式跳过更新，防止 LOD 再次打开点云。
     window.onEditorGaussianTick = function (camera, renderer) {
-        if (origTick) { try { origTick(camera, renderer); } catch (e) {} }
+        tickPreview(camera, renderer);
         records.forEach(function (rec, key) {
             if (rec.disposed) { records.delete(key); return; }
             if (!rec.group || rec.group.parent === null) {
                 // 对象被删除/刷新（group 出场景）→ 自愈释放 GPU 资源
                 disposeRecord(rec);
                 records.delete(key);
+                return;
+            }
+            const show = rec.group.userData._showReal !== false;
+            if (rec.sprite) rec.sprite.visible = show;
+            if (!show || !rec.group.visible) {
+                if (rec.splat) rec.splat.object3D.visible = false;
                 return;
             }
             if (rec.splat) {

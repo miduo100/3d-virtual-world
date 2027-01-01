@@ -1,5 +1,5 @@
 /**
- * editorListVirtual.js — 世界编辑器对象列表虚拟化（v1.0.0）
+ * editorListVirtual.js — 世界编辑器对象列表虚拟化（v2.0.0）
  * ------------------------------------------------------------------
  * 背景（2026-10-19 会话3 / P2-1）：
  *   world_editor.html 的左右两个对象列表把 4317 个世界对象各自渲染成一行
@@ -10,8 +10,8 @@
  * 做法：固定行高的滚动窗口——只渲染视口内约 50 行，上下用占位高度撑开滚动条。
  *   · 行 HTML 由页面传入的 renderRow 生成（**标记与 onclick 语义完全沿用原实现**，
  *     因此点击/多选/锁定徽标/删除/定位等行为零变化）
- *   · 选中变化只改视口内行的 class（不再遍历 4317 行）
- *   · 滚动/筛选/条目增删时才重建视口内行
+ *   · 选中变化只改可见对象的 class，编组行按需更新三态和“编辑中”标记
+ *   · 滚动时复用重叠行。数据重建（即使等长）调用 setItems，纯选择变化只调用 setSelected
  *
  * 用法：
  *   const vl = EditorListVirtual.create({
@@ -47,6 +47,7 @@
         spacer.className = 'vl-spacer';
         spacer.style.position = 'relative';
         spacer.style.width = '100%';
+        spacer.style.overflowAnchor = 'none'; // 增删前排节点时不让浏览器自动补偿滚动位置
         var win = document.createElement('div');
         win.className = 'vl-window';
         win.style.position = 'absolute';
@@ -60,146 +61,179 @@
         var items = [];        // 原始数据
         var visible = [];      // 过滤后的数据
         var filterFn = null;
-        var filterRev = 0;
-        var sel = new Set();   // 选中 id
-        var pitch = 0;         // 行距（行高 + margin-bottom），实测得到
+        var indexById = null;  // 按需建立，直到下次数据变更
+        var pendingIndex = -1; // 隐藏时的定位请求，展开后执行
+        var sel = new Set();
+        var selectionDirty = false;
+        var groupHtml = new Map(); // 只保留当前窗口的组行原始 HTML
+        var pitch = fallbackPitch;
         var pitchExact = false;
         var rowsReady = false;
-        var lastKey = '';
         var start = 0, end = 0;
-        var rafPending = false;
-        var stats = { renders: 0, fullRenders: 0, rowsWritten: 0, selOnly: 0 };
-
-        function padTop() {
-            var v = parseFloat(getComputedStyle(container).paddingTop);
-            return isFinite(v) ? v : 0;
-        }
+        var raf = null;
+        var destroyed = false;
+        var stats = { renders: 0, fullRenders: 0, rowsWritten: 0, selOnly: 0, incrementalRenders: 0 };
 
         // 行距实测：渲染一行量一次（不确定时用兜底并稍后重试）
         function calibrate() {
-            if (pitchExact) return;
-            if (!visible.length) { pitch = pitch ? pitch : fallbackPitch; return; }
-            var prev = win.innerHTML;
-            try {
-                win.style.transform = 'translateY(0px)';
-                win.innerHTML = renderRow(visible[0], false);
-                var row = win.firstElementChild;
-                if (row) {
-                    var h = row.getBoundingClientRect().height;
-                    var mb = parseFloat(getComputedStyle(row).marginBottom);
-                    if (!isFinite(mb)) mb = 0;
-                    if (h > 4) { pitch = Math.round((h + mb) * 100) / 100; pitchExact = true; }
-                }
-            } catch (e) { /* 忽略：走兜底 */ }
-            if (!pitch) pitch = fallbackPitch;
-            win.innerHTML = prev;
+            if (pitchExact || !visible.length) return;
+            win.innerHTML = renderRow(visible[0], false);
+            rowsReady = false;
+            var row = win.firstElementChild;
+            if (!row) return;
+            var h = row.getBoundingClientRect().height;
+            var mb = parseFloat(getComputedStyle(row).marginBottom) || 0;
+            if (h > 4) { pitch = Math.round((h + mb) * 100) / 100; pitchExact = true; }
         }
 
-        function computeRange() {
-            var n = visible.length;
-            var pad = padTop();
-            var viewH = container.clientHeight || 400;
-            var scrollTop = container.scrollTop || 0;
-            var first = Math.floor(Math.max(0, scrollTop - pad) / pitch);
-            start = Math.max(0, first - overscan);
-            var count = Math.ceil(viewH / pitch) + overscan * 2 + 1;
-            end = Math.min(n, start + count);
-            if (end < start) end = start;
-            return n;
+        function rowsHtml(from, to) {
+            var html = '';
+            for (var i = from; i < to; i++) {
+                var it = visible[i];
+                var row = renderRow(it, sel.has(String(idOf(it)))).trim();
+                if (it.__isGroup) groupHtml.set(i, row);
+                html += row;
+            }
+            stats.rowsWritten += to - from;
+            return html;
         }
 
-        function applySelectionClasses() {
+        function syncSelection() {
             var rows = win.children;
-            for (var i = 0; i < rows.length; i++) {
-                var el = rows[i];
-                var id = el.getAttribute('data-id');
-                var on = sel.has(id) || sel.has(Number(id)) || sel.has(String(id));
+            for (var i = start; i < end; i++) {
+                var it = visible[i];
+                var el = rows[i - start];
+                if (it.__isGroup) {
+                    var html = renderRow(it, false).trim();
+                    if (html !== groupHtml.get(i)) {
+                        el.outerHTML = html;
+                        groupHtml.set(i, html);
+                        stats.rowsWritten++;
+                    }
+                    continue;
+                }
+                if (it.__isGroupMore) continue;
+                var on = sel.has(String(idOf(it)));
                 el.classList.toggle('selected', on);
                 var check = el.querySelector('.right-object-check');
                 if (check) check.classList.toggle('checked', on);
             }
         }
 
-        function render(force) {
-            stats.renders++;
-            calibrate();
-            var n = computeRange();
-            spacer.style.height = (n * pitch) + 'px';
+        // [start,end) 与新窗口相交时只补两端，保留中间节点和鼠标交互状态。
+        function moveWindow(from, to) {
+            if (!rowsReady || from >= end || to <= start) {
+                groupHtml.clear();
+                win.innerHTML = rowsHtml(from, to);
+                stats.fullRenders++;
+                rowsReady = true;
+            } else {
+                while (start < from) {
+                    groupHtml.delete(start++);
+                    win.firstElementChild.remove();
+                }
+                while (end > to) {
+                    groupHtml.delete(--end);
+                    win.lastElementChild.remove();
+                }
+                if (selectionDirty) syncSelection();
+                if (from < start) win.insertAdjacentHTML('afterbegin', rowsHtml(from, start));
+                if (to > end) win.insertAdjacentHTML('beforeend', rowsHtml(end, to));
+                stats.incrementalRenders++;
+            }
+            start = from;
+            end = to;
             win.style.transform = 'translateY(' + (start * pitch) + 'px)';
-            var key = start + ':' + end + ':' + n + ':' + filterRev + ':' + pitch;
-            if (!force && rowsReady && key === lastKey) {
-                stats.selOnly++;
-                applySelectionClasses();
-                return;
-            }
-            var html = '';
-            for (var i = start; i < end; i++) {
-                var it = visible[i];
-                html += renderRow(it, sel.has(idOf(it)));
-            }
-            win.innerHTML = html;
-            rowsReady = true;
-            lastKey = key;
-            stats.fullRenders++;
-            stats.rowsWritten += (end - start);
         }
 
-        function invalidate() { rowsReady = false; lastKey = ''; }
+        function render(force) {
+            if (destroyed) return;
+            if (force) invalidate();
+            // 左栏只有 max-height，首屏撑高前 clientHeight 可能为零。用内容宽度识别隐藏面板。
+            if (!spacer.clientWidth) return;
+            stats.renders++;
+            calibrate();
+            var n = visible.length;
+            if (!rowsReady) spacer.style.height = (n * pitch) + 'px';
+            var pad = parseFloat(getComputedStyle(container).paddingTop) || 0;
+            var viewH = container.clientHeight;
+            var scrollTop = container.scrollTop;
+            if (pendingIndex >= 0 && viewH > 0) {
+                // 只比较实际视口，预渲染区域里的行可能还在屏幕外。远跳直接定位到目标窗口。
+                var top = pad + pendingIndex * pitch;
+                if (top < scrollTop || top + pitch > scrollTop + viewH) {
+                    container.scrollTop = Math.max(0, top + (pitch - viewH) / 2);
+                    scrollTop = container.scrollTop;
+                }
+                pendingIndex = -1;
+            }
+            var first = Math.floor(Math.max(0, scrollTop - pad) / pitch);
+            var count = Math.ceil(viewH / pitch) + overscan * 2 + 1;
+            var from = Math.max(0, Math.min(first - overscan, n - count));
+            var to = Math.min(n, from + count);
+            if (!rowsReady || from !== start || to !== end) {
+                moveWindow(from, to);
+            } else if (selectionDirty) {
+                syncSelection();
+                stats.selOnly++;
+            }
+            selectionDirty = false;
+        }
 
-        function onScroll() {
-            if (rafPending) return;
-            rafPending = true;
-            requestAnimationFrame(function () {
-                rafPending = false;
-                invalidate();
+        function invalidate() { rowsReady = false; }
+
+        function scheduleRender() {
+            if (destroyed || raf !== null) return;
+            raf = requestAnimationFrame(function () {
+                raf = null;
                 render(false);
             });
         }
-        container.addEventListener('scroll', onScroll, { passive: true });
+        container.addEventListener('scroll', scheduleRender, { passive: true });
 
-        // 容器尺寸变化（面板折叠/展开、窗口缩放）→ 视口行数变了，需重算
-        var lastH = -1;
-        var resizeTimer = setInterval(function () {
-            var h = container.clientHeight;
-            if (h !== lastH) { lastH = h; invalidate(); render(false); }
-        }, 500);
+        var observer = typeof ResizeObserver === 'function' ? new ResizeObserver(scheduleRender) : null;
+        if (observer) observer.observe(container);
+        else window.addEventListener('resize', scheduleRender);
+
+        function rebuildVisible() {
+            visible = filterFn ? items.filter(filterFn) : items;
+            indexById = null;
+            pendingIndex = -1;
+            invalidate();
+        }
 
         var api = {
-            setItems: function (arr) {
+            setItems: function (arr, sameSource) {
+                // 连续输入时，前几位经常命中同一组对象。仅在同一轮数据中复用，
+                // 改名、锁定、替换对象等仍无条件重建，不能只比较长度。
+                if (sameSource && arr.length === items.length &&
+                    arr.every(function (row, i) { return row === items[i]; })) return;
                 items = arr || [];
-                if (!filterFn) visible = items;
-                else { visible = []; for (var i = 0; i < items.length; i++) { if (filterFn(items[i])) visible.push(items[i]); } }
-                if (visible.length !== (api._lastVisibleLen || 0)) { invalidate(); api._lastVisibleLen = visible.length; }
+                rebuildVisible();
             },
             setFilter: function (fn) {
                 filterFn = typeof fn === 'function' ? fn : null;
-                filterRev++;
-                visible = [];
-                for (var i = 0; i < items.length; i++) { if (!filterFn || filterFn(items[i])) visible.push(items[i]); }
+                rebuildVisible();
                 container.scrollTop = 0;
-                invalidate();
-                render(true);
+                render(false);
             },
             setSelected: function (arr) {
                 sel = new Set();
-                if (arr) for (var i = 0; i < arr.length; i++) sel.add(idOf(arr[i]));
+                if (arr) for (var i = 0; i < arr.length; i++) sel.add(String(idOf(arr[i])));
+                pendingIndex = -1;
+                selectionDirty = true;
             },
             invalidate: invalidate,
             render: render,
-            // 滚动到指定 id（仅当其不在当前视口内时才滚，等价 scrollIntoView({block:'nearest'}))
             scrollToId: function (id) {
-                var idx = -1;
-                for (var i = 0; i < visible.length; i++) { if (idOf(visible[i]) === id) { idx = i; break; } }
-                if (idx < 0) return false;
-                computeRange();
-                if (idx >= start && idx < end) return true;
-                var pad = padTop();
-                var viewH = container.clientHeight || 400;
-                var target = pad + idx * pitch - viewH / 2 + pitch / 2;
-                if (target < 0) target = 0;
-                try { container.scrollTo({ top: target, behavior: 'smooth' }); }
-                catch (e) { container.scrollTop = target; }
-                invalidate();
+                if (!indexById) {
+                    indexById = new Map();
+                    for (var i = 0; i < visible.length; i++) indexById.set(String(idOf(visible[i])), i);
+                }
+                var idx = indexById.get(String(id));
+                if (idx === undefined) return false;
+                pendingIndex = idx;
+                render(false);
                 return true;
             },
             stats: function () {
@@ -207,17 +241,20 @@
                     total: visible.length, start: start, end: end, rendered: end - start,
                     pitch: pitch, pitchExact: pitchExact,
                     renders: stats.renders, fullRenders: stats.fullRenders,
-                    selOnly: stats.selOnly, rowsWritten: stats.rowsWritten
+                    selOnly: stats.selOnly, rowsWritten: stats.rowsWritten,
+                    incrementalRenders: stats.incrementalRenders
                 };
             },
             _destroy: function () {
-                container.removeEventListener('scroll', onScroll);
-                clearInterval(resizeTimer);
+                destroyed = true;
+                container.removeEventListener('scroll', scheduleRender);
+                if (observer) observer.disconnect();
+                else window.removeEventListener('resize', scheduleRender);
+                if (raf !== null) cancelAnimationFrame(raf);
                 var k = instances.indexOf(api);
                 if (k >= 0) instances.splice(k, 1);
             }
         };
-        api._lastVisibleLen = -1;
         instances.push(api);
         return api;
     }

@@ -1,0 +1,105 @@
+:root{--pose-line:#364763}
+#author-modes{margin:16px 0 20px;border:1px solid #27344d}
+#author-modes button{flex:1;gap:6px;font-size:13px;padding:9px 4px;white-space:nowrap}
+#author-modes button[aria-pressed=true]{color:#e8ecff;background:#364879}
+#pose-intro h2,#idle-guide h2{font-size:15px;margin:5px 0}
+#idle-guide{background:#1c2941;border:1px solid #384e77;padding:12px 14px;border-radius:10px;margin-top:16px}
+#idle-guide p{font-size:13px;color:#bdcce6;line-height:1.7;overflow-wrap:anywhere}
+#idle-guide button{margin-top:12px;width:100%}
+#idle-tools{margin-bottom:12px;flex-wrap:wrap}
+#idle-tools button{flex:1;font-size:13px;padding:8px}
+.right.needs-idle #author-modes,.right.needs-idle #text-work,.right.needs-idle #pose-intro,body.posing #idle-guide{display:none}
+.pose-steps{padding:0;counter-reset:pose;list-style:none;margin:18px 0 22px}
+.pose-steps li{counter-increment:pose;padding:0 0 20px 37px;position:relative}
+.pose-steps li:last-child{padding-bottom:0}
+.pose-steps li:before{content:counter(pose);position:absolute;left:0;width:24px;height:24px;display:grid;place-items:center;color:#cbd3ff;background:#263459;border:1px solid #445991;border-radius:50%;font:600 13px/1 'Segoe UI',sans-serif}
+.pose-steps li:not(:last-child):after{content:'';position:absolute;top:31px;bottom:5px;left:12px;width:1px;background:#374766}
+.pose-steps b{font-weight:550;font-size:14px}
+.pose-steps p,.pose-guide{color:#acbbd3;font-size:13px;line-height:1.7;margin-top:5px}
+#pose-intro>.primary,#pose-work .primary,#pose-review{width:100%;min-height:40px}
+.pose-row,#frame-tools,.pose-toggles label,.pose-choices label,.pose-axis{display:flex;align-items:center;gap:8px}
+#pose-other-starts{justify-content:space-evenly;flex-wrap:wrap;margin:8px 0 2px}
+#pose-work .section-title h2{font-size:15px}
+.pose-guide{background:#1c2941;border-left:2px solid #8c9bf6;padding:10px 12px;border-radius:0 7px 7px 0;color:#c9d5ee;margin:12px 0}
+.pose-toggles,.pose-choices{color:#c7d1e4;font-size:13px}
+.pose-toggles{justify-content:space-between;flex-wrap:wrap;row-gap:5px}
+.pose-toggles label,.pose-choices label{cursor:pointer;gap:4px}
+.pose-toggles input,.pose-choices input{width:14px;height:14px;margin:0;accent-color:#8397fe}
+#pose-work .field{padding:8px 9px;font-size:13px;border-radius:6px}
+#pose-work select.field{cursor:pointer}
+#pose-work select{flex:1;min-width:0;text-overflow:ellipsis}
+#pose-work button{flex-shrink:0}
+.pose-select{margin-top:12px}
+.joint-box{padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:#111824;margin:10px 0}
+#pose-axes{display:grid;gap:3px;padding-top:8px}
+.pose-axis{font-size:12px;font-variant-numeric:tabular-nums}
+.pose-axis b{width:10px;text-align:center;color:#f29b99}
+.pose-axis:nth-child(2) b{color:#79dfbd}
+.pose-axis:nth-child(3) b{color:#8abaff}
+.pose-axis button{border-radius:4px;padding:3px 6px;color:#c3cfe7;background:#202b42}
+.pose-axis input{flex:1;accent-color:#9cafff;margin:0;height:18px}
+.pose-axis output{font:11px Consolas,monospace;min-width:34px;text-align:right;color:#bbc8e7}
+#frame-speed{font-size:12px;color:var(--muted);margin-top:9px;gap:6px}
+#frame-time{width:72px}
+#frame-curve{max-width:140px;margin-left:auto}
+#pose-next,#pose-copy{margin:14px 0 9px}
+#pose-review{margin:0}
+.pose-choices{display:grid;gap:10px;margin:16px 0 20px}
+.pose-choices label{gap:8px}
+#pose-prompt{margin-top:8px}
+#pose-saved{color:#8edbcf}
+#pose-saved.error{color:#ffb5ab}
+.pose-strip{flex:none;padding:12px 18px 10px;border-top:1px solid var(--line)}
+.pose-strip h2{font-size:14px}
+.pose-strip h2 svg{color:var(--accent)}
+#frame-tools{gap:4px}
+#frame-tools button{padding:5px}
+#pose-film{display:flex;gap:8px;align-items:center;overflow:auto;overscroll-behavior:contain;padding:9px 2px}
+.frame-card,#pose-add{border:1px solid var(--pose-line);background:#121b2b;padding:0;display:flex;flex-direction:column;flex-shrink:0;gap:0;width:96px;height:109px;border-radius:8px;overflow:hidden;position:relative}
+.frame-card img{width:100%;height:82px;object-fit:contain;background:#13223a}
+.frame-card[aria-pressed=true]{outline:1px solid #97a5ff;border-color:#97a5ff;background:#354879}
+.frame-card small{font-size:11px;padding:4px 6px;width:100%;text-align:center;white-space:nowrap;color:#d7e2f7;overflow:hidden;text-overflow:ellipsis}
+.frame-card span{font:11px Consolas,monospace;position:absolute;left:4px;top:4px;background:#0c131fc7;padding:2px 4px;border-radius:4px;color:#f2f7ff}
+#pose-add{gap:6px;font-size:12px;color:var(--accent);border-style:dashed;background:#1a2234}
+#pose-add svg{width:23px;height:23px}
+.strip-foot{color:var(--dim);font-size:12px;gap:4px}
+#pose-clock{font:12px Consolas,monospace;color:#c9d3e7}
+#pose-scrub{flex:1;accent-color:#97a9ff;height:6px}
+body.posing .history,body.posing #author-modes,body.posing #preview>.playbar:not(#pose-bar),body.posing .task-section{display:none}
+body.posing #pose-work{padding-top:18px}
+body.posing #clip-badge{color:#94ebdc;border-color:#2f635f}
+body.posing .right{padding-top:16px}
+body.posing #stage{touch-action:none}
+@media(max-height:820px),(max-width:1100px){
+ #author-modes{margin:12px 0}
+ .pose-steps li{padding-bottom:13px}
+ .pose-steps p,.pose-guide,.pose-toggles{font-size:12px}
+ .pose-guide{padding:7px 10px;margin:9px 0}
+ .pose-strip{padding:7px 12px 8px}
+ #pose-film{padding-block:7px}
+ .frame-card,#pose-add{width:80px;height:90px}
+ .frame-card img{height:65px}
+ body.posing #pose-work{padding-top:9px}
+ .joint-box{padding:8px;margin:8px 0}
+ #pose-next{margin:10px 0 7px}
+ .pose-toggles{column-gap:5px}
+}
+@media(max-width:720px),(max-height:530px){
+ .pose-strip{padding:8px 12px}
+ .strip-foot{font-size:11px}
+ .pose-steps p,.pose-guide,.pose-toggles{font-size:13px}
+ .pose-axis button{padding:6px 9px}
+ .pose-axis input{height:27px}
+ body.posing #preview:not(.large){min-height:310px;height:45dvh}
+ #pose-clock{font-size:10px}
+ #pose-bar button{padding:5px}
+ #pose-axes{gap:6px}
+ .pose-steps li{padding-bottom:16px}
+ .pose-strip .section-title{gap:3px}
+ #frame-count{font-size:11px}
+}
+#pose-views{position:absolute;left:14px;top:60px;background:#0c1628dc;border:1px solid #344662}
+#pose-views button{padding:5px 9px;color:#c6d6f5;font-size:12px}
+#pose-views button:focus-visible{background:#334970}
+@media(max-width:1100px){#pose-views{flex-direction:column;left:10px}#pose-views button{padding:5px 6px}}
+@media(max-width:720px){#pose-views{top:49px;left:7px}#pose-views button{font-size:11px}}

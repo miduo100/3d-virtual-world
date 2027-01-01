@@ -120,13 +120,17 @@ async function loadCharacters() {
         renderCharacterList();
     } catch (err) {
         console.error('加载角色列表失败:', err);
-        showToast('加载角色模板失败', 'error');
+        showToast(adminText("加载角色模板失败", "Could not load character templates"), 'error');
     }
 }
 
 /**
  * 渲染角色列表
  */
+function displayTemplateName(char) {
+    return window.i18n?.content?.('character', char.name) || char.name;
+}
+
 function renderCharacterList() {
     const container = document.getElementById('char-list');
     
@@ -134,8 +138,8 @@ function renderCharacterList() {
         container.innerHTML = `
             <div class="empty-state">
                 <div class="icon">🎭</div>
-                <div class="text">角色模板库为空</div>
-                <div style="font-size:11px;color:#666;margin-top:5px;">点击上方"新建模板"创建</div>
+                <div class="text">${adminLabel("角色模板库为空", "No character templates")}</div>
+                <div style="font-size:11px;color:#666;margin-top:5px;">${adminLabel("点击上方", "Select ")}"${adminLabel("新建模板", "New template")}"${adminLabel("创建", " to get started.")}</div>
             </div>
         `;
         return;
@@ -154,11 +158,11 @@ function renderCharacterList() {
                 <div class="char-card-header">
                     <span class="char-icon">${char.emoji}</span>
                     <div class="char-info">
-                        <div class="char-name">${char.name}</div>
+                        <div class="char-name">${motionHtml(displayTemplateName(char))}</div>
                         <div class="char-files">
                             ${hasGlb 
-                                ? '<span class="has" title="已上传GLB模型">🟢 模型已就绪</span>' 
-                                : '<span class="missing" title="需要上传GLB模型">🔴 缺少模型</span>'}
+                                ? ('<span class="has" title="' + adminText("已上传GLB模型", "GLB model uploaded") + '">🟢 ' + adminLabel("模型已就绪", "Model ready") + '</span>') 
+                                : ('<span class="missing" title="' + adminText("需要上传GLB模型", "Upload a GLB model") + '">🔴 ' + adminLabel("缺少模型", "Missing model") + '</span>')}
                         </div>
                     </div>
                 </div>
@@ -166,7 +170,7 @@ function renderCharacterList() {
                     <div class="char-progress-bar" style="width: ${progress}%"></div>
                 </div>
                 <div style="font-size:10px;color:#888;margin-top:4px;">
-                    ${char.motionCount.done}/${char.motionCount.total} 动作已完成
+                    ${char.motionCount.done}/${char.motionCount.total} ${adminText("动作已完成", " motions complete")}
                 </div>
             </div>
         `;
@@ -189,9 +193,9 @@ async function selectCharacter(charId) {
     }
     
     // 更新预览区
-    document.getElementById('preview-char-name').textContent = char.name;
+    document.getElementById('preview-char-name').textContent = displayTemplateName(char);
     document.getElementById('preview-char-motions').textContent = 
-        `${char.motionCount.done}/${char.motionCount.total} 动作已完成`;
+        `${char.motionCount.done}/${char.motionCount.total} ${adminText("动作已完成", " motions complete")}`;
     
     // 加载角色的动作配置
     loadMotionConfigs(char.id);
@@ -207,7 +211,7 @@ async function selectCharacter(charId) {
     // 显示动作配置区
     showMotionConfig();
     
-    showToast('已选择模板: ' + char.name);
+    showToast(adminText("已选择模板 · ", "Selected template · ") + displayTemplateName(char));
 }
 
 /**
@@ -230,13 +234,15 @@ function showCreateChar() {
         if (!window.SUPPORTED_PLATFORMS || !Array.isArray(window.SUPPORTED_PLATFORMS)) {
             console.warn('[AI Factory] ⚠️ 平台配置未加载！脚本可能加载失败');
             // 显示错误信息到容器内
-            platformContainer.innerHTML = '<div style="color:#ff4444;padding:10px;background:rgba(255,0,0,0.1);border-radius:6px;font-size:12px;">⚠️ 平台选择器配置加载失败<br><span style="color:#888;">请按 F12 查看控制台错误，或刷新页面重试</span></div>';
+            platformContainer.innerHTML = ('<div style="color:#ff4444;padding:10px;background:rgba(255,0,0,0.1);border-radius:6px;font-size:12px;">⚠️ ' + adminLabel("平台选择器配置加载失败", "Could not load platform selector") + '<br><span style="color:#888;">' + adminLabel("请按 F12 查看控制台错误，或刷新页面重试", "Check the console (F12) or reload the page.") + '</span></div>');
             // 不再继续初始化，但仍然显示弹框
         } else {
             // ✅ 配置正常，执行初始化
             PlatformSelector.init('platform-selector-container');
             PlatformSelector.setGlbFile(createGlbFile);
+            localizeModelSource();
             PlatformSelector.onPlatformChange(function(platformId, config) {
+                localizeModelSource();
                 if (platformId) {
                     console.log('[AI Factory] 已选择平台:', platformId);
                 }
@@ -283,7 +289,7 @@ function handleCreateGlbUpload(input) {
     if (!file) return;
     
     if (!file.name.match(/\.(glb|gltf)$/i)) {
-        showToast('请上传 GLB 或 GLTF 格式文件', 'error');
+        showToast(adminText("请上传 GLB 或 GLTF 格式文件", "Upload a GLB or GLTF file."), 'error');
         return;
     }
     
@@ -293,7 +299,7 @@ function handleCreateGlbUpload(input) {
     document.getElementById('create-glb-file').style.display = 'flex';
     document.getElementById('create-glb-name').textContent = file.name;
     document.getElementById('create-glb-size').textContent = formatFileSize(file.size);
-    document.getElementById('create-glb-text').textContent = '已选择: ' + file.name;
+    document.getElementById('create-glb-text').textContent = (adminText("已选择:", "Selected: ") + ' ') + file.name;
     document.getElementById('create-glb-icon').textContent = '✅';
     document.getElementById('create-glb-zone').style.borderColor = '#00ff00';
 }
@@ -306,7 +312,7 @@ function handleCreateFbxUpload(input) {
     if (!file) return;
     
     if (!file.name.match(/\.fbx$/i)) {
-        showToast('请上传 FBX 格式文件', 'error');
+        showToast(adminText("请上传 FBX 格式文件", "Upload an FBX file."), 'error');
         return;
     }
     
@@ -316,7 +322,7 @@ function handleCreateFbxUpload(input) {
     document.getElementById('create-fbx-file').style.display = 'flex';
     document.getElementById('create-fbx-name').textContent = file.name;
     document.getElementById('create-fbx-size').textContent = formatFileSize(file.size);
-    document.getElementById('create-fbx-text').textContent = '已选择: ' + file.name;
+    document.getElementById('create-fbx-text').textContent = (adminText("已选择:", "Selected: ") + ' ') + file.name;
     document.getElementById('create-fbx-icon').textContent = '✅';
     document.getElementById('create-fbx-zone').style.borderColor = '#ff8800';
 }
@@ -328,7 +334,7 @@ function removeCreateGlb() {
     createGlbFile = null;
     document.getElementById('create-glb-file').style.display = 'none';
     document.getElementById('create-glb-input').value = '';
-    document.getElementById('create-glb-text').textContent = '拖拽或点击上传 GLB 模型';
+    document.getElementById('create-glb-text').textContent = adminText("拖拽或点击上传 GLB 模型", "Drop a GLB file here or click to upload");
     document.getElementById('create-glb-icon').textContent = '📁';
     document.getElementById('create-glb-zone').style.borderColor = '';
 }
@@ -338,9 +344,10 @@ function removeCreateGlb() {
  */
 function removeCreateFbx() {
     createFbxFile = null;
+    if (!document.getElementById('create-fbx-file')) return;
     document.getElementById('create-fbx-file').style.display = 'none';
     document.getElementById('create-fbx-input').value = '';
-    document.getElementById('create-fbx-text').textContent = '拖拽或点击上传 FBX T-Pose';
+    document.getElementById('create-fbx-text').textContent = adminText("拖拽或点击上传 FBX T-Pose", "Drop an FBX T-pose here or click to upload");
     document.getElementById('create-fbx-icon').textContent = '📁';
     document.getElementById('create-fbx-zone').style.borderColor = '';
 }
@@ -351,18 +358,18 @@ function removeCreateFbx() {
 async function createCharacter() {
     const name = document.getElementById('create-char-name').value.trim();
     if (!name) {
-        showToast('请输入模板名称', 'error');
+        showToast(adminText("请输入模板名称", "Enter a template name."), 'error');
         return;
     }
     
     if (!createGlbFile) {
-        showToast('请上传 GLB 模型文件', 'error');
+        showToast(adminText("请上传 GLB 模型文件", "Upload a GLB model."), 'error');
         return;
     }
     
     const btn = document.getElementById('btn-create-char');
     btn.disabled = true;
-    btn.innerHTML = '<span class="loading-spinner"></span> 创建中...';
+    btn.innerHTML = ('<span class="loading-spinner"></span> ' + adminText("创建中...", "Creating…"));
     
     try {
         const formData = new FormData();
@@ -409,16 +416,16 @@ async function createCharacter() {
                 showMotionConfig();
             }
             
-            showToast('模板创建成功: ' + name, 'success');
+            showToast((adminText("模板创建成功:", "Template created: ") + ' ') + name, 'success');
         } else {
-            showToast('创建失败: ' + (data.error || '未知错误'), 'error');
+            showToast((adminText("创建失败:", "Creation failed: ") + ' ') + (data.error || adminText("未知错误", "Unknown error")), 'error');
         }
     } catch (err) {
         console.error('创建模板失败:', err);
-        showToast('创建失败: ' + err.message, 'error');
+        showToast((adminText("创建失败:", "Creation failed: ") + ' ') + err.message, 'error');
     } finally {
         btn.disabled = false;
-        btn.innerHTML = '✅ 创建模板';
+        btn.innerHTML = ('✅ ' + adminText("创建模板", "Create template"));
     }
 }
 
@@ -553,8 +560,8 @@ function renderMotionCategories() {
                     <span class="cat-title">${cat.title}</span>
                     <span class="cat-count">(${motions.length})</span>
                     <div class="cat-actions">
-                        <button onclick="toggleCategoryAll('${catKey}', true)">全部启用</button>
-                        <button class="skip" onclick="toggleCategoryAll('${catKey}', false)">全部跳过</button>
+                        <button onclick="toggleCategoryAll('${catKey}', true)">${adminText("全部启用", "Enable all")}</button>
+                        <button class="skip" onclick="toggleCategoryAll('${catKey}', false)">${adminText("全部跳过", "Skip all")}</button>
                     </div>
                 </div>
                 <div class="cat-body">
@@ -581,13 +588,13 @@ function renderMotionItem(preset) {
     
     if (isError) {
         statusClass = 'error';
-        badgeHtml = '<span class="moti-badge error">❌ 失败</span>';
+        badgeHtml = ('<span class="moti-badge error">❌ ' + adminLabel("失败", "Failed") + '</span>');
     } else if (isDone) {
         statusClass = 'done';
-        badgeHtml = '<span class="moti-badge done">✅ 已生成</span>';
+        badgeHtml = ('<span class="moti-badge done">✅ ' + adminLabel("已生成", "Generated") + '</span>');
     } else if (isModified) {
         statusClass = 'modified';
-        badgeHtml = '<span class="moti-badge modified">✏️ 已修改</span>';
+        badgeHtml = ('<span class="moti-badge modified">✏️ ' + adminLabel("已修改", "Edited") + '</span>');
     }
     
     if (!isEnabled) {
@@ -596,8 +603,8 @@ function renderMotionItem(preset) {
     
     const promptDisplay = config.prompt || preset.defaultPrompt;
     const previewBtn = hasAnim 
-        ? `<button class="moti-preview" onclick="previewMotion('${preset.key}')" title="预览动作">▶</button>`
-        : `<button class="moti-preview" onclick="generateAndPreviewMotion('${preset.key}')" title="生成并预览">🎬</button>`;
+        ? `<button class="moti-preview" onclick="previewMotion('${preset.key}')" title="${adminText("预览动作", "Preview motion")}">▶</button>`
+        : `<button class="moti-preview" onclick="generateAndPreviewMotion('${preset.key}')" title="${adminText("生成并预览", "Generate and preview")}">🎬</button>`;
     
     return `
         <div class="motion-item ${statusClass}" id="moti-${preset.key}" data-key="${preset.key}">
@@ -609,40 +616,40 @@ function renderMotionItem(preset) {
                 </div>
                 <div class="moti-prompt ${isModified ? 'user-edited' : ''}" 
                      onclick="toggleMotionDetail('${preset.key}')"
-                     title="${promptDisplay}">
-                    ${promptDisplay.substring(0, 60)}...
+                     title="${motionHtml(promptDisplay)}">
+                    ${motionHtml(promptDisplay.substring(0, 60))}...
                 </div>
                 <div class="moti-right">
                     ${previewBtn}
                     <label class="moti-toggle">
                         <input type="checkbox" ${isEnabled ? 'checked' : ''} 
                                onchange="toggleMotionEnabled('${preset.key}', this.checked)">
-                        <span>启用</span>
+                        <span>${adminLabel("启用", "Enabled")}</span>
                     </label>
                     <button class="moti-expand ${config.expanded ? 'active' : ''}" 
                             onclick="toggleMotionDetail('${preset.key}')">
-                        ${config.expanded ? '收起' : '展开'}
+                        ${config.expanded ? adminText("收起", "Collapse") : adminText("展开", "Expand")}
                     </button>
                 </div>
             </div>
             
             <div class="moti-detail ${config.expanded ? 'show' : ''}" id="detail-${preset.key}">
-                <label>📝 AI 提示词（可修改）</label>
+                <label>📝 ${adminLabel("AI 提示词（可修改）", "AI prompt (editable)")}</label>
                 <textarea class="prompt-textarea" id="prompt-${preset.key}" rows="3"
-                    placeholder="输入动作描述..."
-                    onchange="updateMotionPrompt('${preset.key}', this.value)">${promptDisplay}</textarea>
+                    placeholder="${adminText("输入动作描述...", "Describe the motion…")}"
+                    onchange="updateMotionPrompt('${preset.key}', this.value)">${motionHtml(promptDisplay)}</textarea>
                 <div class="prompt-footer">
                     <span class="char-count"><span id="count-${preset.key}">${promptDisplay.length}</span> / 500</span>
                     <div class="prompt-actions">
                         <button class="btn btn-secondary btn-small" onclick="resetMotionPrompt('${preset.key}')">
-                            ↩️ 恢复默认
+                            ↩️ ${adminText("恢复默认", "Restore default")}
                         </button>
                     </div>
                 </div>
                 
                 <div class="moti-params">
                     <div class="param-group">
-                        <label>⏱️ 时长</label>
+                        <label>⏱️ ${adminLabel("时长", "Duration")}</label>
                         <input type="range" min="0.5" max="12" step="0.5" 
                                value="${config.duration || preset.defaultDuration}"
                                id="duration-${preset.key}"
@@ -650,18 +657,18 @@ function renderMotionItem(preset) {
                         <span class="val" id="durval-${preset.key}">${config.duration || preset.defaultDuration}s</span>
                     </div>
                     <div class="param-group">
-                        <label>💪 强度</label>
+                        <label>💪 ${adminLabel("强度", "Intensity")}</label>
                         <select id="intensity-${preset.key}" onchange="updateMotionIntensity('${preset.key}', this.value)">
-                            <option value="weak" ${config.intensity === 'weak' ? 'selected' : ''}>弱</option>
-                            <option value="medium" ${config.intensity === 'medium' ? 'selected' : ''}>中</option>
-                            <option value="strong" ${config.intensity === 'strong' ? 'selected' : ''}>强</option>
-                            <option value="extreme" ${config.intensity === 'extreme' ? 'selected' : ''}>极强</option>
+                            <option value="weak" ${config.intensity === 'weak' ? 'selected' : ''}>${adminText("弱", "Low")}</option>
+                            <option value="medium" ${config.intensity === 'medium' ? 'selected' : ''}>${adminText("中", "Medium")}</option>
+                            <option value="strong" ${config.intensity === 'strong' ? 'selected' : ''}>${adminText("强", "High")}</option>
+                            <option value="extreme" ${config.intensity === 'extreme' ? 'selected' : ''}>${adminText("极强", "Extreme")}</option>
                         </select>
                     </div>
                 </div>
                 
                 <div class="template-chips">
-                    <label>💡 快捷模板（点击应用）</label>
+                    <label>💡 ${adminLabel("快捷模板（点击应用）", "Quick presets (click to apply)")}</label>
                     ${preset.templates.map((t, i) => `
                         <button class="chip" onclick="applyTemplate('${preset.key}', ${i})">
                             ${t.name}
@@ -690,7 +697,7 @@ function toggleMotionDetail(key) {
         detail.classList.toggle('show', config.expanded);
     }
     if (btn) {
-        btn.textContent = config.expanded ? '收起' : '展开';
+        btn.textContent = config.expanded ? adminText("收起", "Collapse") : adminText("展开", "Expand");
         btn.classList.toggle('active', config.expanded);
     }
 }
@@ -839,7 +846,7 @@ function applyTemplate(key, templateIndex) {
     }
     
     updateMotionBadge(key);
-    showToast('已应用模板: ' + template.name);
+    showToast((adminText("已应用模板:", "Preset applied: ") + ' ') + template.name);
 }
 
 /**
@@ -860,9 +867,9 @@ function updateMotionBadge(key) {
     let badgeHtml = '';
     
     if (config.status === 'done') {
-        badgeHtml = '<span class="moti-badge done">✅ 已生成</span>';
+        badgeHtml = ('<span class="moti-badge done">✅ ' + adminLabel("已生成", "Generated") + '</span>');
     } else if (config.prompt !== preset.defaultPrompt) {
-        badgeHtml = '<span class="moti-badge modified">✏️ 已修改</span>';
+        badgeHtml = ('<span class="moti-badge modified">✏️ ' + adminLabel("已修改", "Edited") + '</span>');
     }
     
     leftDiv.insertAdjacentHTML('beforeend', badgeHtml);
@@ -872,7 +879,7 @@ function updateMotionBadge(key) {
  * 恢复所有动作为默认
  */
 function resetAllPrompts() {
-    if (!confirm('确定要恢复所有动作为默认提示词吗？')) return;
+    if (!confirm(adminText("确定要恢复所有动作为默认提示词吗？", "Reset all prompts to their defaults?"))) return;
     
     MOTION_PRESETS.forEach(preset => {
         const config = AppState.motionConfigs[preset.key];
@@ -886,7 +893,7 @@ function resetAllPrompts() {
     
     renderMotionCategories();
     updateStats();
-    showToast('已恢复所有默认设置');
+    showToast(adminText("已恢复所有默认设置", "Defaults restored"));
 }
 
 /**
@@ -939,13 +946,13 @@ function updateStats() {
  */
 async function startBatchGenerate() {
     if (!AppState.currentCharacter) {
-        showToast('请先选择一个角色', 'error');
+        showToast(adminText("请先选择一个角色", "Select a character first."), 'error');
         return;
     }
     
     // 检查是否有T-Pose文件
     if (!AppState.currentCharacter.glbUrl && !AppState.currentCharacter.fbxUrl) {
-        showToast('请先上传模型文件', 'error');
+        showToast(adminText("请先上传模型文件", "Upload a model first."), 'error');
         return;
     }
     
@@ -965,7 +972,7 @@ async function startBatchGenerate() {
     });
     
     if (queue.length === 0) {
-        showToast('没有需要生成的动作', 'error');
+        showToast(adminText("没有需要生成的动作", "No motions to generate"), 'error');
         return;
     }
     
@@ -987,10 +994,10 @@ function showGenPanel(queue) {
     panel.classList.add('show');
     
     // 初始化面板
-    document.getElementById('gen-progress-text').textContent = `0 / ${queue.length} 完成`;
+    document.getElementById('gen-progress-text').textContent = `0 / ${queue.length} ${adminText("完成", " complete")}`;
     document.getElementById('gen-progress-bar').style.width = '0%';
-    document.getElementById('gen-current-name').textContent = '准备开始...';
-    document.getElementById('gen-current-detail').textContent = '等待中';
+    document.getElementById('gen-current-name').textContent = adminText("准备开始...", "Preparing…");
+    document.getElementById('gen-current-detail').textContent = adminText("等待中", "Waiting");
     
     // 渲染队列
     const listEl = document.getElementById('gen-completed-list');
@@ -998,7 +1005,7 @@ function showGenPanel(queue) {
         <div class="gen-item" id="gen-item-${q.key}">
             <div class="emoji">${q.emoji}</div>
             <div class="name">${q.displayName}</div>
-            <div class="time" id="gen-time-${q.key}">等待</div>
+            <div class="time" id="gen-time-${q.key}">${adminText("等待", "Queued")}</div>
         </div>
     `).join('');
     
@@ -1031,7 +1038,7 @@ async function runBatchGenerate(queue) {
         
         // 更新当前状态
         document.getElementById('gen-current-name').textContent = `${item.emoji} ${item.displayName}`;
-        document.getElementById('gen-current-detail').textContent = '正在生成...';
+        document.getElementById('gen-current-detail').textContent = adminText("正在生成...", "Generating…");
         
         // 更新队列项状态
         const itemEl = document.getElementById('gen-item-' + item.key);
@@ -1082,13 +1089,13 @@ async function runBatchGenerate(queue) {
                 itemEl.classList.remove('current');
                 itemEl.classList.add('error');
             }
-            document.getElementById('gen-time-' + item.key).textContent = '失败';
+            document.getElementById('gen-time-' + item.key).textContent = adminText("失败", "Failed");
         }
         
         // 更新进度
         const progress = Math.round(((i + 1) / total) * 100);
         document.getElementById('gen-progress-text').textContent = 
-            `${completed + failed} / ${total} 完成 ${failed > 0 ? '(' + failed + '失败)' : ''}`;
+            `${completed + failed} / ${total} ${adminText("完成", " complete")} ${failed > 0 ? '(' + failed + adminText("失败)", " failed)") : ''}`;
         document.getElementById('gen-progress-bar').style.width = progress + '%';
         
         // 更新配置面板
@@ -1106,9 +1113,9 @@ async function runBatchGenerate(queue) {
     
     // 全部完成
     AppState.isGenerating = false;
-    document.getElementById('gen-current-name').textContent = '🎉 全部完成!';
+    document.getElementById('gen-current-name').textContent = ('🎉 ' + adminText("全部完成!", "All done!"));
     document.getElementById('gen-current-detail').textContent = 
-        `成功 ${completed} 个${failed > 0 ? '，失败 ' + failed + ' 个' : ''}`;
+        `${adminText("成功", "Successful")} ${completed} ${adminText("个", " items")}${failed > 0 ? (adminText("，失败", ", failed") + ' ') + failed + (' ' + adminText("个", " items")) : ''}`;
     
     document.getElementById('btn-pause-gen').style.display = 'none';
     document.getElementById('btn-finish-gen').style.display = 'inline-flex';
@@ -1135,7 +1142,7 @@ async function generateMotion(item) {
     
     if (!res.ok) {
         const err = await res.json();
-        throw new Error(err.message || '生成失败');
+        throw new Error(err.message || adminText("生成失败", "Generation failed"));
     }
     
     return await res.json();
@@ -1226,11 +1233,11 @@ function togglePauseGen() {
     
     const btn = document.getElementById('btn-pause-gen');
     if (AppState.isPaused) {
-        btn.innerHTML = '▶ 继续';
-        document.getElementById('gen-current-detail').textContent = '已暂停';
+        btn.innerHTML = ('▶ ' + adminText("继续", "Resume"));
+        document.getElementById('gen-current-detail').textContent = adminText("已暂停", "Paused");
     } else {
-        btn.innerHTML = '⏸ 暂停';
-        document.getElementById('gen-current-detail').textContent = '继续生成...';
+        btn.innerHTML = ('⏸ ' + adminText("暂停", "Pause"));
+        document.getElementById('gen-current-detail').textContent = adminText("继续生成...", "Resuming…");
     }
 }
 
@@ -1238,13 +1245,13 @@ function togglePauseGen() {
  * 取消批量生成
  */
 function cancelBatchGen() {
-    if (!confirm('确定要取消剩余的生成任务吗？')) return;
+    if (!confirm(adminText("确定要取消剩余的生成任务吗？", "Cancel the remaining jobs?"))) return;
     
     AppState.isGenerating = false;
     AppState.isPaused = false;
     
     document.getElementById('gen-panel').classList.remove('show');
-    showToast('已取消批量生成');
+    showToast(adminText("已取消批量生成", "Batch cancelled"));
 }
 
 /**
@@ -1252,7 +1259,7 @@ function cancelBatchGen() {
  */
 function finishBatchGen() {
     document.getElementById('gen-panel').classList.remove('show');
-    showToast('动作生成完成!', 'success');
+    showToast(adminText("动作生成完成!", "Motions generated!"), 'success');
 }
 
 // ===== 设置 =====
@@ -1290,7 +1297,7 @@ function saveSettings() {
     
     localStorage.setItem('ai-factory-settings', JSON.stringify(AppState.settings));
     
-    showToast('设置已保存', 'success');
+    showToast(adminText("设置已保存", "Settings saved"), 'success');
 }
 
 // ===== 工具函数 =====
@@ -1374,24 +1381,24 @@ async function previewMotion(motionKey) {
     const preset = getMotionPreset(motionKey);
     
     if (!config || !preset) {
-        showToast('动作配置不存在', 'error');
+        showToast(adminText("动作配置不存在", "Motion settings unavailable"), 'error');
         return;
     }
     
     if (!config.animUrl) {
-        showToast('该动作尚未生成，请先生成', 'error');
+        showToast(adminText("该动作尚未生成，请先生成", "Generate this motion first."), 'error');
         return;
     }
     
-    showToast('正在加载动作预览...');
+    showToast(adminText("正在加载动作预览...", "Loading preview…"));
     
     // 调用播放器的动作加载功能
     if (window.AIFactoryPlayer) {
         await window.AIFactoryPlayer.loadMotionAnimation(config.animUrl, motionKey);
         window.AIFactoryPlayer.playAnimation();
-        showToast('正在预览: ' + preset.displayName, 'success');
+        showToast((adminText("正在预览:", "Previewing: ") + ' ') + preset.displayName, 'success');
     } else {
-        showToast('播放器未初始化', 'error');
+        showToast(adminText("播放器未初始化", "Player not initialized"), 'error');
     }
 }
 
@@ -1403,23 +1410,23 @@ async function generateAndPreviewMotion(motionKey) {
     const preset = getMotionPreset(motionKey);
     
     if (!config || !preset) {
-        showToast('动作配置不存在', 'error');
+        showToast(adminText("动作配置不存在", "Motion settings unavailable"), 'error');
         return;
     }
     
     if (!AppState.currentCharacter) {
-        showToast('请先选择一个角色', 'error');
+        showToast(adminText("请先选择一个角色", "Select a character first."), 'error');
         return;
     }
     
     // 检查是否有模型
     const modelUrl = AppState.currentCharacter.glbUrl || AppState.currentCharacter.fbxUrl;
     if (!modelUrl) {
-        showToast('当前角色没有模型文件', 'error');
+        showToast(adminText("当前角色没有模型文件", "No model for this character"), 'error');
         return;
     }
     
-    showToast('正在生成动作: ' + preset.displayName + '...');
+    showToast((adminText("正在生成动作:", "Generating: ") + ' ') + preset.displayName + '...');
     
     try {
         // 调用生成API
@@ -1437,7 +1444,7 @@ async function generateAndPreviewMotion(motionKey) {
         
         if (!result.ok) {
             const err = await result.json();
-            throw new Error(err.message || '生成失败');
+            throw new Error(err.message || adminText("生成失败", "Generation failed"));
         }
         
         const data = await result.json();
@@ -1450,7 +1457,7 @@ async function generateAndPreviewMotion(motionKey) {
         renderMotionCategories();
         updateStats();
         
-        showToast('生成成功，正在预览...');
+        showToast(adminText("生成成功，正在预览...", "Generated. Opening preview…"));
         
         // 播放预览
         if (window.AIFactoryPlayer && data.animUrl) {
@@ -1463,6 +1470,93 @@ async function generateAndPreviewMotion(motionKey) {
         config.status = 'error';
         config.error = err.message;
         renderMotionCategories();
-        showToast('生成失败: ' + err.message, 'error');
+        showToast((adminText("生成失败:", "Generation failed: ") + ' ') + err.message, 'error');
     }
 }
+
+// Display-only localization. Prompts and file names are editable source data.
+function motionHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[ch]);
+}
+
+function localizeModelSource() {
+    const selector = window.PlatformSelector;
+    if (!selector || !selector._containerId) return;
+    const select = document.getElementById(selector._selectId);
+    if (!select || window.i18n.getCurrentLocale() !== 'en-US') return;
+    const labels = {
+        blender: 'Blender (custom rig)', hunyuan3d: 'Hunyuan3D (Tencent)',
+        manual: 'Manual configuration'
+    };
+    const descriptions = {
+        mixamo: 'GLB or FBX exported from Adobe Mixamo with a T-pose rig.',
+        rpm: 'Ready Player Me model in A-pose, using meters.',
+        vroid: 'VRoid Studio model with a J_Bip_ skeleton.',
+        blender: 'Model rigged in Blender with custom bone names.',
+        hunyuan3d: 'Generated by Tencent Hunyuan3D.',
+        tripo: 'Generated by Tripo AI.', makehuman: 'Generated by MakeHuman.',
+        manual: 'Configure the bone mapping manually without a preset.'
+    };
+    for (const option of select.options) {
+        if (labels[option.value]) option.textContent = labels[option.value];
+    }
+    const description = document.getElementById(selector._infoId + '-desc');
+    const name = document.getElementById(selector._infoId + '-name');
+    if (description && descriptions[select.value]) description.textContent = descriptions[select.value];
+    if (name && labels[select.value]) name.textContent = labels[select.value];
+}
+
+function syncMotionLanguage() {
+    const byId = id => document.getElementById(id);
+    const language = byId('factory-language');
+    if (!language) return;
+    language.value = window.i18n.getCurrentLocale();
+    const char = AppState.currentCharacter;
+    byId('preview-char-name').textContent = char ? displayTemplateName(char) : adminText('未选择角色', 'No character selected');
+    const counts = char?.motionCount || {done: 0, total: 0};
+    byId('preview-char-motions').textContent = counts.done + '/' + counts.total + adminText(' 动作已完成', ' motions complete');
+    byId('create-char-name').placeholder = adminText('输入模板名称', 'Enter a template name');
+    byId('create-glb-text').textContent = createGlbFile
+        ? adminText('已选择: ', 'Selected: ') + createGlbFile.name
+        : adminText('拖拽或点击上传 GLB 模型', 'Drop a GLB file here or click to upload');
+    if (!byId('btn-create-char').disabled) byId('btn-create-char').textContent = adminText('✅ 创建模板', '✅ Create template');
+    if (window.PlatformSelector?._containerId) {
+        window.PlatformSelector.reRender();
+        localizeModelSource();
+    }
+    if (AppState.characters.length) renderCharacterList();
+
+    // Keep the same inputs, caret, slider values, selection, and current animation.
+    for (const [key, category] of Object.entries(MOTION_CATEGORIES)) {
+        const title = byId('cat-' + key)?.querySelector('.cat-title');
+        if (title) title.textContent = category.title;
+    }
+    for (const preset of MOTION_PRESETS) {
+        const row = byId('moti-' + preset.key);
+        if (!row) continue;
+        const config = AppState.motionConfigs[preset.key] || {};
+        row.querySelector('.moti-name').textContent = preset.displayName;
+        row.querySelector('.moti-expand').textContent = config.expanded ? adminText('收起', 'Collapse') : adminText('展开', 'Expand');
+        row.querySelector('.moti-preview').title = config.animUrl && config.status === 'done'
+            ? adminText('预览动作', 'Preview motion') : adminText('生成并预览', 'Generate and preview');
+        row.querySelector('.prompt-textarea').placeholder = adminText('输入动作描述...', 'Describe the motion…');
+        row.querySelector('.prompt-actions button').textContent = adminText('↩️ 恢复默认', '↩️ Restore default');
+        row.querySelectorAll('.chip').forEach((chip, i) => { chip.textContent = preset.templates[i].name; });
+        const levels = [adminText('弱', 'Low'), adminText('中', 'Medium'), adminText('强', 'High'), adminText('极强', 'Extreme')];
+        row.querySelectorAll('.param-group option').forEach((option, i) => { option.textContent = levels[i]; });
+    }
+}
+
+window.addEventListener('genesis:locale', syncMotionLanguage);
+document.getElementById('factory-language').addEventListener('change', async function () {
+    this.disabled = true;
+    try {
+        const ok = await window.i18n.setLocaleLocal(this.value);
+        if (!ok) showToast(adminText('语言切换失败，请重试', 'Could not switch language. Try again.'), 'error');
+    } finally {
+        this.value = window.i18n.getCurrentLocale();
+        this.disabled = false;
+    }
+});

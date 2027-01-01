@@ -71,17 +71,17 @@
             document.body.removeChild(ta);
             notify(okMsg, 'success');
         } catch (e) {
-            notify('❌ 复制失败', 'error');
+            notify(('❌ ' + adminText("复制失败", "Copy failed")), 'error');
         }
     }
 
     function readClipboard(cb) {
         if (navigator.clipboard && navigator.clipboard.readText) {
             navigator.clipboard.readText().then(cb).catch(function () {
-                notify('⚠️ 无法直接读取剪贴板，请在 X 输入框内按 Ctrl+V 粘贴', 'warning');
+                notify(('⚠️ ' + adminText("无法直接读取剪贴板，请在 X 输入框内按 Ctrl+V 粘贴", "Clipboard unavailable. Paste into X with Ctrl+V.")), 'warning');
             });
         } else {
-            notify('⚠️ 浏览器不支持读取剪贴板，请在 X 输入框内按 Ctrl+V 粘贴', 'warning');
+            notify(('⚠️ ' + adminText("浏览器不支持读取剪贴板，请在 X 输入框内按 Ctrl+V 粘贴", "Clipboard unavailable. Paste into X with Ctrl+V.")), 'warning');
         }
     }
 
@@ -127,13 +127,13 @@
                 confirmBtn.addEventListener('click', function () {
                     if (!pending) return;
                     setValues(POS_IDS, [pending.x, pending.y, pending.z]);
-                    notify('✅ 已应用粘贴坐标：' + fmtParsed(pending) + '（记得保存更改）', 'success');
+                    notify(('✅ ' + adminText("已应用粘贴坐标：", "Applied: ")) + fmtParsed(pending) + ('（' + adminText("记得保存更改）", "save your changes）")), 'success');
                     pending = null;
                     confirmBtn.style.display = 'none';
                 });
             }
-            confirmBtn.textContent = '✅ 确认应用 ' + fmtParsed(parsed);
-            confirmBtn.title = '点击后才会把该坐标填入 X/Y/Z 输入框（当前输入框尚未改动）';
+            confirmBtn.textContent = ('✅ ' + adminText("确认应用", "Apply") + ' ') + fmtParsed(parsed);
+            confirmBtn.title = adminText("点击后才会把该坐标填入 X/Y/Z 输入框（当前输入框尚未改动）", "Confirm to update the XYZ fields.");
             confirmBtn.style.display = 'block';
         }
 
@@ -156,22 +156,22 @@
         }
 
         // 复制按钮
-        label.appendChild(miniBtn('📋', '复制位置坐标（X:.. Y:.. Z:..）', function () {
+        label.appendChild(miniBtn('📋', adminText("复制位置坐标（X:.. Y:.. Z:..）", "Copy XYZ coordinates"), function () {
             var vals = getValues(POS_IDS);
             var text = 'X:' + (vals[0] || '0') + ' Y:' + (vals[1] || '0') + ' Z:' + (vals[2] || '0');
-            copyText(text, '📋 已复制：' + text);
+            copyText(text, ('📋 ' + adminText("已复制：", "Copied: ")) + text);
         }));
 
         // 粘贴按钮
-        label.appendChild(miniBtn('📥', '从剪贴板粘贴位置坐标（需确认后生效）', function () {
+        label.appendChild(miniBtn('📥', adminText("从剪贴板粘贴位置坐标（需确认后生效）", "Paste position and confirm"), function () {
             readClipboard(function (text) {
                 var parsed = parseCoordText(text);
                 if (!parsed) {
-                    notify('❌ 无法识别坐标："' + String(text).trim().slice(0, 50) + '"，支持格式如 X:1 Y:2 Z:3', 'error');
+                    notify(('❌ ' + adminText("无法识别坐标：", "Invalid coordinates: ") + '"') + String(text).trim().slice(0, 50) + ('"' + adminText("，支持格式如 X:1 Y:2 Z:3", ". Example: X:1 Y:2 Z:3")), 'error');
                     return;
                 }
                 showConfirm(parsed);
-                notify('📥 已识别：' + fmtParsed(parsed) + '，请点击"确认应用"生效', 'info');
+                notify(('📥 ' + adminText("已识别：", "Detected: ")) + fmtParsed(parsed) + (adminText("，请点击", ". Click ") + '"' + adminText("确认应用", "Apply") + '"' + adminText("生效", " to apply")), 'info');
             });
         }));
 
@@ -185,7 +185,7 @@
                 if (parsed) {
                     e.preventDefault();
                     showConfirm(parsed);
-                    notify('📥 已识别：' + fmtParsed(parsed) + '，请点击"确认应用"生效', 'info');
+                    notify(('📥 ' + adminText("已识别：", "Detected: ")) + fmtParsed(parsed) + (adminText("，请点击", ". Click ") + '"' + adminText("确认应用", "Apply") + '"' + adminText("生效", " to apply")), 'info');
                 }
                 // 解析失败不拦截，保留浏览器默认粘贴行为
             });

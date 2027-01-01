@@ -12,6 +12,9 @@
   if (window.__ADMIN_LIGHTING_OFF) return;
   if (window.AdminModelLightingPanel) return;
 
+  // The player page also hosts this admin tool. Older pages may lack adminLocale.js.
+  const adminText = window.adminText || (zh => zh);
+  const adminLabel = window.adminLabel || (zh => escapeHtml(zh));
   var bm = null;
   var float = null;
   var saveTimer = null;
@@ -45,7 +48,7 @@
   // ---------------- 渲染 ----------------
 
   function chipHtml(list, selectedId) {
-    if (!list.length) return '<div class="aml-tip">还没有灯。点上面的按钮，再去点模型表面。</div>';
+    if (!list.length) return '<div class="aml-tip">' + adminLabel('还没有灯。点上面的按钮，再去点模型表面。', 'No lights yet. Click the button above, then click the model surface.') + '</div>';
     var stats = window.ModelLighting && window.ModelLighting.modelLightStats
       ? window.ModelLighting.modelLightStats() : null;
     var activeIds = (stats && stats.activeIds) || [];
@@ -54,7 +57,7 @@
       var l = list[i];
       html += '<div class="aml-chip' + (l.id === selectedId ? ' sel' : '') +
         (activeIds.indexOf(l.id) >= 0 ? ' on' : '') + '" data-id="' + l.id + '">' +
-        '<i></i>灯 ' + (i + 1) + '</div>';
+        '<i></i>' + adminLabel('灯 ', 'Light ') + (i + 1) + '</div>';
     }
     return html + '</div>';
   }
@@ -79,7 +82,7 @@
       if (activeIds.indexOf(list[i].id) >= 0) myActive++;
     }
     var slotMax = window.ModelLighting ? (window.ModelLighting.MODEL_REAL_LIGHT_SLOTS || 2) : 2;
-    float.setHead(list.length + ' 盏 · 本模型照明 ' + myActive + '/' + slotMax);
+    float.setHead(lightCount(list.length) + adminText(' · 本模型照明 ', ' · Active ') + myActive + '/' + slotMax);
   }
 
   function escapeHtml(text) {
@@ -94,10 +97,10 @@
     var html = '<div class="aml-chips">';
     for (var i = 0; i < list.length; i++) {
       var s = list[i];
-      var name = s.meshName ? s.meshName.slice(0, 10) : ('部件' + (i + 1));
+      var name = s.meshName ? escapeHtml(s.meshName.slice(0, 10)) : adminLabel('部件', 'Part ') + (i + 1);
       html += '<div class="aml-chip' + (cur && cur.id === s.id ? ' sel' : '') +
         (s.enabled ? ' on' : '') + '" data-sid="' + s.id + '">' +
-        '<i></i>' + escapeHtml(name) + '</div>';
+        '<i></i>' + name + '</div>';
     }
     return html + '</div>';
   }
@@ -108,31 +111,31 @@
     if (!sp) return '';
     var all = sp.listSurfaces();
     var cur = sp.getTarget();
-    var html = '<div class="aml-sec">部件发光 ' +
-      '<span style="font-size:9px;opacity:.6">共 ' + all.length + ' 个</span></div>';
+    var html = '<div class="aml-sec">' + adminLabel('部件发光', 'Part emission') + ' ' +
+      '<span style="font-size:9px;opacity:.6">' + adminLabel('共 ' + all.length + ' 个', all.length + ' total') + '</span></div>';
     html += surfaceChipsHtml(sp.recentSurfaces(8), cur);
     html += '<button class="aml-btn warm" data-act="surface-pick" style="margin-top:6px">' +
-      (sp.isPicking() ? '✕ 取消选部件' : '+ 点模型上的部件（新建或切换）') + '</button>';
+      (sp.isPicking() ? adminLabel('✕ 取消选部件', '✕ Cancel selection') : adminLabel('+ 点模型上的部件（新建或切换）', '+ Pick a part to add or edit emission')) + '</button>';
 
     if (sp.isPicking()) {
-      return html + '<div class="aml-tip">点已有发光参数的部件 = 切过去调；点没配过的 = 新建一条；<b>Esc</b> 取消</div>';
+      return html + '<div class="aml-tip">' + adminLabel('点已有发光参数的部件即可调整，点其他部件可新增发光。按 Esc 取消。', 'Pick a part to adjust or add emission. Press Esc to cancel.') + '</div>';
     }
     if (!cur) return html;
-    html += '<div class="aml-row"><span>' + escapeHtml(cur.meshName || '未命名部件') + '</span>' +
+    html += '<div class="aml-row"><span>' + (cur.meshName ? escapeHtml(cur.meshName) : adminLabel('未命名部件', 'Unnamed part')) + '</span>' +
       '<span style="font-size:9px;opacity:.6;max-width:110px;overflow:hidden;text-overflow:ellipsis">' +
       escapeHtml(cur.materialName || '') + '</span></div>';
-    html += '<div class="aml-row"><span>启用</span><input type="checkbox" data-sfield="enabled"' +
+    html += '<div class="aml-row"><span>' + adminLabel('启用', 'Enabled') + '</span><input type="checkbox" data-sfield="enabled"' +
       (cur.enabled ? ' checked' : '') + '></div>';
-    html += '<div class="aml-row"><span>颜色</span><input type="color" data-sfield="color" value="' + cur.color + '"></div>';
-    html += '<div class="aml-row"><span>强度</span><output id="aml-o-sintensity">' +
+    html += '<div class="aml-row"><span>' + adminLabel('颜色', 'Color') + '</span><input type="color" data-sfield="color" value="' + cur.color + '"></div>';
+    html += '<div class="aml-row"><span>' + adminLabel('强度', 'Intensity') + '</span><output id="aml-o-sintensity">' +
       Number(cur.intensity).toFixed(2) + '</output></div>' +
       '<input type="range" data-sfield="intensity" min="0" max="5" step="0.05" value="' + cur.intensity + '">';
-    html += '<div class="aml-row"><span>范围</span><select data-sfield="scope">' +
-      '<option value="mesh"' + (cur.scope !== 'material' ? ' selected' : '') + '>只这个部件</option>' +
-      '<option value="material"' + (cur.scope === 'material' ? ' selected' : '') + '>同材质全部</option></select></div>';
-    html += '<div class="aml-row"><span>用贴图发光</span><input type="checkbox" data-sfield="useMap"' +
+    html += '<div class="aml-row"><span>' + adminLabel('范围', 'Scope') + '</span><select data-sfield="scope">' +
+      '<option value="mesh"' + (cur.scope !== 'material' ? ' selected' : '') + ' data-admin-zh="只这个部件" data-admin-en="This part only">' + adminText('只这个部件', 'This part only') + '</option>' +
+      '<option value="material"' + (cur.scope === 'material' ? ' selected' : '') + ' data-admin-zh="同材质全部" data-admin-en="All parts with this material">' + adminText('同材质全部', 'All parts with this material') + '</option></select></div>';
+    html += '<div class="aml-row"><span>' + adminLabel('用贴图发光', 'Use texture for emission') + '</span><input type="checkbox" data-sfield="useMap"' +
       (cur.useMap !== false ? ' checked' : '') + '></div>';
-    html += '<button class="aml-btn red" data-act="surface-remove" style="width:100%;margin-top:6px">移除这个部件的发光</button>';
+    html += '<button class="aml-btn red" data-act="surface-remove" style="width:100%;margin-top:6px">' + adminLabel('移除这个部件的发光', 'Remove emission from this part') + '</button>';
     return html;
   }
 
@@ -146,24 +149,23 @@
     var pd = window.AdminModelPartDelete;
     if (!pd) return '';
     var items = pd.list();
-    var html = '<div class="aml-sec">部件删除 ' +
-      '<span style="font-size:9px;opacity:.6">已隐藏 ' + items.length + ' 个</span></div>';
+    var html = '<div class="aml-sec">' + adminLabel('部件删除', 'Delete parts') + ' ' +
+      '<span style="font-size:9px;opacity:.6">' + adminLabel('已隐藏 ' + items.length + ' 个', items.length + ' hidden') + '</span></div>';
     html += '<button class="aml-btn ' + (pd.isActive() ? 'red' : 'warm') + '" data-act="part-del-mode">' +
-      (pd.isActive() ? '✕ 退出删除模式' : '🗑 点模型上的部件删除') + '</button>';
+      (pd.isActive() ? adminLabel('✕ 退出删除模式', '✕ Exit delete mode') : adminLabel('🗑 点模型上的部件删除', '🗑 Click a part to delete')) + '</button>';
     if (pd.isActive()) {
-      html += '<div class="aml-tip">点哪个部件就隐藏哪个，<b>立即生效</b>并自动保存；<b>Esc</b> 退出</div>';
+      html += '<div class="aml-tip">' + adminLabel('点击部件立即隐藏并自动保存，按 Esc 退出。', 'Click a part to hide it and save immediately. Press Esc to exit.') + '</div>';
     }
     if (items.length) {
       html += '<div class="aml-chips">';
       for (var i = 0; i < items.length; i++) {
         html += '<span class="aml-chip" data-hpath="' + escapeHtml(items[i].path) +
-          '" title="点一下恢复">' + escapeHtml(items[i].label || items[i].path) + ' ↩</span>';
+          '" title="' + adminText('点一下恢复', 'Click to restore') + '">' + escapeHtml(items[i].label || items[i].path) + ' ↩</span>';
       }
       html += '</div>';
-      html += '<button class="aml-btn" data-act="part-del-restore-all">↩ 恢复全部（' + items.length + '）</button>';
+      html += '<button class="aml-btn" data-act="part-del-restore-all">' + adminLabel('↩ 恢复全部（' + items.length + '）', '↩ Restore all (' + items.length + ')') + '</button>';
     }
-    html += '<div class="aml-tip">只影响显示，不改模型文件。<b>碰撞要刷新页面（F5）后才会跟着消失</b>：' +
-      '碰撞是加载时按模型几何建的，编辑期只摘显示。</div>';
+    html += '<div class="aml-tip">' + adminLabel('只影响显示，不改模型文件。刷新页面（F5）后才会移除碰撞，因为碰撞体在加载时生成。', 'The model file stays unchanged. Reload (F5) to remove collisions, which are calculated when the model loads.') + '</div>';
     return html;
   }
 
@@ -201,21 +203,21 @@
 
   function wholeBlockHtml() {
     var v = wholeValues();
-    var html = '<div class="aml-sec">整体调亮 ' +
-      '<span style="font-size:9px;opacity:.6">整模型自发光</span></div>';
+    var html = '<div class="aml-sec">' + adminLabel('整体调亮', 'Brightness') + ' ' +
+      '<span style="font-size:9px;opacity:.6">' + adminLabel('整模型自发光', 'Whole-model emission') + '</span></div>';
     // 总开关：默认关。关着不碰材质、不写 custom_config，模型照常参与实例合批
-    html += '<div class="aml-row"><span>启用</span><input type="checkbox" data-mfield="emissiveEnabled"' +
+    html += '<div class="aml-row"><span>' + adminLabel('启用', 'Enabled') + '</span><input type="checkbox" data-mfield="emissiveEnabled"' +
       (v.on ? ' checked' : '') + '></div>';
     if (!v.on) {
-      return html + '<div class="aml-tip">关着时不改模型材质，也不影响合批。打开后再调亮度。</div>';
+      return html + '<div class="aml-tip">' + adminLabel('关着时不改模型材质，也不影响合批。打开后再调亮度。', 'Turn on to adjust brightness. When off, materials and batching are unchanged.') + '</div>';
     }
-    html += '<div class="aml-row"><span>自发光强度</span><output id="aml-o-wintensity">' +
+    html += '<div class="aml-row"><span>' + adminLabel('自发光强度', 'Emission intensity') + '</span><output id="aml-o-wintensity">' +
       v.intensity.toFixed(2) + '</output></div>';
     html += '<input type="range" data-mfield="emissiveIntensity" min="0" max="3" step="0.05" value="' + v.intensity + '">';
-    html += '<div class="aml-row"><span>用自身贴图发光</span><input type="checkbox" data-mfield="emissiveUseMap"' +
+    html += '<div class="aml-row"><span>' + adminLabel('用自身贴图发光', 'Use model texture') + '</span><input type="checkbox" data-mfield="emissiveUseMap"' +
       (v.useMap ? ' checked' : '') + '></div>';
-    html += '<div class="aml-row"><span>颜色</span><input type="color" data-mfield="emissive" value="' + v.color + '"></div>';
-    html += '<div class="aml-tip">建议 0.2~0.8；超过 1.2 容易发白。已单独设过发光的部件不受影响。</div>';
+    html += '<div class="aml-row"><span>' + adminLabel('颜色', 'Color') + '</span><input type="color" data-mfield="emissive" value="' + v.color + '"></div>';
+    html += '<div class="aml-tip">' + adminLabel('建议 0.2~0.8；超过 1.2 容易发白。已单独设过发光的部件不受影响。', 'Try 0.2–0.8. Values above 1.2 may wash out colors. Parts with separate emission settings are unaffected.') + '</div>';
     return html;
   }
 
@@ -337,50 +339,50 @@
     updateHead();
 
     var html = '<button class="aml-btn warm" data-act="place">' +
-      (t.isPlacing() ? '✕ 取消放灯' : '+ 在模型上点选位置放灯') + '</button>';
-    if (t.isPlacing()) html += '<div class="aml-tip">点模型表面 → 该部位立刻发光；<b>Esc</b> 取消</div>';
+      (t.isPlacing() ? adminLabel('✕ 取消放灯', '✕ Cancel placement') : adminLabel('+ 在模型上点选位置放灯', '+ Click the model to place a light')) + '</button>';
+    if (t.isPlacing()) html += '<div class="aml-tip">' + adminLabel('点击模型表面即可发光，按 Esc 取消。', 'Click the surface to light it up. Press Esc to cancel.') + '</div>';
     html += chipHtml(list, t.getSelectedId());
     if (list.length) {
-      html += '<div class="aml-tip" style="margin-top:2px">淡蓝圈 = 灯在模型内部（被挡住但仍照亮）</div>';
+      html += '<div class="aml-tip" style="margin-top:2px">' + adminLabel('淡蓝圈 = 灯在模型内部（被挡住但仍照亮）', 'A light blue ring marks a light inside the model. It still illuminates the scene.') + '</div>';
     }
 
     if (l) {
       var s = l.surface || {};
-      html += '<div class="aml-sec">灯参数</div>';
-      html += '<div class="aml-row"><span>颜色</span><input type="color" data-field="color" value="' + l.color + '"></div>';
-      html += rangeHtml('亮度', 'intensity', l.intensity, 0, 200, 0.5, '');
-      html += rangeHtml('范围', 'distance', l.distance, 0.5, 100, 0.5, ' m');
-      html += '<div class="aml-row"><span>启用照明</span><input type="checkbox" data-field="enabled"' +
+      html += '<div class="aml-sec">' + adminLabel('灯参数', 'Light settings') + '</div>';
+      html += '<div class="aml-row"><span>' + adminLabel('颜色', 'Color') + '</span><input type="color" data-field="color" value="' + l.color + '"></div>';
+      html += rangeHtml(adminLabel('亮度', 'Brightness'), 'intensity', l.intensity, 0, 200, 0.5, '');
+      html += rangeHtml(adminLabel('范围', 'Range'), 'distance', l.distance, 0.5, 100, 0.5, ' m');
+      html += '<div class="aml-row"><span>' + adminLabel('启用照明', 'Enable lighting') + '</span><input type="checkbox" data-field="enabled"' +
         (l.enabled ? ' checked' : '') + '></div>';
-      html += '<div class="aml-row"><span>光晕（合批）</span><input type="checkbox" data-field="halo"' +
+      html += '<div class="aml-row"><span>' + adminLabel('光晕（合批）', 'Halo (batched)') + '</span><input type="checkbox" data-field="halo"' +
         (l.halo ? ' checked' : '') + '></div>';
-      html += rangeHtml('光晕大小', 'haloSize', l.haloSize, 0.2, 3, 0.1, '');
+      html += rangeHtml(adminLabel('光晕大小', 'Halo size'), 'haloSize', l.haloSize, 0.2, 3, 0.1, '');
       html += '<div style="display:flex;gap:5px;margin-top:8px">' +
-        '<button class="aml-btn green" data-act="save" style="flex:1">保存</button>' +
-        '<button class="aml-btn red" data-act="del" style="flex:1">删除灯光</button></div>';
+        '<button class="aml-btn green" data-act="save" style="flex:1">' + adminLabel('保存', 'Save') + '</button>' +
+        '<button class="aml-btn red" data-act="del" style="flex:1">' + adminLabel('删除灯光', 'Delete light') + '</button></div>';
     }
 
     html += surfaceBlockHtml();
     html += partDeleteBlockHtml();
     html += wholeBlockHtml();
 
-    html += '<div class="aml-sec">调光辅助</div>';
+    html += '<div class="aml-sec">' + adminLabel('调光辅助', 'Lighting preview') + '</div>';
     html += '<div style="display:flex;gap:5px">' +
       '<button class="aml-btn warm" data-act="dim" style="flex:1">' +
-      (dimmed.length ? '恢复环境光' : '压暗环境光') + '</button></div>';
+      (dimmed.length ? adminLabel('恢复环境光', 'Restore ambient light') : adminLabel('压暗环境光', 'Dim ambient light')) + '</button></div>';
     var slotMax = window.ModelLighting ? (window.ModelLighting.MODEL_REAL_LIGHT_SLOTS || 4) : 4;
-    html += '<div class="aml-tip">真实照明全场只有 <b>' + slotMax + ' 盏</b>（选中灯优先占槽），其余只有自发光 + 光晕。</div>';
-    html += '<div id="aml-status">修改后自动保存</div>';
+    html += '<div class="aml-tip">' + adminLabel('全场最多 ' + slotMax + ' 盏灯提供真实照明，选中灯优先。其余只有自发光和光晕。', 'Up to ' + slotMax + ' lights illuminate the scene. Selected lights take priority. Others show only emission and halos.') + '</div>';
+    html += '<div id="aml-status">' + adminLabel('修改后自动保存', 'Changes save automatically') + '</div>';
 
     float.body.innerHTML = html;
   }
 
   // ---------------- 保存 ----------------
 
-  function setStatus(text, bad) {
+  function setStatus(zh, en, bad) {
     var el = document.getElementById('aml-status');
     if (!el) return;
-    el.textContent = text;
+    el.innerHTML = adminLabel(zh, en);
     el.style.color = bad ? '#ff7b7b' : '#7d7d88';
   }
 
@@ -390,7 +392,7 @@
     var e = entryOf();
     if (!e || !e.data) return;
     var id = e.data.id || (bm.selectedObject.userData && bm.selectedObject.userData.worldObjectId);
-    setStatus('正在保存…');
+    setStatus('正在保存…', 'Saving…');
     fetch('/api/world/objects/' + id, {
       method: 'PUT',
       headers: {
@@ -399,18 +401,19 @@
       },
       body: JSON.stringify({ custom_config: e.data.custom_config })
     }).then(function (r) { return r.json(); }).then(function (res) {
-      if (!res || !res.success) throw new Error((res && res.error) || '保存失败');
-      setStatus('已保存 ' + stamp());
+      if (!res || !res.success) throw new Error((res && res.error) || adminText('保存失败', 'Save failed'));
+      var time = stamp();
+      setStatus('已保存 ' + time, 'Saved at ' + time);
     }).catch(function (err) {
-      setStatus('保存失败：' + err.message, true);
-      notify('❌ 灯光保存失败', err.message);
+      setStatus('保存失败：' + err.message, 'Save failed: ' + err.message, true);
+      notify(adminText('❌ 灯光保存失败', '❌ Could not save lighting'), err.message);
     });
   }
 
   function queueSave() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveNow, 500);
-    setStatus('有修改，等待保存…');
+    setStatus('有修改，等待保存…', 'Changes pending…');
   }
 
   // ---------------- 调光辅助 ----------------
@@ -518,7 +521,7 @@
         var pd = window.AdminModelPartDelete;
         if (!pd) return;
         if (pd.isActive()) pd.cancel();
-        else if (pd.begin()) notify('点模型上的部件即可删除', 'Esc 退出');
+        else if (pd.begin()) notify(adminText('点模型上的部件即可删除', 'Click a part to delete it'), adminText('Esc 退出', 'Press Esc to exit'));
         render();
       } else if (name === 'part-del-restore-all') {
         var pd2 = window.AdminModelPartDelete;
@@ -526,7 +529,7 @@
       } else if (name === 'surface-pick') {
         if (!sp) return;
         if (sp.isPicking()) sp.cancel();
-        else if (sp.begin()) notify('点模型上的部件', '点已有=切换，点没配过=新建');
+        else if (sp.begin()) notify(adminText('点模型上的部件', 'Click a part on the model'), adminText('点已有=切换，点没配过=新建', 'Edit a configured part or add emission to a new one'));
         render();
       } else if (name === 'surface-remove') {
         if (sp) sp.removeCurrent();
@@ -535,7 +538,7 @@
         return;
       } else if (name === 'place') {
         if (t.isPlacing()) t.cancelPlace();
-        else if (!t.beginPlace()) notify('⚠️ 请先选中一个上传模型', '');
+        else if (!t.beginPlace()) notify(adminText('⚠️ 请先选中一个上传模型', '⚠️ Select an uploaded model first'), '');
         render();
       } else if (name === 'del') {
         t.deleteSelected();
@@ -545,7 +548,7 @@
         saveNow();
       } else if (name === 'bind') {
         t.beginPlace();
-        notify('点击模型表面', '新建一盏灯并绑定到该部位');
+        notify(adminText('点击模型表面', 'Click the model surface'), adminText('新建一盏灯并绑定到该部位', 'Attach a new light to this part'));
         render();
       } else if (name === 'dim') {
         toggleDim();
@@ -586,13 +589,30 @@
 
   // ---------------- 生命周期 ----------------
 
+  function lightCount(n) {
+    return n + adminText(' 盏', n === 1 ? ' light' : ' lights');
+  }
+
+  // Update the surrounding float without replacing inputs or interrupting a drag.
+  function translateFloat() {
+    if (!float) return;
+    var title = float.el.querySelector('#aml-head .t');
+    if (title) title.textContent = adminText('模型灯光', 'Model lights');
+    var count = document.getElementById('aml-entry-count');
+    if (count) count.textContent = lightCount(T().getLights().length);
+    float.body.querySelectorAll('[data-hpath]').forEach(function (chip) {
+      chip.title = adminText('点一下恢复', 'Click to restore');
+    });
+    updateHead();
+  }
+
   function createEntry() {
     var host = document.getElementById('selected-object-info');
     if (!host) return false;
     var btn = document.createElement('button');
     btn.id = 'aml-entry';
     btn.type = 'button';
-    btn.innerHTML = '<span>💡</span><span>模型灯光</span><span class="c" id="aml-entry-count">0 盏</span>';
+    btn.innerHTML = '<span>💡</span><span>' + adminLabel('模型灯光', 'Model lights') + '</span><span class="c" id="aml-entry-count">' + lightCount(0) + '</span>';
     btn.addEventListener('click', function () {
       float.open();
       render();
@@ -619,7 +639,7 @@
     // 【2026-11-05】有灯才用高亮实心态；0 盏降级为低调描边，避免空模型也抢视线
     btn.classList.toggle('empty', count === 0);
     var c = document.getElementById('aml-entry-count');
-    if (c) c.textContent = count + ' 盏';
+    if (c) c.textContent = lightCount(count);
     float.setCount(count);
     if (float.isOpen() && !suppressRender) render();
   }
@@ -629,6 +649,7 @@
     var btn = document.getElementById('aml-entry');
     if (btn && btn.parentNode) btn.parentNode.removeChild(btn);
     if (float) { float.destroy(); float = null; }
+    window.removeEventListener('genesis:locale', translateFloat);
     mounted = false;
   }
 
@@ -669,6 +690,8 @@
     }
     mounted = true;
     sync();
+    translateFloat();
+    window.addEventListener('genesis:locale', translateFloat);
     // 灯槽每 250ms 重排，标题里的占槽数要跟着刷新
     setInterval(function () {
       if (!mounted || !float || !float.isOpen()) return;

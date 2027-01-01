@@ -47,7 +47,8 @@ router.post('/tasks/:id/claim', async (req, res) => {
 // POST /tasks/evaluate { actorType, actorId } —— 事件驱动评估（区域/聊天事件也可自动触发）
 router.post('/tasks/evaluate', async (req, res) => {
   try {
-    const r = await taskService.evaluateForActor({ actorType: req.body.actorType, actorId: req.body.actorId });
+    // 仅保留管理员对旧引擎已代领任务的手动评估，玩法设置的地点任务不走此入口。
+    const r = await taskService.evaluateForActor({ actorType: req.body.actorType, actorId: req.body.actorId, adminEvaluation: true });
     res.json({ success: r.ok, ...r });
   } catch (e) { res.status(500).json({ error: '评估失败: ' + e.message }); }
 });

@@ -44,7 +44,7 @@ class ModelDetector {
     addDetectionButton() {
         const button = document.createElement('button');
         button.id = 'model-detect-btn';
-        button.textContent = '检测角色模型';
+        PlayerText.bind(button, '检测角色模型');
         button.style.position = 'fixed';
         button.style.top = '10px';
         button.style.right = '10px';
@@ -95,20 +95,20 @@ class ModelDetector {
 
         // 检测1: 模型是否存在
         if (!playerData.group) {
-            result.issues.push('角色组不存在');
+            result.issues.push(PlayerText.t("角色组不存在"));
         } else {
             result.details.groupExists = true;
             
             // 检测2: GLB模型是否加载
             const glbModel = playerData.group.userData.glbModel;
             if (!glbModel) {
-                result.issues.push('GLB模型未加载');
+                result.issues.push(PlayerText.t("GLB模型未加载"));
             } else {
                 result.details.glbModelExists = true;
                 
                 // 检测3: 模型可见性
                 if (!glbModel.visible) {
-                    result.issues.push('模型可见性为false');
+                    result.issues.push(PlayerText.t("模型可见性为false"));
                 } else {
                     result.details.visible = true;
                 }
@@ -141,7 +141,7 @@ class ModelDetector {
                 }
                 
                 if (!inScene) {
-                    result.issues.push('模型不在场景层次结构中');
+                    result.issues.push(PlayerText.t("模型不在场景层次结构中"));
                 } else {
                     result.details.inScene = true;
                 }
@@ -151,13 +151,13 @@ class ModelDetector {
                 glbModel.traverse((child) => {
                     if (child.isMesh) {
                         if (!child.material) {
-                            materialIssues.push(`Mesh ${child.name} 无材质`);
+                            materialIssues.push(`Mesh ${child.name} ${PlayerText.t("无材质")}`);
                         } else {
                             if (child.material.visible === false) {
-                                materialIssues.push(`Mesh ${child.name} 材质可见性为false`);
+                                materialIssues.push(`Mesh ${child.name} ${PlayerText.t("材质可见性为false")}`);
                             }
                             if (child.material.opacity < 0.1) {
-                                materialIssues.push(`Mesh ${child.name} 材质透明度过低`);
+                                materialIssues.push(`Mesh ${child.name} ${PlayerText.t("材质透明度过低")}`);
                             }
                         }
                     }
@@ -182,7 +182,7 @@ class ModelDetector {
         // 实际项目中可以通过Performance API或网络监控工具获取
         result.details.network = {
             checked: true,
-            status: '模拟检查完成'
+            status: PlayerText.t("模拟检查完成")
         };
     }
 
@@ -209,17 +209,17 @@ class ModelDetector {
         }
 
         // 生成结果HTML
-        let html = '<h3>角色模型检测结果</h3>';
+        let html = '<h3 data-pt="角色模型检测结果">' + PlayerText.t("角色模型检测结果") + '</h3>';
         
         this.detectionResults.forEach((result, index) => {
             html += `<div style="margin: 10px 0; padding: 10px; border: 1px solid #eee; border-radius: 5px;">
-                <h4>角色: ${result.characterName} (${result.characterId})</h4>
-                <p><strong>检测时间:</strong> ${new Date(result.timestamp).toLocaleString()}</p>
+                <h4>${PlayerText.t("角色:")} ${result.characterName} (${result.characterId})</h4>
+                <p><strong data-pt="检测时间:">${PlayerText.t("检测时间:")}</strong> ${new Date(result.timestamp).toLocaleString()}</p>
             `;
             
             if (result.issues.length > 0) {
                 html += `<div style="background-color: #f8d7da; padding: 10px; border-radius: 4px; margin: 10px 0;">
-                    <h5 style="margin-top: 0; color: #721c24;">发现问题:</h5>
+                    <h5 style="margin-top: 0; color: #721c24;" data-pt="发现问题:">${PlayerText.t("发现问题:")}</h5>
                     <ul style="margin: 5px 0;">
                 `;
                 result.issues.forEach(issue => {
@@ -228,19 +228,19 @@ class ModelDetector {
                 html += `</ul></div>`;
             } else {
                 html += `<div style="background-color: #d4edda; padding: 10px; border-radius: 4px; margin: 10px 0;">
-                    <p style="margin: 0; color: #155724;">✅ 未发现问题</p>
+                    <p style="margin: 0; color: #155724;" data-pt="✅ 未发现问题">${PlayerText.t("✅ 未发现问题")}</p>
                 </div>`;
             }
             
             html += `<div style="margin: 10px 0;">
-                <h5>详细信息:</h5>
+                <h5 data-pt="详细信息:">${PlayerText.t("详细信息:")}</h5>
                 <pre style="background-color: #f8f9fa; padding: 10px; border-radius: 4px; font-size: 12px; white-space: pre-wrap;">
                     ${JSON.stringify(result.details, null, 2)}
                 </pre>
             </div></div>`;
         });
         
-        html += `<button id="close-detection-panel" style="margin-top: 10px; padding: 5px 10px; background-color: #6c757d; color: white; border: none; border-radius: 4px; cursor: pointer;">关闭</button>`;
+        html += `<button id="close-detection-panel" style="margin-top: 10px; padding: 5px 10px; background-color: #6c757d; color: white; border: none; border-radius: 4px; cursor: pointer;" data-pt="关闭">${PlayerText.t("关闭")}</button>`;
         
         panel.innerHTML = html;
         

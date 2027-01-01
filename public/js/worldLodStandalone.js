@@ -9,10 +9,11 @@
  * 分带（与合批共用后台「本世界模型设置」同一套 near/mid/far，WorldLodAssets getter 动态读取；
  * 距离→层级映射唯一权威 = WorldLodAssets.resolveBand，后台改距离 60s 内免刷新生效）：
  *   ≤ near           高模
- *   near ~ mid       中模（加载中 → 占位方块顶替，确认缺失 → 高模回退）
- *   mid ~ far        低模（加载中 → 占位方块顶替，确认缺失 → 中模/高模回退；
- *                    低模未就绪时远界封顶 min(far, 200)，与合批组一致）
- *   > far（或 >200m）  占位方块：远界内走 PENDING_MARK；超 200m 交还 cullUnmerged 统一蓝方块
+ *   near ~ mid       中模
+ *   mid ~ far        低模
+ *   > far            占位方块
+ * 远处缺少两档变体时，普通模型沿用原件，超大模型只显示占位。带独立贴图的
+ * 超大模型按距离直接加载代理，旧代理和碰撞保留到新代理预热完成。
  *
  * 严格分带修复（2026-09-14）：
  *   1. 变体「加载中」时不再以高模顶替——高模型摘出场景挂 __lodPending，
@@ -27,7 +28,7 @@
  *
  * 接管语义（与合批源一致，worldInstanceMerger_v2.cullUnmerged 已核查）：
  *   高模型被摘出场景且【不设 __culledByDist 标记】 → cullUnmerged/syncFarBoxes 视为
- *   "已接管，跳过"；恢复高模时 scene.add 回。>200m 时本模块摘除变体并主动设标记，
+ *   "已接管，跳过"；恢复高模时 scene.add 回。超过 far 时本模块摘除变体并主动设标记，
  *   交还既有裁剪/蓝方块路径。
  *
  * 决策（用户 2026-09-13 拍板，见规范文档 8.2 节）：
@@ -38,13 +39,13 @@
  *   5. 失败静默回退高模，绝不阻断世界加载
  *
  * 依赖：window.gameWorld、window.player、window.WorldLodAssets、window.WorldObjectBounds、
- *       window.WorldInstanceMerger（仅 isMergedUrl，可选）
+ *       window.WorldInstanceMerger（仅查询已接管的实例，可选）
  */
 (function () {
   'use strict';
 
   // ===== 配置 =====
-  var MAX_RENDER_DIST = 200;    // 与 worldInstanceMerger_v2 一致的硬裁剪（既有行为，不新增配置）
+  var MAX_RENDER_DIST = 200;    // 未配置或关闭 LOD 时的默认视距
   var SCAN_INTERVAL = 2000;     // 注册/清理轮询间隔（与合批扫描同节奏）
   var BOOT_RETRY = 500;
   var LRU_CAP_DEFAULT = 24;     // 变体展示对象缓存上限（中+低合计）
@@ -67,7 +68,7 @@
   }
   function bandMid() {
     var v = window.WorldLodAssets && window.WorldLodAssets.MID_FAR_DIST;
-    return (Number.isFinite(v) && v > 0) ? v : 60;
+    return (Number.isFinite(v) && v > 0) ? v : 80;
   }
   function editing() {
     var g = findWorld();
@@ -77,6 +78,7 @@
 
   // ===== 状态 =====
   var recs = new Map();          // id → rec { id,url,model,entry,state,variants,requested,noneUntil,skipped,lastUse,dist }
+  var previews = new Map();     // 远处直接加载的精简模型，替换期间由旧模型继续承担碰撞
   var scanTimer = null;
   var cullRaf = null;
   var enabled = true;
@@ -97,14 +99,6 @@
     if (Array.isArray(mat)) mat.forEach(function (m) { if (m && m.dispose) m.dispose(); });
     else if (mat && mat.dispose) mat.dispose();
   }
-  function disposeMatTextures(mat) {
-    var SLOTS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'bumpMap', 'alphaMap', 'specularMap', 'lightMap'];
-    var mats = Array.isArray(mat) ? mat : [mat];
-    mats.forEach(function (m) {
-      if (!m) return;
-      SLOTS.forEach(function (k) { if (m[k] && m[k].dispose) m[k].dispose(); });
-    });
-  }
 
   /**
    * 构建某一带的展示对象：缓存场景 clone(true)（几何共享），材质按节点名借高模。
@@ -112,21 +106,20 @@
    */
   function buildVariant(rec, level, scene) {
     var clone = scene.clone(true);
-    var hasMesh = false;
+    var hasMesh = false, skinned = false;
     clone.traverse(function (c) {
       if (c.isMesh) hasMesh = true;
-      if (c.isSkinnedMesh) hasMesh = false; // 蒙皮变体一律不用（保守）
+      if (c.isSkinnedMesh) skinned = true;
     });
-    if (!hasMesh) return null;
+    if (!hasMesh || skinned) return null;
 
     // 高模网格 → 材质映射（按节点名；gltfpack -kn 保留名，与合批 attachLodBand 同规则）
     var highByName = new Map();
-    rec.model.traverse(function (c) {
+    if (!window.WorldLodAssets.useOwnMaterial(rec.url, level)) rec.model.traverse(function (c) {
       if (c.isMesh && c.name && !highByName.has(c.name)) highByName.set(c.name, c);
     });
 
     var matsToDispose = [];      // 借高模的克隆材质（dispose 材质本身，贴图归高模）
-    var ownTexMats = [];         // 对不上名仍用变体自带的材质（贴图归变体，需一并释放）
     clone.traverse(function (c) {
       if (!c.isMesh) return;
       var own = c.material;
@@ -135,19 +128,24 @@
         c.material = Array.isArray(src.material)
           ? src.material.map(function (m) { return m ? m.clone() : null; })
           : src.material.clone();
-        disposeMatTextures(own);   // 变体自带贴图立即释放（零额外显存）
-        disposeMat(own);
         matsToDispose.push(c.material);
-      } else {
-        ownTexMats.push(own);
+      } else if (rec.entry.data?.custom_config && window.CustomConfigApplier) {
+        // 同一 URL 可能有不同发光强度，不能直接修改缓存变体材质。
+        c.material = Array.isArray(own) ? own.map(mat => mat.clone()) : own.clone();
+        matsToDispose.push(c.material);
       }
       c.frustumCulled = true;      // 独立网格，包围球有效，正常视锥剔除
     });
 
     var group = new THREE.Group();
+    if (rec.entry.data?.custom_config && window.CustomConfigApplier) {
+      window.CustomConfigApplier.apply(clone, {
+        type: 'uploaded_model', custom_config: rec.entry.data.custom_config
+      });
+    }
     group.name = 'LodStandalone:' + level + ':' + rec.id;
     group.add(clone);
-    return { group: group, matsToDispose: matsToDispose, ownTexMats: ownTexMats };
+    return { group: group, matsToDispose: matsToDispose };
   }
 
   /** 懒加载请求（首次进带才发起；结果缓存于 rec.variants；失败进入冷却，60s 后自动重试） */
@@ -157,30 +155,32 @@
     var now = (window.performance && performance.now) ? performance.now() : Date.now();
     if (now < (rec.noneUntil[level] || 0)) return;                   // 冷却期内不重复请求
     rec.requested[level] = true;
-    A.loadVariant(world.gltfLoader, rec.url, level).then(function (scene) {
-      rec.requested[level] = false;
-      if (!scene) { rec.noneUntil[level] = now + VARIANT_RETRY_MS; return; }  // 无变体/失败 → 冷却后重试
-      if (recs.get(rec.id) !== rec) return;                          // 条目已失效（卸载/换模型）
-      var built = buildVariant(rec, level, scene);
-      if (!built) { rec.noneUntil[level] = now + VARIANT_RETRY_MS; return; }  // 蒙皮等结构性拒绝 → 同样冷却重试
-      rec.variants[level] = built;
+    A.loadVariant(world.gltfLoader, rec.url, level, rec).then(function (scene) {
+      if (!scene) { rec.noneUntil[level] = nowMs() + VARIANT_RETRY_MS; return; }
+      return A.scheduleBuild(function () {
+        if (recs.get(rec.id) !== rec || world.generatedBuildings.get(rec.id) !== rec.entry) return;
+        var built = buildVariant(rec, level, scene);
+        if (!built) { rec.noneUntil[level] = nowMs() + VARIANT_RETRY_MS; return; }
+        rec.variants[level] = built;
+      });
     }).catch(function () {
+      rec.noneUntil[level] = nowMs() + VARIANT_RETRY_MS;
+    }).finally(function () {
       rec.requested[level] = false;
-      rec.noneUntil[level] = now + VARIANT_RETRY_MS;
     });
   }
 
-  /** 释放某一带展示对象（几何为变体独占可 dispose；借高模的克隆材质只 dispose 材质不 dispose 贴图） */
+  /** 只释放该实例独有的材质与矩阵，几何和纹理由资源缓存按引用释放。 */
   function disposeVariant(rec, level, world) {
     var v = rec.variants[level];
     if (!v) return;
     delete rec.variants[level];
     if (world && v.group.parent) world.scene.remove(v.group);
     v.group.traverse(function (c) {
-      if (c.isMesh && c.geometry && c.geometry.dispose) c.geometry.dispose();
+      if (c.isInstancedMesh) c.dispose?.();
     });
     v.matsToDispose.forEach(disposeMat);
-    v.ownTexMats.forEach(function (m) { disposeMatTextures(m); disposeMat(m); });
+    window.WorldLodAssets?.forget(rec.url, rec, level);
   }
 
   /** LRU：超过上限时驱逐最旧的【未在显示】变体；整组清空时丢 WorldLodAssets 缓存 */
@@ -196,11 +196,6 @@
     for (var i = 0; i < evictable.length && need > 0; i++, need--) {
       var rec = evictable[i].rec;
       disposeVariant(rec, evictable[i].level, world);
-      if (!rec.variants.mid && !rec.variants.low) {
-        if (window.WorldLodAssets) window.WorldLodAssets.forget(rec.url);
-        rec.requested = {};
-        rec.noneUntil = {};   // 冷却也一并清零：下次进带立即重新探测
-      }
     }
   }
 
@@ -248,16 +243,6 @@
     return true;
   }
 
-  /** >200m：摘除变体并设裁剪标记，交还既有 cullUnmerged/syncFarBoxes（蓝方块）路径 */
-  function passivateFar(rec, world) {
-    if (rec.state === 'high') return;
-    var v = rec.variants[rec.state];
-    if (v && v.group.parent) world.scene.remove(v.group);
-    rec.state = 'high';
-    var m = rec.model;
-    if (m && !m.parent && m.userData) m.userData[CULL_MARK] = true;
-  }
-
   /**
    * 变体加载中：摘除高模 + PENDING_MARK，占位方块由合批模块 syncFarBoxes 统一显示。
    * 修复异常 1/3——严禁在目标带变体就绪前继续以高模渲染（"先高后低"的额外消耗源）。
@@ -265,15 +250,14 @@
   function hidePending(rec, world) {
     var m = rec.model;
     if (!m) return;
-    if (m.userData) m.userData[PENDING_MARK] = true;
+    if (m.userData) {
+      m.userData[PENDING_MARK] = true;
+      delete m.userData[CULL_MARK]; // 从远界重入时不可由通用裁剪提前加回高模
+    }
     if (m.parent) world.scene.remove(m);
   }
 
-  /**
-   * 超出后台配置远界（仍在 200m 硬裁剪内）：收起当前显示并转占位方块。
-   * 严格按后台 far 生效——「超出远界只显示占位方块」（此前散装低模无视 far
-   * 一律渲染到 200m，far 配置小于 200 时不生效）。
-   */
+  /** 超出后台配置远界时收起当前显示并转占位。 */
   function suppressBeyondFar(rec, world) {
     if (rec.state !== 'high') {
       var v = rec.variants[rec.state];
@@ -296,7 +280,7 @@
   // ===== 注册扫描（2s 轮询，与合批扫描同节奏） =====
   function releaseRec(world, rec, entryGone) {
     LEVELS.forEach(function (lv) { disposeVariant(rec, lv, world); });
-    if (window.WorldLodAssets) window.WorldLodAssets.forget(rec.url);
+    if (window.WorldLodAssets) window.WorldLodAssets.forget(rec.url, rec);
     clearPending(rec.model);
     // 修复（2026-09-14，异常 2「始终固定高模」来源之一）：不再把高模加回场景——
     //   · entryGone：对象已卸载，加回即泄漏渲染；
@@ -309,26 +293,75 @@
   /** 注册单个散装模型（scanNow 轮询与「模型上屏即评估」钩子共用） */
   function registerEntry(world, id, entry) {
     var M = window.WorldInstanceMerger;
-    if (!entry || !entry.model || entry.isPlaceholder || recs.has(id)) return;
+    if (!entry || !entry.model || entry.isPlaceholder || entry.model.userData?.__pendingReveal) return;
     var m = entry.model;
-    var url = m.userData && m.userData.__texOptSource;
+    var prev = recs.get(id);
+    if (prev && prev.model !== m) releaseRec(world, prev, true);
+    const managedHigh = window.WorldLodAssets?.hasHigh(entry.data?.model_path) &&
+      window.WorldLodAssets.canUseVariants(entry.data.custom_config);
+    if (m.userData?.__lodPreview || managedHigh) {
+      if (recs.has(id)) releaseRec(world, recs.get(id), false);
+      if (previews.get(id)?.entry !== entry) previews.set(id, { entry: entry, next: 0, updating: false });
+      return;
+    }
+    previews.delete(id);
+    if (recs.has(id)) return;
+    var url = m.userData?.__texOptSource || (entry.data?.type === 'uploaded_model' && entry.data.model_path);
     if (!url) return;                                           // 几何建筑/媒体/threejs 代码等
-    if (M && M.isMergedUrl && M.isMergedUrl(url)) return;       // 合批组管理
-    if (M && M.isCandidateUrl && M.isCandidateUrl(url)) return; // 合批候选（cullUnmerged 预接管）
-    if (entry.data && entry.data.custom_config &&
-        !(window.ModelLighting && window.ModelLighting.canInstance(entry.data.custom_config))) return;
+    // 只有已由可见合批接管的同一实例才可退出散装渲染。
+    if (M?.isMergedInstance?.(url, id)) return;
+    if (entry.data?.custom_config &&
+        !window.WorldLodAssets?.canUseVariants(entry.data.custom_config)) return;
     if (entry.data && entry.data.model_path && entry.data.model_path !== url) return;
     if (m.userData && m.userData.__excludeFromMerge) return;    // 编辑中模型
 
     var rec = {
       id: id, url: url, model: m, entry: entry,
       state: 'high', variants: {}, requested: {}, noneUntil: {},
-      skipped: null, lastUse: 0, dist: 0
+      skipped: null, lastUse: 0, dist: 0,
+      heavy: !!window.WorldLodAssets?.isHeavy(url, m),
+      singleGeometry: !window.WorldLodAssets?.lodUrl?.(url, 'low')
     };
     var skinned = false;
     m.traverse(function (c) { if (c.isSkinnedMesh) skinned = true; });
     if (skinned) rec.skipped = 'skinned';                        // 决策 4：保守跳过
     recs.set(id, rec);
+  }
+
+  var swapCount = 0;
+  function updatePreviews(world) {
+    var A = window.WorldLodAssets;
+    if (!A || !previews.size) return;
+    var now = nowMs();
+    previews.forEach(function (item, id) {
+      var entry = item.entry, m = entry.model;
+      if (world.generatedBuildings.get(id) !== entry) { previews.delete(id); return; }
+      if (swapCount >= 2 || item.updating || now < item.next || m.userData.__pendingReveal) return;
+      var bm = world.buildingManager;
+      if (bm?.selectedObject === m || bm?.transformControls?.object === m || m.userData.__excludeFromMerge) return;
+      window.WorldObjectBounds?.ensure(id, m, entry.data);
+      var path = A.initialPath(entry.data, world);
+      if (path === (m.userData.__lodPreview || entry.data.model_path) || A.holdSwap(entry, world)) return;
+      // 一次最多准备两个替换，快速转身时推迟短暂时间，避免远处同时切换大量物件。
+      if (!item.due) item.due = now + 600;
+      if (now < item.due && window.WorldFrameBudget?.take && !window.WorldFrameBudget.take('lod', 0.5)) return;
+      item.due = 0;
+      item.updating = true;
+      swapCount++;
+      world.addUploadedModel(entry.data, entry).then(function () {
+        var active = world.generatedBuildings.get(id);
+        if (active && active !== entry && active.data === entry.data && !active.isPlaceholder) {
+          if (active.data.has_collision) window.CapsuleCollision?.refresh?.(id);
+          registerEntry(world, id, active);
+        }
+      }).catch(function (err) {
+        console.warn('[LOD] 精度升级未完成，保留当前模型', err.message);
+      }).finally(function () {
+        swapCount--;
+        item.updating = false;
+        item.next = nowMs() + 5000;
+      });
+    });
   }
 
   function scanNow() {
@@ -340,11 +373,7 @@
     recs.forEach(function (rec, id) {
       var entry = world.generatedBuildings.get(id);
       var gone = !entry || !entry.model || entry.model !== rec.model;
-      var takeover = false;
-      if (!gone && M) {
-        takeover = !!(M.isMergedUrl && M.isMergedUrl(rec.url)) ||
-                   !!(M.isCandidateUrl && M.isCandidateUrl(rec.url));
-      }
+      const takeover = !gone && M?.isMergedInstance?.(rec.url, id);
       if (gone || takeover) releaseRec(world, rec, gone);
     });
 
@@ -360,7 +389,7 @@
   /**
    * 单条目分带更新（runFrame 循环与「模型上屏即评估」钩子共用）。
    * 严格分带语义（2026-09-14）：
-   *   · 高模只在 ≤near 带渲染；near~200m 内目标带变体「加载中」→ 摘高模挂
+   *   · 高模只在 ≤near 带渲染；near~far 内目标带变体「加载中」→ 摘高模挂
    *     PENDING_MARK（占位方块顶替），「确认缺失/失败冷却」→ 既有回退链
    *     （低模缺失用中模，中模缺失用高模）；
    *   · 变体在显时升级方向（低→中/高）未就绪保持当前较低层级等待（无额外 GPU 消耗）。
@@ -368,7 +397,7 @@
   function updateRec(rec, id, world, p, near, mid, now) {
     if (rec.skipped) return;
     var m = rec.model;
-    if (!m || rec.entry.model !== m) return;                    // 交给下轮扫描重建
+    if (!m || rec.entry.model !== m || world.generatedBuildings.get(id) !== rec.entry) return;
 
     // 表面距离（与合批/裁剪同口径）
     var d;
@@ -385,14 +414,14 @@
     rec.dist = d;
 
     var A = window.WorldLodAssets;
-    // 远界（与合批组一致）：低模就绪 = 后台配置 far；低模未就绪/缺失 = min(far, 200)
+    // 与合批和通用裁剪使用同一后台远界，超过 200 米时也不能重新加回高模。
     var farCfg = (A && Number.isFinite(A.FAR_DIST) && A.FAR_DIST > 0) ? A.FAR_DIST : MAX_RENDER_DIST;
-    var farLimit = rec.variants.low ? farCfg : Math.min(farCfg, MAX_RENDER_DIST);
+    if (d > farCfg) { suppressBeyondFar(rec, world); return; }
+    // .gltf 套件明确没有 GLB 变体。揭示后直接保留，避免先画占位再等下一次扫描恢复。
+    if (rec.singleGeometry && !rec.heavy) { showHigh(rec, world); return; }
 
     if (rec.state !== 'high') {
       // 变体在显：本模块按后台分带接管
-      if (d > MAX_RENDER_DIST) { passivateFar(rec, world); return; }
-      if (d > farLimit) { suppressBeyondFar(rec, world); return; }  // 超远界：占位方块
       if (d <= near) { showHigh(rec, world); return; }
       // 距离→层级唯一权威规则（后台可配置）
       var want = (A && A.resolveBand) ? A.resolveBand(d) : (d <= mid ? 'mid' : 'low');
@@ -410,8 +439,6 @@
       else rec.lastUse = now;
     } else {
       // 高模在显
-      if (d > MAX_RENDER_DIST) return;                          // cullUnmerged 管（摘除+蓝方块）
-      if (d > farLimit) { hidePending(rec, world); return; }    // 超远界：摘高模 + 占位方块
       if (d <= near) { showHigh(rec, world); return; }          // 就近恢复（可能此前处于 pending 隐藏）
       var want2 = (A && A.resolveBand) ? A.resolveBand(d) : (d <= mid ? 'mid' : 'low');
       if (want2 !== 'mid' && want2 !== 'low') want2 = (d <= mid) ? 'mid' : 'low'; // 防御
@@ -419,8 +446,12 @@
         requestVariant(world, rec, want2);
         // 冷却（确认缺失/失败）→ 维持既有回退：中模就绪先用中模，否则保持高模
         if (now < (rec.noneUntil[want2] || 0)) {
-          if (want2 === 'low' && rec.variants.mid) showVariant(rec, world, 'mid');
-          else showHigh(rec, world);
+          var fallback = want2 === 'low' ? 'mid' : 'low';
+          if (rec.variants[fallback]) showVariant(rec, world, fallback);
+          else if (rec.heavy) {
+            requestVariant(world, rec, fallback);
+            hidePending(rec, world);
+          } else showHigh(rec, world);
           return;
         }
         // 加载中 → 摘除高模 + PENDING_MARK（占位方块顶替），严禁高模顶替
@@ -435,10 +466,12 @@
     cullRaf = requestAnimationFrame(runFrame);
     var world = findWorld();
     var player = window.player;
-    if (!enabled || !world || !world.scene || !player || !player.position) { _lastCullPos = null; return; }
+    if (!world || !world.scene || !player || !player.position) { _lastCullPos = null; return; }
+    _frame++;
+    if (previews.size && _frame % 5 === 0) updatePreviews(world);
+    if (!enabled) { _lastCullPos = null; return; }
     if (!lodOn() || editing()) { restoreAll(world); _lastCullPos = null; return; }
 
-    _frame++;
     var p = player.position;
     var moved = false;
     if (_lastCullPos) {
@@ -472,53 +505,8 @@
       if (!entry) return;
       registerEntry(world, wid, entry);
       var rec = recs.get(wid);
-      if (!rec) {
-        // 闪现修复（2026-09-14 下午）：合批接管/合批候选 URL 的【新到货实例】。
-        // registerEntry 会跳过这类 URL → 没人摘它 → 通用裁剪 ≤200m 让它以独立
-        // 高模渲染，直到下一次 scanAndMerge（最长 2s）把它并入合批组——
-        // 这就是"先闪一下高模再变低模"的残根。此处在上屏瞬间（reveal 的
-        // showNow 同步回调，下一帧渲染前）按当前距离分带：非高模带立即摘除
-        // 挂 __lodCandidatePending（占位方块由 syncFarBoxes 统一显示），
-        // ≤near 保持独立渲染（高模本来就是正确层级）。
-        var M2 = window.WorldInstanceMerger;
-        var url2 = o.userData.__texOptSource;
-        if (M2 && url2 && lodOn() && !editing() &&
-            !o.userData.__excludeFromMerge &&
-            (!entry.data.custom_config || (window.ModelLighting && window.ModelLighting.canInstance(entry.data.custom_config))) &&
-            !(entry.data && entry.data.model_path && entry.data.model_path !== url2)) {
-          var takeover = (M2.isMergedUrl && M2.isMergedUrl(url2)) ||
-                         (M2.isCandidateUrl && M2.isCandidateUrl(url2));
-          if (takeover) {
-            var player2 = window.player;
-            if (player2 && player2.position) {
-              var d2 = Infinity;
-              var B2 = window.WorldObjectBounds;
-              if (B2) {
-                var obj2 = entry.data || (entry.__boundsStub || (entry.__boundsStub = { id: wid, position_x: 0, position_z: 0 }));
-                if (obj2.id === undefined) obj2.id = wid;
-                B2.ensure(wid, o, obj2);
-                d2 = Math.sqrt(B2.surfaceDistSq(obj2, player2.position.x, player2.position.z));
-              }
-              var A2 = window.WorldLodAssets;
-              var band2 = (A2 && A2.resolveBand) ? A2.resolveBand(d2) : 'high';
-              if (band2 !== 'high') {
-                if (o.parent) world.scene.remove(o);
-                // 修复（2026-09-24）：本实例【已被合批组接管】时只摘场景、绝不挂标记。
-                // 本回调是在模型"上屏"时才触发的，而合批（≤2s 扫描）可能早已完成并把该 id
-                // 记入 sourceIds → 标记挂上后组不会再重建（idsEqual 判"无变化"）→ 没人清理
-                // → syncFarBoxes 第 1 段每帧为这个【正在被实例渲染】的模型重复画深蓝方块
-                // （用户实测红军区 364 个方块盖在士兵身上、永不回收）。
-                if (M2.isMergedInstance && M2.isMergedInstance(url2, wid)) {
-                  delete o.userData.__lodCandidatePending;
-                } else {
-                  o.userData.__lodCandidatePending = true; // cullUnmerged 跳过 + syncFarBoxes 画方块
-                }
-              }
-            }
-          }
-        }
-        return;
-      }
+      if (o.userData.__lodPreview) return;
+      if (!rec) return;
       if (rec.skipped) return;
       var player = window.player;
       if (!player || !player.position || !lodOn() || editing()) return;
@@ -558,6 +546,11 @@
 
   // ===== 对外接口 =====
   window.WorldLodStandalone = {
+    release: function (id) {
+      previews.delete(id);
+      var rec = recs.get(id);
+      if (rec) releaseRec(findWorld(), rec, true);
+    },
     isEnabled: function () { return enabled; },
     setEnabled: function (v) {
       enabled = !!v;
@@ -583,7 +576,7 @@
         if (r.state === 'low') dispLow++;
       });
       return {
-        enabled: enabled, registered: reg, skipped: skipped,
+        enabled: enabled, registered: reg, previews: previews.size, skipped: skipped,
         held: heldMid + heldLow, heldMid: heldMid, heldLow: heldLow,
         displayedMid: dispMid, displayedLow: dispLow,
         lruCap: lruCap,
@@ -602,6 +595,7 @@
           id: r.id,
           url: (r.url || '').slice(-36),
           state: r.skipped ? ('skipped:' + r.skipped) : r.state,
+          heavy: r.heavy,
           dist: Math.round(r.dist),
           midReady: !!r.variants.mid,
           lowReady: !!r.variants.low,

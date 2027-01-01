@@ -13,6 +13,10 @@ const executor = require('../../../worldai/runtime/executor');
 const audit = require('../../../builder/auditService');
 const { query } = require('../../../database/db');
 const F = require('../format');
+const { toSchema, validateCall } = require('./gameplaySchema');
+
+// executor 原本只在首次执行时注册动词。tools/list 必须在冷启动时就能拿到全量参数。
+executor.ensureLoaded();
 
 const VERB_NAMES = [
   'create_task', 'modify_task', 'cancel_task',
@@ -23,20 +27,14 @@ const VERB_NAMES = [
 const DEFS = [
   ...VERB_NAMES.map((name) => {
     const def = get(name);
-    const params = (def && def.params) || { type: 'object', properties: {}, additionalProperties: true };
-    // 每个动词追加 requestId（幂等键，工具层去重，不进 executor params）
-    const schema = {
-      type: 'object',
-      properties: Object.assign({}, params.properties, {
-        requestId: { type: 'string', description: '幂等键（可选，同值重复调用返回上次结果，不重复建）' },
-      }),
-      required: params.required || [],
-      additionalProperties: false,
-    };
+    if (!def) throw new Error('未注册的玩法动词 ' + name);
+    const hint = name === 'create_task' ? '此工具创建的任务不进入真人玩法面板。玩家任务请在后台「玩法设置」或通过管理 MCP 的 admin_save_gameplay_task 发布。'
+      : name === 'create_event' || name === 'create_game' ? '创建后状态为 scheduled。winWhen 用 event 字段。'
+      : name === 'create_reward' ? '只查余额，不发奖。新建奖励池请使用管理 MCP 的 admin_create_reward_pool。' : '';
     return {
       name,
-      description: (def && def.summary) || (name + '（World Brain 玩法动词）'),
-      inputSchema: schema,
+      description: def.summary + '。' + hint + '独立于场景草稿，直接执行或等待人工审批。场景回滚不会撤销此操作。',
+      inputSchema: toSchema(def),
       annotations: { readOnlyHint: false },
     };
   }),
@@ -46,7 +44,7 @@ const DEFS = [
     inputSchema: {
       type: 'object',
       properties: {
-        kind: { type: 'string', description: 'task（默认）/ activity / shop / code' },
+        kind: { type: 'string', enum: ['task', 'activity', 'shop', 'code', 'all'], default: 'task' },
         limit: { type: 'number', minimum: 1, maximum: 50, description: '条数，默认 10' },
       },
       required: [], additionalProperties: false,
@@ -58,6 +56,8 @@ const DEFS = [
 /** 薄封装：11 个动词共用（调 executor.execute + requestId 幂等去重 + 记 audit + 渲染结果） */
 function makeHandler(name) {
   return async function (args, ctx) {
+    const invalid = validateCall(name, args, DEFS.find(d => d.name === name).inputSchema);
+    if (invalid) return F.err(...invalid);
     const actor = 'builder:' + (ctx.prefix || 'local');
     const requestId = args && typeof args.requestId === 'string' && args.requestId ? args.requestId : null;
     const cleanArgs = Object.assign({}, args || {});
@@ -65,12 +65,13 @@ function makeHandler(name) {
     try {
       // 幂等：同 world + 同 requestId 已成功过 → 直接返回上次结果，不重复建
       if (requestId) {
-        const dup = await query('SELECT result FROM mcp_build_idempotency WHERE world_id=$1 AND request_id=$2 LIMIT 1', [ctx.worldId, requestId]);
+        const dup = await query('SELECT tool, result FROM mcp_build_idempotency WHERE world_id=$1 AND request_id=$2 LIMIT 1', [ctx.worldId, requestId]);
         if (dup.rows.length) {
+          if (dup.rows[0].tool !== name) return F.err('REQUEST_ID_CONFLICT', 'requestId 已被其他操作使用，请换新键');
           const prev = dup.rows[0].result;
           const lines = [`✅ ${name} 已执行（幂等命中，返回上次结果，不重复建）。`];
           if (prev && typeof prev === 'object') lines.push(`- 结果：${JSON.stringify(prev).slice(0, 220)}`);
-          return F.ok(lines.join('\n'));
+          return F.ok(lines.join('\n'), { tool: name, status: 'executed', deduped: true, result: prev });
         }
       }
       const r = await executor.execute(name, cleanArgs, { worldId: ctx.worldId, actor, reason: 'mcp-build' });
@@ -86,13 +87,16 @@ function makeHandler(name) {
         const lines = [`✅ ${name} 已执行${r.deduped ? '（executor 幂等命中）' : ''}。`];
         if (r.result) lines.push(`- 结果：${JSON.stringify(r.result).slice(0, 220)}`);
         lines.push('');
-        lines.push('下一步：gameplay_list 验证落库；想撤用对应 cancel/modify 工具（见各动词的 undo 载荷）。');
-        return F.ok(lines.join('\n'));
+        if (name === 'create_task') lines.push('可见范围：' + (cleanArgs.visibility || 'agent_only'));
+        lines.push('可用 gameplay_list 核对结果。场景草稿回滚不影响此操作。');
+        return F.ok(lines.join('\n'), { tool: name, status: 'executed', result: r.result, deduped: !!r.deduped });
       }
       if (r && r.code === 'AWAITING_APPROVAL') {
-        return F.ok(`⏳ ${name} 已挂起待人工审批（approvalId=${r.approvalId || '?'}）。后台「AI World Brain → 审批」批准后自动续行；用 approval_list 轮询、gameplay_list 验证结果。这是正常流程，不是出错。`);
+        return F.ok(`⏳ ${name} 已挂起待人工审批（approvalId=${r.approvalId || '?'}）。可用 approval_list 查进度。`,
+          { tool: name, status: 'awaiting_approval', approvalId: r.approvalId });
       }
-      return F.err((r && r.code) || 'GAMEPLAY_FAILED', (r && r.reason) || '执行失败');
+      const detail = r?.errors?.map(e => e.path + ' ' + e.message).join('；');
+      return F.err(r?.code || 'GAMEPLAY_FAILED', r?.reason || detail || '执行失败');
     } catch (e) {
       return F.err('GAMEPLAY_FAILED', String(e && e.message || e));
     }
@@ -103,28 +107,33 @@ async function gameplay_list(args, ctx) {
   const kind = String(args.kind || 'task');
   const lim = Math.min(Math.max(parseInt(args.limit, 10) || 10, 1), 50);
   const lines = [];
+  const data = {};
   if (kind === 'task' || kind === 'all') {
     const r = await query('SELECT id, title, status, type, visibility FROM world_tasks ORDER BY created_at DESC LIMIT $1', [lim]);
+    data.tasks = r.rows;
     lines.push(`【任务】${r.rows.length} 条：`);
-    for (const t of r.rows) lines.push(`- [${t.id}] ${t.title}（${t.status}/${t.type}）`);
+    for (const t of r.rows) lines.push(`- [${t.id}] ${t.title}（${t.status}/${t.type}/${t.visibility}）`);
   }
   if (kind === 'activity' || kind === 'all') {
     const r = await query('SELECT id, title, kind AS k, status FROM world_activities ORDER BY created_at DESC LIMIT $1', [lim]);
+    data.activities = r.rows;
     lines.push(`【活动/玩法】${r.rows.length} 条：`);
     for (const a of r.rows) lines.push(`- [${a.id}] ${a.title}（${a.k || '?'}/${a.status}）`);
   }
   if (kind === 'shop' || kind === 'all') {
     const r = await query('SELECT id, shop_name FROM shops ORDER BY id DESC LIMIT $1', [lim]);
+    data.shops = r.rows;
     lines.push(`【商店】${r.rows.length} 条：`);
     for (const s of r.rows) lines.push(`- [${s.id}] ${s.shop_name}`);
   }
   if (kind === 'code' || kind === 'all') {
-    const r = await query('SELECT id, reward_name, code FROM reward_codes ORDER BY id DESC LIMIT $1', [lim]);
+    const r = await query('SELECT id, reward_name, is_claimed FROM reward_codes ORDER BY id DESC LIMIT $1', [lim]);
+    data.codes = r.rows;
     lines.push(`【兑换码】${r.rows.length} 条：`);
-    for (const c of r.rows) lines.push(`- [${c.id}] ${c.reward_name}（${c.code.slice(0, 12)}…）`);
+    for (const c of r.rows) lines.push(`- [${c.id}] ${c.reward_name}（${c.is_claimed ? '已领' : '未领'}）`);
   }
-  if (!lines.length) lines.push('（无数据）');
-  return F.ok(lines.join('\n'));
+  if (!lines.length) return F.err('ARG_INVALID', 'kind 必须是 task / activity / shop / code / all');
+  return F.ok(lines.join('\n'), data);
 }
 
 const handlers = { gameplay_list };

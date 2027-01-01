@@ -36,7 +36,7 @@
   var STYLE_ID = 'controlsHintGateStyle';
   var GAME_KEYS = {
     KeyW: 1, KeyA: 1, KeyS: 1, KeyD: 1, KeyQ: 1, KeyE: 1, KeyV: 1, KeyP: 1, KeyF: 1,
-    Space: 1, ShiftLeft: 1, ShiftRight: 1,
+    KeyC: 1, KeyT: 1, KeyM: 1, Space: 1, ShiftLeft: 1, ShiftRight: 1,
     ArrowUp: 1, ArrowDown: 1, ArrowLeft: 1, ArrowRight: 1
   };
 
@@ -104,7 +104,10 @@
     unlock();
     try {
       var el = document.getElementById('controls-hint');
-      if (el && el.style.display !== 'none') el.style.display = 'none';
+      if (el && el.style.display !== 'none') {
+        if (window.UI?.hideControlsHint) window.UI.hideControlsHint();
+        else el.style.display = 'none';
+      }
     } catch (e) { /* ignore */ }
     console.log('[ControlsHintGate] 用户已操作（' + where + '）→ 不再显示操作指南');
   }
@@ -133,6 +136,26 @@
     tickTimer = setTimeout(tick, CFG.TICK_MS);
   }
 
+  function bindGuideModes() {
+    const guide = document.getElementById('controls-hint');
+    if (!guide) return;
+    const modes = guide.querySelectorAll('.guide-modes button');
+    function selectMode(id) {
+      for (const button of modes) {
+        const panel = document.getElementById(button.getAttribute('aria-controls'));
+        const active = panel.id === id;
+        button.setAttribute('aria-pressed', String(active));
+        panel.hidden = !active;
+      }
+      guide.querySelector('.guide-scroll').scrollTop = 0;
+    }
+    for (const button of modes) {
+      button.addEventListener('click', () => selectMode(button.getAttribute('aria-controls')));
+    }
+    if (window.matchMedia('(pointer: coarse), (max-width: 768px)').matches) selectMode('guide-touch');
+  }
+  document.addEventListener('DOMContentLoaded', bindGuideModes, { once: true });
+
   /* ---------- 用户操作监听（捕获阶段，不影响原有逻辑） ---------- */
   function bindUserIntent() {
     try {
@@ -140,12 +163,21 @@
         var t = e.target;
         // 画布上的点击/拖拽 = 已开始玩；点指南自己的按钮由 UI.hideControlsHint 处理
         if (t && (t.id === 'canvas' || t.tagName === 'CANVAS')) markUserActed('canvas');
+        else if (shown && !t.closest?.('#controls-hint, #btn-language') && t.closest?.('button, [role="button"]')) {
+          markUserActed('hud');
+        }
       }, true);
     } catch (e) { /* ignore */ }
 
     try {
       document.addEventListener('keydown', function (e) {
-        if (e && GAME_KEYS[e.code]) markUserActed('key:' + e.code);
+        // 指南里的按钮需要空格激活，滚动区也需要保留键盘翻页。
+        if (e.target.closest?.('#controls-hint') && /^(Space|Arrow|Enter)/.test(e.code)) {
+          e.stopPropagation();
+          return;
+        }
+        if (shown && e.code === 'Escape') return markUserActed('Escape');
+        if (GAME_KEYS[e.code]) markUserActed('key:' + e.code);
       }, true);
     } catch (e) { /* ignore */ }
   }

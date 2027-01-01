@@ -27,6 +27,7 @@ const fs = require('fs');
 const path = require('path');
 const { query } = require('../database/db');
 const soundPads = require('./soundPads');
+const catalog = require('../../public/js/genesisSounds');
 
 const router = express.Router();
 
@@ -133,6 +134,14 @@ router.get('/', async (req, res) => {
       used: (refs[f.name] || []).length,
       refs: refs[f.name] || []
     }));
+    // 预置音效由代码引用，不能作为未引用的上传文件清理。
+    for (const {type, key, url} of catalog.assets) {
+      const file = path.join(__dirname, '../../public', url);
+      if (!fs.existsSync(file)) continue;
+      const st = fs.statSync(file);
+      assets.push({ name: path.basename(file), url, size: st.size, mtime: st.mtimeMs,
+        builtin: true, used: 1, refs: [{g:type, k:key, t:'创世 · 原创音效'}] });
+    }
     res.json({ success: true, assets, total: assets.length });
   } catch (e) {
     console.error('[soundAssetsRoute] 资产清单失败:', e.message);

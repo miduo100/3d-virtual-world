@@ -33,6 +33,19 @@
   /** 累加模型所有网格的包围盒，跳过灯泡手柄 */
   function computeBounds(object) {
     var box = new THREE.Box3();
+    // Monster anchors have no mesh children. Read the actual instance bounds.
+    if (object.actorEdit?.kind === 'monster') {
+      const field = window.gameWorld?.monsterField;
+      if (field) {
+        const matrix = new THREE.Matrix4();
+        for (const {list, mesh} of field.batches.values()) {
+          const index = list.findIndex(m => m.group === object);
+          if (index < 0) continue;
+          mesh.getMatrixAt(index, matrix);
+          return box.copy(mesh.geometry.boundingBox).applyMatrix4(matrix);
+        }
+      }
+    }
     var tmp = new THREE.Box3();
     object.updateWorldMatrix(true, true);
     object.traverse(function (child) {

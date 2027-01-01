@@ -15,18 +15,27 @@
   let active = false;
   let btnEl = null;
   let tipEl = null;
-  let _attempts = 0;
+  let canvasEl = null;
+  let tipTimer;
 
-  /** 管理员判断：后台 token 存在，或世界页登录用户 role==='admin'（buildingManager.isAdmin） */
   function isAdmin() {
-    try { if (localStorage.getItem('adminToken')) return true; } catch (e) {}
-    const bm = window.gameWorld && window.gameWorld.buildingManager;
-    return !!(bm && bm.isAdmin === true);
+    return !!window.gameWorld?.buildingManager?.getAdminToken();
   }
 
-  function ensure() {
-    if (btnEl) return true;
-    if (!window.gameWorld || !window.gameWorld.camera || typeof THREE === 'undefined') return false;
+  function sync() {
+    if (!isAdmin()) {
+      active = false;
+      clearTimeout(tipTimer);
+      canvasEl?.removeEventListener('click', onClick, true);
+      btnEl?.removeEventListener('click', toggle);
+      btnEl?.remove();
+      tipEl?.remove();
+      canvasEl = btnEl = tipEl = null;
+      return;
+    }
+    if (btnEl || !window.gameWorld.camera || typeof THREE === 'undefined') return;
+    canvasEl = window.gameWorld.renderer?.domElement || document.getElementById('canvas');
+    if (!canvasEl) return;
     btnEl = document.createElement('button');
     btnEl.textContent = '🎯 取点';
     btnEl.style.cssText = 'position:fixed;right:18px;bottom:120px;z-index:9996;background:#1f6feb;color:#fff;'
@@ -36,15 +45,14 @@
     tipEl.style.cssText = 'position:fixed;right:18px;bottom:168px;z-index:9996;background:rgba(0,0,0,0.85);color:#fff;'
       + 'padding:8px 12px;border-radius:6px;font-size:13px;display:none;font-family:monospace';
     document.body.appendChild(tipEl);
-    return true;
+    btnEl.addEventListener('click', toggle);
+    canvasEl.addEventListener('click', onClick, true);
   }
 
   function pick(clientX, clientY) {
     const world = window.gameWorld;
     const camera = world.camera;
-    const canvas = world.renderer ? world.renderer.domElement : document.getElementById('canvas');
-    if (!canvas) return null;
-    const rect = canvas.getBoundingClientRect();
+    const rect = canvasEl.getBoundingClientRect();
     const ndc = new THREE.Vector2(
       ((clientX - rect.left) / rect.width) * 2 - 1,
       -((clientY - rect.top) / rect.height) * 2 + 1
@@ -61,7 +69,7 @@
   }
 
   function onClick(e) {
-    if (!active) return;
+    if (!active || !isAdmin()) return;
     const p = pick(e.clientX, e.clientY);
     if (!p) return;
     const x = p.x.toFixed(2), z = p.z.toFixed(2);
@@ -69,7 +77,8 @@
     if (tipEl) {
       tipEl.textContent = `取点 (x=${x}, z=${z}) 已复制`;
       tipEl.style.display = 'block';
-      setTimeout(() => { if (tipEl) tipEl.style.display = 'none'; }, 3000);
+      clearTimeout(tipTimer);
+      tipTimer = setTimeout(() => { if (tipEl) tipEl.style.display = 'none'; }, 3000);
     }
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -79,6 +88,7 @@
   }
 
   function fallbackCopy(text) {
+    if (!isAdmin()) return;
     try {
       const ta = document.createElement('textarea');
       ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
@@ -88,6 +98,7 @@
   }
 
   function toggle() {
+    if (!isAdmin()) return;
     active = !active;
     if (btnEl) {
       btnEl.textContent = active ? '🎯 取点中…（再点关闭）' : '🎯 取点';
@@ -95,23 +106,8 @@
     }
   }
 
-  function init() {
-    // 只给管理员用：非管理员（游客/普通玩家）不注入按钮
-    if (!isAdmin()) {
-      // buildingManager.isAdmin 是异步确定的（/api/auth/me），轮询等待，上限 15 次（约 30s）
-      if (_attempts++ < 15) setTimeout(init, 2000);
-      return;
-    }
-    if (!ensure()) {
-      setTimeout(init, 2000);
-      return;
-    }
-    btnEl.addEventListener('click', toggle);
-    document.addEventListener('click', onClick, true);
-  }
-
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-  else init();
+  window.addEventListener('genesis:world-admin', sync);
+  sync();
 
   window.editorTakePoint = {
     _diag: () => ({ installed: true, active, ready: !!btnEl, isAdmin: isAdmin() }),

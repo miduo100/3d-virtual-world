@@ -643,18 +643,40 @@ CREATE TABLE IF NOT EXISTS world_rules (
 );
 
 CREATE TABLE IF NOT EXISTS custom_npcs (
-  id SERIAL PRIMARY KEY,
-  npc_id VARCHAR(100) NOT NULL UNIQUE,
-  name VARCHAR(255) NOT NULL,
-  appearance JSONB,
-  dialog JSONB,
-  quests JSONB,
-  position_x FLOAT DEFAULT 0,
-  position_y FLOAT DEFAULT 0,
-  position_z FLOAT DEFAULT 0,
-  rotation_y FLOAT DEFAULT 0,
-  is_active BOOLEAN DEFAULT TRUE,
-  created_by INTEGER,
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name VARCHAR(100) NOT NULL,
+  avatar_emoji VARCHAR(10) DEFAULT '🤖',
+  description TEXT,
+  world_name VARCHAR(100),
+  tag VARCHAR(100),
+  position JSONB DEFAULT '{"x":0,"y":0,"z":0}',
+  position_set BOOLEAN NOT NULL DEFAULT FALSE,
+  ai_provider VARCHAR(50),
+  ai_model VARCHAR(200),
+  ai_endpoint TEXT,
+  ai_key TEXT,
+  system_prompt TEXT,
+  shape_code TEXT,
+  shape_desc TEXT,
+  detect_range INTEGER DEFAULT 10,
+  approach_range INTEGER DEFAULT 5,
+  greeting TEXT,
+  farewell TEXT,
+  greet_trigger VARCHAR(20) DEFAULT 'approach',
+  is_active BOOLEAN DEFAULT FALSE,
+  roam BOOLEAN DEFAULT FALSE,
+  face_player BOOLEAN DEFAULT TRUE,
+  click_action VARCHAR(32) DEFAULT 'chat',
+  shape_id VARCHAR(20) NOT NULL DEFAULT 'guide',
+  appearance_type VARCHAR(12) NOT NULL DEFAULT 'model',
+  image_url TEXT NOT NULL DEFAULT '',
+  status VARCHAR(16) NOT NULL DEFAULT 'draft',
+  chat_mode VARCHAR(16) NOT NULL DEFAULT 'fixed',
+  faq JSONB NOT NULL DEFAULT '[]',
+  fallback_reply TEXT NOT NULL DEFAULT '',
+  auto_ground BOOLEAN NOT NULL DEFAULT TRUE,
+  voice_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  created_by VARCHAR(100),
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -1099,9 +1121,13 @@ CREATE TRIGGER trigger_update_ai_scenes_updated_at
 -- 第十部分：种子数据
 -- =====================================================================
 
-INSERT INTO admin_users (username, password_hash, email, full_name, role) VALUES
-('admin', '$2b$10$2Xv6EqbUq9r58Q9xwf7hbOCLoQGZN0wLy8d.HO7da3PRUCKKJ2whS', 'admin@example.com', '系统管理员', 'super_admin')
-ON CONFLICT (username) DO NOTHING;
+-- 安全：种子管理员的密码哈希是无人知晓的随机值，无法直接登录。
+-- 安装向导会把 id=1 覆盖成用户在安装表单里设置的账号密码；
+-- 手工安装请执行 npm run init-admin --reset 生成一次性随机密码。
+-- 仅当 admin_users 完全为空时才插入占位行，避免每次启动复活一个 admin 账号。
+INSERT INTO admin_users (username, password_hash, email, full_name, role)
+SELECT 'admin', '$2b$10$02Re6VlP/yHosPt7b4FYb.D.KRmMP.V2oiNzdR.EBjjBFRfUTRD4m', 'admin@example.com', '系统管理员', 'super_admin'
+WHERE NOT EXISTS (SELECT 1 FROM admin_users);
 
 INSERT INTO ai_providers (provider_name, display_name, provider_type, is_enabled, is_default, config_schema, description) VALUES
 ('tencent_hunyuan', '腾讯混元（对话+3D）', 'chat,image_to_3d', true, true,

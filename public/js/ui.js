@@ -169,7 +169,7 @@ class UI {
 
     shopWindow.innerHTML = `
       <div style="font-weight: bold; font-size: 18px; margin-bottom: 10px;">
-        商店: ${shop.shop_name}
+        ${PlayerText.t("商店:")} ${shop.shop_name}
       </div>
       <div id="shopItems" style="max-height: 300px; overflow-y: auto; margin-bottom: 10px;">
       </div>
@@ -181,7 +181,7 @@ class UI {
         cursor: pointer;
         font-weight: bold;
         width: 100%;
-      ">关闭</button>
+      " data-pt="关闭">${PlayerText.t("关闭")}</button>
     `;
 
     document.body.appendChild(shopWindow);
@@ -198,12 +198,12 @@ class UI {
       `;
       itemEl.innerHTML = `
         <div style="font-weight: bold;">${item.item_name}</div>
-        <div style="font-size: 12px;">价格: ¥${item.price}</div>
-        <div style="font-size: 12px;">库存: ${item.quantity}</div>
+        <div style="font-size: 12px;">${PlayerText.t("价格:")} ¥${item.price}</div>
+        <div style="font-size: 12px;">${PlayerText.t("库存:")} ${item.quantity}</div>
       `;
 
       itemEl.addEventListener('click', () => {
-        this.addChatMessage('系统', `购买了 ${item.item_name}`);
+        this.addChatMessage(PlayerText.t("系统"), `${PlayerText.t("购买了")} ${item.item_name}`);
       });
 
       itemsContainer.appendChild(itemEl);

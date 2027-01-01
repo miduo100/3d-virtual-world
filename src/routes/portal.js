@@ -6,6 +6,7 @@ const express = require('express');
 const router = express.Router();
 const db = require('../database/db');
 const { authenticateToken: auth } = require('../middleware/auth');
+const { portalText, returnText } = require('../services/portalLocalization');
 
 // 获取所有传送门
 router.get('/', async (req, res) => {
@@ -68,11 +69,12 @@ router.post('/create', auth, async (req, res) => {
     }
 
     // 插入新传送门
+    const localized = portalText(req.body);
     const result = await db.query(
       `INSERT INTO portals 
        (name, description, source_position, target_position, target_world_url, 
-        portal_type, is_bidirectional, cooldown_seconds, required_level, created_by) 
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) 
+        portal_type, is_bidirectional, cooldown_seconds, required_level, created_by, source_locale, translations)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
        RETURNING *`,
       [
         name,
@@ -84,19 +86,20 @@ router.post('/create', auth, async (req, res) => {
         is_bidirectional,
         cooldown_seconds,
         required_level,
-        req.userId
+        req.userId, localized.source_locale, localized.translations
       ]
     );
 
     // 如果是双向传送门，自动创建返回传送门
     if (is_bidirectional && portal_type === 'local') {
+      const back = returnText(name, localized);
       await db.query(
         `INSERT INTO portals 
          (name, description, source_position, target_position, target_world_url, 
-          portal_type, is_bidirectional, cooldown_seconds, required_level, created_by) 
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+          portal_type, is_bidirectional, cooldown_seconds, required_level, created_by, source_locale, translations)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
         [
-          `${name} (返回)`,
+          back.name,
           description,
           JSON.stringify(target_position),
           JSON.stringify(source_position),
@@ -105,7 +108,7 @@ router.post('/create', auth, async (req, res) => {
           is_bidirectional,
           cooldown_seconds,
           required_level,
-          req.userId
+          req.userId, localized.source_locale, back.translations
         ]
       );
     }
@@ -115,6 +118,7 @@ router.post('/create', auth, async (req, res) => {
       portal: result.rows[0]
     });
   } catch (error) {
+    if (error.code === 'INVALID_PORTAL_TRANSLATION') return res.status(400).json({ error: error.message, code: error.code });
     console.error('创建传送门失败:', error);
     res.status(500).json({ error: '创建传送门失败' });
   }
@@ -220,7 +224,7 @@ router.put('/:id', auth, async (req, res) => {
 
     // 检查传送门是否存在且用户是创建者
     const checkResult = await db.query(
-      'SELECT created_by FROM portals WHERE id = $1',
+      'SELECT created_by, name, description, source_locale, translations, xmin::text AS text_revision FROM portals WHERE id = $1',
       [id]
     );
 
@@ -236,6 +240,12 @@ router.put('/:id', auth, async (req, res) => {
     const updates = [];
     const values = [];
     let paramCount = 1;
+
+    if (name !== undefined || description !== undefined || req.body.source_locale !== undefined || req.body.translations !== undefined) {
+      const localized = portalText(req.body, checkResult.rows[0]);
+      updates.push(`source_locale = $${paramCount++}`, `translations = $${paramCount++}`);
+      values.push(localized.source_locale, localized.translations);
+    }
 
     if (name !== undefined) {
       updates.push(`name = $${paramCount++}`);
@@ -271,16 +281,17 @@ router.put('/:id', auth, async (req, res) => {
     }
 
     updates.push('updated_at = CURRENT_TIMESTAMP');
-    values.push(id);
-
-    const query = `UPDATE portals SET ${updates.join(', ')} WHERE id = $${paramCount} RETURNING *`;
+    values.push(id, req.body.text_revision || checkResult.rows[0].text_revision);
+    const query = `UPDATE portals SET ${updates.join(', ')} WHERE id = $${paramCount} AND xmin::text = $${paramCount + 1} RETURNING *`;
     const result = await db.query(query, values);
+    if (!result.rowCount) return res.status(409).json({ error: 'PORTAL_UPDATED', code: 'PORTAL_UPDATED' });
 
     res.json({
       message: '传送门更新成功',
       portal: result.rows[0]
     });
   } catch (error) {
+    if (error.code === 'INVALID_PORTAL_TRANSLATION') return res.status(400).json({ error: error.message, code: error.code });
     console.error('更新传送门失败:', error);
     res.status(500).json({ error: '更新传送门失败' });
   }

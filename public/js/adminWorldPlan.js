@@ -40,25 +40,25 @@
     if (!bar) return;
     built = true;
     bar.insertAdjacentHTML('beforeend',
-      '<button class="sub-tab" id="awp-tab" onclick="switchSubTab(\'ai-world-brain\',\'awb-plan\',this)">📋 世界规划</button>');
+      ('<button class="sub-tab" id="awp-tab" onclick="switchSubTab(\'ai-world-brain\',\'awb-plan\',this)">📋 ' + adminLabel("世界规划", "World planning") + '</button>'));
     const wrap = document.createElement('div');
     wrap.id = 'ai-world-brain-sub-awb-plan';
     wrap.className = 'sub-page';
     wrap.style.display = 'none';
     wrap.innerHTML =
-      '<div class="awb-panel" style="margin-bottom:12px;"><h3>🎯 世界目标</h3>' +
-        '<div class="awb-field"><label>目标标题</label><input type="text" id="awp-gtitle" maxlength="200" style="width:100%;" placeholder="例如：把出生点附近做成有生活气息的小镇"></div>' +
-        '<div class="awb-field"><label>愿景（长文本，AI 规划的输入）</label><textarea id="awp-gvision" rows="3" style="width:100%;" placeholder="描述你想要的世界样子……"></textarea></div>' +
-        '<div class="awb-field"><label>硬性规则（每行一条，AI 不可违反）</label><textarea id="awp-ghard" rows="2" style="width:100%;" placeholder="不能破坏管理员手建的资产&#10;新建筑必须贴地"></textarea></div>' +
-        '<div class="awb-field"><label>偏好（每行一条）</label><textarea id="awp-gsoft" rows="2" style="width:100%;" placeholder="多建社交聚集点"></textarea></div>' +
-        '<label style="display:block;margin:6px 0;"><input type="checkbox" id="awp-gprimary"> 设为主目标（同时只一个）</label>' +
-        '<button id="awp-gcreate" style="background:var(--green);color:#08130c;font-weight:600;border:none;border-radius:8px;padding:7px 16px;cursor:pointer;">✔ 保存目标</button>' +
+      ('<div class="awb-panel" style="margin-bottom:12px;"><h3>🎯 ' + adminLabel("世界目标", "World goals") + '</h3>') +
+        ('<div class="awb-field"><label>' + adminLabel("目标标题", "Title") + '</label><input type="text" id="awp-gtitle" maxlength="200" style="width:100%;" placeholder="' + adminText("例如：把出生点附近做成有生活气息的小镇", "e.g. Build a lively town near spawn") + '"></div>') +
+        ('<div class="awb-field"><label>' + adminLabel("愿景（长文本，AI 规划的输入）", "Vision (used by AI)") + '</label><textarea id="awp-gvision" rows="3" style="width:100%;" placeholder="' + adminText("描述你想要的世界样子……", "Describe your world…") + '"></textarea></div>') +
+        ('<div class="awb-field"><label>' + adminLabel("硬性规则（每行一条，AI 不可违反）", "Hard rules (one per line)") + '</label><textarea id="awp-ghard" rows="2" style="width:100%;" placeholder="' + adminText("不能破坏管理员手建的资产&#10;新建筑必须贴地", "Protect manual assets&#10;Ground all new buildings") + '"></textarea></div>') +
+        ('<div class="awb-field"><label>' + adminLabel("偏好（每行一条）", "Preferences (one per line)") + '</label><textarea id="awp-gsoft" rows="2" style="width:100%;" placeholder="' + adminText("多建社交聚集点", "Add social spaces") + '"></textarea></div>') +
+        ('<label style="display:block;margin:6px 0;"><input type="checkbox" id="awp-gprimary"> ' + adminText("设为主目标（同时只一个）", "Set as the only primary goal") + '</label>') +
+        ('<button id="awp-gcreate" style="background:var(--green);color:#08130c;font-weight:600;border:none;border-radius:8px;padding:7px 16px;cursor:pointer;">✔ ' + adminLabel("保存目标", "Save goal") + '</button>') +
         '<div id="awp-goals" style="margin-top:10px;"></div>' +
       '</div>' +
-      '<div class="awb-panel" style="margin-bottom:12px;"><h3>🗺️ 规划（5 阶段 · draft → review → approved）</h3>' +
-        '<div class="awb-redline">Phase 3 结束时 AI <b>仍不能改世界</b>：approve 后执行会因工具未注册明确失败（Phase 4 注册工具后生效）——这是设计内行为，不是故障。</div>' +
-        '<div class="awb-inline" style="margin:8px 0;">用目标 <select id="awp-gsel" style="max-width:340px;"></select>' +
-        ' <button id="awp-gen" style="border:none;border-radius:8px;padding:7px 14px;cursor:pointer;background:#2b6cb0;color:#fff;">✨ 生成规划</button></div>' +
+      ('<div class="awb-panel" style="margin-bottom:12px;"><h3>🗺️ ' + adminLabel("规划（5 阶段 · draft → review → approved）", "Five-phase plan · draft → review → approved") + '</h3>') +
+        ('<div class="awb-redline">' + adminLabel("Phase 3 结束时 AI", "At the end of phase 3, AI ") + ' <b>' + adminLabel("仍不能改世界", "cannot edit the world") + '</b>：' + adminText("approve 后执行会因工具未注册明确失败（Phase 4 注册工具后生效）——这是设计内行为，不是故障。", ". Execution requires tools coming in phase 4.") + '</div>') +
+        ('<div class="awb-inline" style="margin:8px 0;">' + adminLabel("用目标", "Goal") + ' <select id="awp-gsel" style="max-width:340px;"></select>') +
+        (' <button id="awp-gen" style="border:none;border-radius:8px;padding:7px 14px;cursor:pointer;background:#2b6cb0;color:#fff;">✨ ' + adminLabel("生成规划", "Generate plan") + '</button></div>') +
         '<div id="awp-msg" class="awb-msg"></div>' +
         '<div id="awp-plans"></div>' +
         '<div id="awp-detail"></div>' +
@@ -66,8 +66,6 @@
     page.appendChild(wrap);
     $('awp-gcreate').onclick = createGoal;
     $('awp-gen').onclick = generate;
-    loadGoals();
-    loadPlans();
   }
 
   const lines = (id) => String($(id).value || '').split('\n').map((s) => s.trim()).filter(Boolean);
@@ -77,30 +75,30 @@
         title: $('awp-gtitle').value, vision: $('awp-gvision').value,
         hardRules: lines('awp-ghard'), softPrefs: lines('awp-gsoft'), isPrimary: $('awp-gprimary').checked,
       });
-      msg('目标已保存', true);
+      msg(adminText("目标已保存", "Goal saved"), true);
       loadGoals();
-    } catch (e) { msg('保存失败：' + e.message, false); }
+    } catch (e) { msg(adminText("保存失败：", "Save failed: ") + e.message, false); }
   }
   async function loadGoals() {
     try {
       const j = await jreq('GET', API + '/goals');
       $('awp-goals').innerHTML = (j.goals || []).map((g) =>
         '<div style="padding:6px 10px;border-left:3px solid ' + (g.is_primary ? 'var(--green)' : '#3a4a66') + ';margin:4px 0;background:rgba(255,255,255,.04);">' +
-        '<b>' + esc(g.title) + '</b>' + (g.is_primary ? ' <span style="color:var(--green)">★主目标</span>' : '') +
+        '<b>' + esc(g.title) + '</b>' + (g.is_primary ? (' <span style="color:var(--green)">★' + adminLabel("主目标", "Primary") + '</span>') : '') +
         '<div style="color:#9ab;font-size:12px;">' + esc((g.vision || '').slice(0, 120)) + '</div>' +
-        '<div style="color:#789;font-size:11px;">硬规则 ' + (g.hard_rules || []).length + ' 条 · 偏好 ' + (g.soft_prefs || []).length + ' 条</div></div>'
-      ).join('') || '<div style="color:#889;">还没有目标——先写一个。</div>';
+        ('<div style="color:#789;font-size:11px;">' + adminText("硬规则", "Rules") + ' ') + (g.hard_rules || []).length + (' ' + adminText("条 · 偏好", " · Preferences ") + ' ') + (g.soft_prefs || []).length + (' ' + adminText("条", " items") + '</div></div>')
+      ).join('') || ('<div style="color:#889;">' + adminLabel("还没有目标——先写一个。", "Add a goal first.") + '</div>');
       $('awp-gsel').innerHTML = (j.goals || []).map((g) => '<option value="' + g.id + '">' + esc(g.title) + (g.is_primary ? ' ★' : '') + '</option>').join('');
     } catch (e) { /* 静默：面板未打开时 */ }
   }
   async function generate() {
     const goalId = $('awp-gsel').value;
-    if (!goalId) { msg('先选一个目标', false); return; }
+    if (!goalId) { msg(adminText("先选一个目标", "Select a goal."), false); return; }
     try {
       const j = await jreq('POST', API + '/plans/generate', { goalId: goalId });
-      msg('已生成规划「' + j.plan.title + '」v' + j.plan.version + '（draft，' + (j.stats ? j.stats.steps : '?') + ' 步）——请人工审阅', true);
+      msg(adminText("已生成规划「", "Generated plan 「") + j.plan.title + '」v' + j.plan.version + '（draft，' + (j.stats ? j.stats.steps : '?') + (' ' + adminText("步）——请人工审阅", " steps). Review required.")), true);
       loadPlans();
-    } catch (e) { msg('生成失败：' + e.message, false); }
+    } catch (e) { msg(adminText("生成失败：", "Generation failed: ") + e.message, false); }
   }
   async function loadPlans() {
     try {
@@ -109,9 +107,9 @@
         const c = ST_COLORS[p.status] || '#888';
         return '<div style="padding:8px 10px;border-left:3px solid ' + c + ';margin:6px 0;background:rgba(255,255,255,.04);cursor:pointer;" onclick="adminWorldPlan.open(\'' + p.id + '\')">' +
           '<b>' + esc(p.title) + '</b> <span style="color:' + c + '">[' + p.status + ']</span> v' + p.version + ' rev' + p.revision +
-          ' <span style="color:#9ab;font-size:12px;">' + (p.step_count || 0) + ' 步</span>' +
+          ' <span style="color:#9ab;font-size:12px;">' + (p.step_count || 0) + (' ' + adminText("步", " steps") + '</span>') +
           '<div style="color:#789;font-size:11px;">' + esc((p.summary || '').slice(0, 140)) + '</div></div>';
-      }).join('') || '<div style="color:#889;">还没有规划。</div>';
+      }).join('') || ('<div style="color:#889;">' + adminLabel("还没有规划。", "No plans yet.") + '</div>');
     } catch (e) { /* 静默 */ }
   }
   async function open(id) {
@@ -134,53 +132,53 @@
             '</select></td>' +
             '<td style="padding:2px 6px;"><button onclick="adminWorldPlan.delStep(\'' + s.id + '\')" style="cursor:pointer;">🗑</button></td></tr>';
         }).join('');
-        return '<details ' + (ph.no === 1 ? 'open' : '') + ' style="margin:6px 0;"><summary>阶段 ' + ph.no + '：' + esc(ph.title) +
-          ' <span style="color:#9ab;font-size:12px;">[' + esc(ph.purpose) + ']</span>（' + (byPhase[ph.no] || []).length + ' 步）</summary>' +
+        return '<details ' + (ph.no === 1 ? 'open' : '') + (' style="margin:6px 0;"><summary>' + adminText("阶段", "Phase ") + ' ') + ph.no + '：' + esc(ph.title) +
+          ' <span style="color:#9ab;font-size:12px;">[' + esc(ph.purpose) + ']</span>（' + (byPhase[ph.no] || []).length + (' ' + adminText("步）", " steps)") + '</summary>') +
           '<table style="width:100%;font-size:12px;border-collapse:collapse;">' +
-          '<tr style="color:#789;"><th>#</th><th>工具</th><th>风险</th><th>理由</th><th>状态</th><th>改风险</th><th></th></tr>' + steps + '</table>' +
-          '<button onclick="adminWorldPlan.delPhase(\'' + p.id + '\',' + ph.no + ')" style="margin-top:4px;cursor:pointer;">🗑 删除整个阶段 ' + ph.no + '</button></details>';
+          ('<tr style="color:#789;"><th>#</th><th>' + adminLabel("工具", "Tool") + '</th><th>' + adminLabel("风险", "Risk") + '</th><th>' + adminLabel("理由", "Reason") + '</th><th>' + adminLabel("状态", "Status") + '</th><th>' + adminLabel("改风险", "Adjust risk") + '</th><th></th></tr>') + steps + '</table>' +
+          '<button onclick="adminWorldPlan.delPhase(\'' + p.id + '\',' + ph.no + (')" style="margin-top:4px;cursor:pointer;">🗑 ' + adminText("删除整个阶段", "Delete phase") + ' ') + ph.no + '</button></details>';
       }).join('');
       const canDecide = p.status === 'review';
       $('awp-detail').innerHTML =
         '<div class="awb-panel" style="margin-top:10px;"><h3>' + esc(p.title) + ' <span style="color:' + (ST_COLORS[p.status] || '#888') + '">[' + p.status + ']</span> v' + p.version + ' rev' + p.revision + '</h3>' +
         '<div style="color:#abc;margin:6px 0;">' + esc(p.summary || p.overview || '') + '</div>' +
         '<div style="margin:8px 0;">' +
-          '<button onclick="adminWorldPlan.act(\'' + p.id + '\',\'submit\')">📨 提交审核</button> ' +
-          '<button ' + (canDecide ? '' : 'disabled') + ' onclick="adminWorldPlan.act(\'' + p.id + '\',\'approve\')" style="background:var(--green);color:#08130c;font-weight:600;">✔ 批准</button> ' +
-          '<button ' + (canDecide ? '' : 'disabled') + ' onclick="adminWorldPlan.act(\'' + p.id + '\',\'reject\')" style="background:#c33;color:#fff;">✘ 驳回</button> ' +
-          '<button onclick="adminWorldPlan.act(\'' + p.id + '\',\'pause\')">⏸ 暂停</button> ' +
-          '<button onclick="adminWorldPlan.act(\'' + p.id + '\',\'resume\')">▶ 继续</button> ' +
-          '<button onclick="adminWorldPlan.reload()">↻ 刷新</button></div>' +
+          '<button onclick="adminWorldPlan.act(\'' + p.id + ('\',\'submit\')">📨 ' + adminText("提交审核", "Submit for review") + '</button> ') +
+          '<button ' + (canDecide ? '' : 'disabled') + ' onclick="adminWorldPlan.act(\'' + p.id + ('\',\'approve\')" style="background:var(--green);color:#08130c;font-weight:600;">✔ ' + adminText("批准", "Approve") + '</button> ') +
+          '<button ' + (canDecide ? '' : 'disabled') + ' onclick="adminWorldPlan.act(\'' + p.id + ('\',\'reject\')" style="background:#c33;color:#fff;">' + adminText("✘ 驳回", "✘ Reject") + '</button> ') +
+          '<button onclick="adminWorldPlan.act(\'' + p.id + ('\',\'pause\')">⏸ ' + adminText("暂停", "Pause") + '</button> ') +
+          '<button onclick="adminWorldPlan.act(\'' + p.id + ('\',\'resume\')">▶ ' + adminText("继续", "Resume") + '</button> ') +
+          ('<button onclick="adminWorldPlan.reload()">' + adminLabel("↻ 刷新", "↻ Refresh") + '</button></div>') +
         '<div>' + phasesHtml + '</div></div>';
-    } catch (e) { msg('加载失败：' + e.message, false); }
+    } catch (e) { msg(adminText("加载失败：", "Load failed: ") + e.message, false); }
   }
   async function act(id, action) {
     try {
       let body = {};
       if (action === 'reject') {
-        const reason = prompt('驳回原因（必填，AI 据此重规划）：');
-        if (!reason || !reason.trim()) { msg('必须写驳回原因', false); return; }
+        const reason = prompt(adminText("驳回原因（必填，AI 据此重规划）：", "Enter rejection reason for replanning: "));
+        if (!reason || !reason.trim()) { msg(adminText("必须写驳回原因", "A reason is required."), false); return; }
         body.reason = reason;
       }
-      if (action === 'approve' && !confirm('批准后 Runtime 会开始尝试执行（Phase 3 无工具，会明确报 TOOL_NOT_REGISTERED）。确认批准？')) return;
+      if (action === 'approve' && !confirm(adminText("批准后 Runtime 会开始尝试执行（Phase 3 无工具，会明确报 TOOL_NOT_REGISTERED）。确认批准？", "Approve and start execution? Phase 3 returns TOOL_NOT_REGISTERED until tools are available."))) return;
       await jreq('POST', API + '/plans/' + id + '/' + action, body);
-      msg('已' + ({ submit: '提交审核', approve: '批准', reject: '驳回', pause: '暂停', resume: '继续' }[action] || action), true);
+      msg(adminText("已", "Result: ") + ({ submit: adminText("提交审核", "Submit for review"), approve: adminText("批准", "Approve"), reject: adminText("驳回", "Rejected"), pause: adminText("暂停", "Pause"), resume: adminText("继续", "Resume") }[action] || action), true);
       open(id); loadPlans();
-    } catch (e) { msg('操作失败：' + e.message, false); }
+    } catch (e) { msg(adminText("操作失败：", "Operation failed: ") + e.message, false); }
   }
   async function setRisk(stepId, risk) {
     try {
       await jreq('PUT', API + '/steps/' + stepId, { risk_tier: risk });
-      msg('风险等级已改为 ' + risk + '（人工设定🔒，AI 不得降级；规划已回 draft）', true);
-    } catch (e) { msg('修改失败：' + e.message, false); }
+      msg((adminText("风险等级已改为", "Risk set to ") + ' ') + risk + ('（' + adminText("人工设定🔒，AI 不得降级；规划已回 draft）", "manual lock. AI cannot lower this risk. Plan returned to draft）")), true);
+    } catch (e) { msg(adminText("修改失败：", "Change failed: ") + e.message, false); }
   }
   async function delStep(stepId) {
-    if (!confirm('删除这个步骤？（规划回 draft）')) return;
-    try { await jreq('PUT', API + '/steps/' + stepId, { deleted: true }); msg('步骤已删除', true); } catch (e) { msg('删除失败：' + e.message, false); }
+    if (!confirm(adminText("删除这个步骤？（规划回 draft）", "Delete this step and return to draft?"))) return;
+    try { await jreq('PUT', API + '/steps/' + stepId, { deleted: true }); msg(adminText("步骤已删除", "Step deleted"), true); } catch (e) { msg(adminText("删除失败：", "Delete failed: ") + e.message, false); }
   }
   async function delPhase(planId, no) {
-    if (!confirm('删除阶段 ' + no + ' 及其全部步骤？（规划回 draft）')) return;
-    try { await jreq('PUT', API + '/plans/' + planId, { removePhaseNo: no }); msg('阶段已删除', true); open(planId); } catch (e) { msg('删除失败：' + e.message, false); }
+    if (!confirm((adminText("删除阶段", "Delete phase ") + ' ') + no + (' ' + adminText("及其全部步骤？（规划回 draft）", " and all steps? The plan returns to draft.")))) return;
+    try { await jreq('PUT', API + '/plans/' + planId, { removePhaseNo: no }); msg(adminText("阶段已删除", "Phase deleted"), true); open(planId); } catch (e) { msg(adminText("删除失败：", "Delete failed: ") + e.message, false); }
   }
 
   function start() {

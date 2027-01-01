@@ -8,10 +8,15 @@ const API_BASE = '/api';
 let currentPortalId = null;
 
 // 检查管理员登录状态
+function adminLoginUrl() {
+  const destination = ['#mcp', '#gameplay', '#admin/gameplay'].includes(location.hash) ? location.hash : '';
+  return '/admin_login.html' + destination;
+}
+
 function checkAuth() {
   const token = localStorage.getItem('adminToken');
   if (!token) {
-    window.location.href = '/admin_login.html';
+    window.location.href = adminLoginUrl();
     return false;
   }
   return true;
@@ -35,10 +40,15 @@ async function apiRequest(endpoint, options = {}) {
     alert('管理员权限不足或登录已过期，请重新登录');
     localStorage.removeItem('adminToken');
     localStorage.removeItem('adminUser');
-    window.location.href = '/admin_login.html';
+    window.location.href = adminLoginUrl();
     throw new Error('Unauthorized');
   }
 
+  // An old server may return an HTML 404 here. Distinguish it from a network
+  // failure so the editor cannot silently discard a newly entered translation.
+  if (response.status === 404 && endpoint === '/admin/translations/settings') {
+    throw new Error('TRANSLATION_SERVER_OUTDATED');
+  }
   const data = await response.json();
   if (!response.ok) {
     throw new Error(data.error || '请求失败');
@@ -57,38 +67,7 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-// 初始化
-window.addEventListener('DOMContentLoaded', async () => {
-  if (!checkAuth()) return;
-  
-  // 优先加载关键数据，避免同时发起过多请求
-  try {
-    await loadStats();
-  } catch (e) {
-    console.error('加载统计失败:', e);
-  }
-  
-  // 其他数据延迟加载
-  setTimeout(() => {
-    try {
-      loadUsers();
-    } catch (e) {}
-  }, 100);
-  
-  setTimeout(() => {
-    try {
-      loadPortals();
-    } catch (e) {}
-  }, 200);
-  
-  setTimeout(() => {
-    try {
-      loadWorlds();
-    } catch (e) {}
-  }, 300);
-  
-  // 日志最后加载或按需加载
-});
+window.addEventListener('DOMContentLoaded', checkAuth);
 
 // 切换标签页
 function switchTab(tab) {
@@ -117,68 +96,213 @@ function switchTab(tab) {
 }
 // switchSubTab 已在 admin.html 内联脚本中定义，此处不重复覆盖
 
-// ==================== 统计信息 ====================
-
-/** 秒 → 人类可读（45s / 3m 20s / 1h 12m） */
-function fmtDuration(sec) {
-  if (!sec || sec < 0) return '—';
-  if (sec < 60) return sec + 's';
-  const m = Math.floor(sec / 60);
-  if (m < 60) return m + 'm ' + (sec % 60) + 's';
-  return Math.floor(m / 60) + 'h ' + (m % 60) + 'm';
-}
-
-/**
- * 访客访问统计（口径：真的进了世界才算一次访问）
- * 当前在线取 WS 内存，其余按北京时间切日聚合
- */
-async function loadVisitorStats() {
-  try {
-    const vs = await apiRequest('/admin/visitor-stats?days=7');
-    const set = (id, text) => {
-      const el = document.getElementById(id);
-      if (el) el.textContent = text;
-    };
-
-    const online = vs.online || { total: 0, guest: 0, user: 0 };
-    set('stat-online', online.total);
-    set('stat-online-sub', `游客 ${online.guest} · 用户 ${online.user}`);
-
-    const today = vs.today || { uv: 0, guest_uv: 0, user_uv: 0, sessions: 0 };
-    set('stat-visitors', today.uv);
-    set('stat-visitors-sub', `游客 ${today.guest_uv} · 登录 ${today.user_uv} · 会话 ${today.sessions}`);
-
-    const avg = vs.avg || { guest: {}, user: {} };
-    set('stat-avg-stay', fmtDuration(avg.guest && avg.guest.avgSec));
-    set('stat-avg-stay-sub', `游客中位 ${fmtDuration(avg.guest && avg.guest.medianSec)} · 登录 ${fmtDuration(avg.user && avg.user.avgSec)}`);
-
-    const ratio = today.uv ? Math.round((today.guest_uv / today.uv) * 100) : null;
-    set('stat-guest-ratio', ratio === null ? '—' : ratio + '%');
-    set('stat-guest-ratio-sub', `近 ${vs.windowDays || 7} 天已结束 ${(avg.guest && avg.guest.closed) || 0} 场游客会话`);
-  } catch (error) {
-    console.error('加载访客统计失败:', error);
-  }
-}
-
-async function loadStats() {
-  try {
-    const stats = await apiRequest('/admin/stats');
-    document.getElementById('stat-users').textContent = stats.users.count;
-    document.getElementById('stat-characters').textContent = stats.characters.count;
-    document.getElementById('stat-buildings').textContent = stats.buildings.count;
-    document.getElementById('stat-portals').textContent = stats.portals.count;
-    document.getElementById('stat-worlds').textContent = stats.remoteWorlds.count;
-    document.getElementById('stat-teleports').textContent = stats.totalTeleports.count;
-    document.getElementById('stat-today').textContent = stats.todayTeleports.count;
-  } catch (error) {
-    console.error('加载统计失败:', error);
-  }
-
-  // 访客统计单独兜底：即使上面 /admin/stats 挂了，在线和停留也能显示
-  loadVisitorStats();
-}
-
 // ==================== 传送门管理 ====================
+
+// Keep an open form intact during language changes. The source language is
+// independent of the administrator's own interface language.
+const portalEditor = (() => {
+  const t = PortalLocale.t;
+  const form = document.getElementById('portalForm');
+  const get = key => document.getElementById('portal-' + key);
+  const source = get('source-locale');
+  const target = () => source.value === 'zh-CN' ? 'en-US' : 'zh-CN';
+  const lock = get('translation-lock');
+  const draft = get('translation-draft');
+  const review = get('translation-review');
+  const status = get('translation-status');
+  const save = form.querySelector('button[type=submit]');
+  const fields = ['name', 'description'];
+  const translated = field => get('translated-' + field);
+  const infer = () => /[\u3400-\u9fff]/.test(get('name').value + get('description').value) ? 'zh-CN' : 'en-US';
+  const copy = Array.from(form.querySelectorAll('[data-portal-en]'), el => [el, el.textContent, el.dataset.portalEn]);
+  const updateRequired = () => t('此服务器尚未支持传送门译文。请更新并重启服务后再保存译文。', 'This server does not support portal translations yet. Update and restart the server before saving translations.');
+  let state;
+
+  function stale(field) {
+    return !!translated(field).value.trim() && state.basedOn[field] !== get(field).value;
+  }
+
+  function render() {
+    for (const [node, zh, en] of copy) {
+      if (node.textContent !== t(zh, en)) node.textContent = t(zh, en);
+    }
+    get('target-name-manual').placeholder = t('梦幻世界', 'Dream World');
+    if (!state) return;
+    get('translation-title').textContent = target() === 'en-US'
+      ? t('英文译文（选填）', 'English translation (optional)')
+      : t('中文译文（选填）', 'Chinese translation (optional)');
+    for (const field of fields) translated(field).lang = target();
+    const outdated = fields.some(stale);
+    const enabled = state.settings?.enabled;
+    draft.disabled = !enabled || lock.checked || state.busy || !get('name').value.trim();
+    draft.style.opacity = draft.disabled ? '.55' : '1';
+    draft.style.cursor = draft.disabled ? 'not-allowed' : 'pointer';
+    review.style.display = outdated ? 'inline-block' : 'none';
+    status.style.color = outdated || state.warning || state.unsupported ? '#ffcc89' : '#aabbcc';
+    const info = [];
+    if (state.busy) info.push(t('正在生成译文…', 'Generating a draft…'));
+    if (state.warning) info.push(state.warning);
+    if (outdated) info.push(t('原文已改，旧译文需确认。确认前该项显示原文。', 'The source changed. Until you review the old translation, players see the original.'));
+    if (state.unsupported) info.push(updateRequired());
+    else if (!enabled) info.push(t('可手填，留空时显示原文。AI 翻译未启用或暂不可用。', 'Enter a translation or leave it blank to show the original. AI translation is off or unavailable.'));
+    else if (lock.checked) info.push(t('手动编辑已受保护，解锁后可生成新译文。', 'Protected. Unlock to generate a new draft.'));
+    else if (state.settings.auto) info.push(t('保存时自动补译，失败时保留原文。', 'Saving fills in missing translations. If it fails, the original is kept.'));
+    else info.push(t('未填写的部分将显示原文。', 'Untranslated fields show the original.'));
+    status.textContent = info.join(' ');
+  }
+
+  async function open(portal = {}) {
+    document.getElementById('portalModalTitle').dataset.i18n = portal.id ? 'adminFed.fedPortalModalTitleEdit' : 'adminFed.fedPortalModalTitle';
+    source.value = portal.source_locale || (portal.name ? infer() : PortalLocale.locale());
+    const previous = portal.translations?.[target()] || {};
+    const current = state = {
+      portal, manualLanguage: !!portal.id, basedOn: {}, edits: 0, busy: false,
+      lastSource: source.value, settings: null, warning: ''
+    };
+    for (const field of fields) {
+      translated(field).value = previous[field] || '';
+      state.basedOn[field] = previous.needs_review?.[field] ? null : get(field).value;
+    }
+    lock.checked = !!previous.locked;
+    save.disabled = false;
+    render();
+    current.ready = apiRequest('/admin/translations/settings', {
+      cache: 'no-store', signal: window.AbortSignal?.timeout?.(5000)
+    }).then(settings => { current.settings = settings; })
+      .catch(error => { current.unsupported = error.message === 'TRANSLATION_SERVER_OUTDATED'; })
+      .finally(() => { if (state === current) render(); });
+    await current.ready;
+  }
+
+  form.addEventListener('input', event => {
+    if (!state) return;
+    state.edits++;
+    state.warning = '';
+    const field = fields.find(key => event.target === translated(key));
+    if (field) {
+      state.basedOn[field] = get(field).value;
+      if (translated(field).value.trim()) lock.checked = true;
+      state.manualLanguage = true;
+    }
+    if (event.target === source) {
+      state.manualLanguage = true;
+      if (fields.some(key => translated(key).value.trim()) && source.value !== state.lastSource) {
+        // Do not silently relabel existing text as the other language.
+        source.value = state.lastSource;
+        state.warning = t('切换原文语言前请先清空译文。', 'Clear the translation before changing the source language.');
+      }
+    } else if (!state.manualLanguage && fields.some(key => get(key).value.trim())) {
+      source.value = infer();
+    }
+    state.lastSource = source.value;
+    render();
+  });
+
+  review.onclick = () => {
+    if (!state) return;
+    state.edits++;
+    for (const field of fields) state.basedOn[field] = get(field).value;
+    lock.checked = true;
+    render();
+  };
+
+  async function generate(automatic) {
+    const current = state;
+    const edits = current.edits;
+    if (draft.disabled) return true;
+    // Fill gaps first. An explicit second request can replace a complete,
+    // unlocked translation, but only after the editor confirms.
+    const nonEmpty = fields.filter(key => get(key).value.trim());
+    const missing = nonEmpty.filter(key => !translated(key).value.trim() || stale(key));
+    const fill = automatic || missing.length ? missing : nonEmpty;
+    if (!fill.length) return true;
+    if (!automatic && fill.some(key => translated(key).value.trim()) &&
+        !confirm(t('生成后将替换未锁定的译文，继续吗？', 'Replace the unlocked translation with an AI draft?'))) return false;
+    current.busy = true;
+    current.warning = '';
+    save.disabled = true;
+    render();
+    try {
+      const result = await apiRequest('/admin/translations/draft', {
+        method: 'POST',
+        body: JSON.stringify({ name: get('name').value, description: get('description').value, sourceLocale: source.value })
+      });
+      if (state !== current || edits !== current.edits || lock.checked) return false;
+      if (fill.some(field => typeof result[field] !== 'string' || !result[field].trim() ||
+          result[field].length > translated(field).maxLength)) throw new Error('INVALID_OUTPUT');
+      for (const field of fill) {
+        translated(field).value = result[field];
+        current.basedOn[field] = get(field).value;
+      }
+      current.manualLanguage = true;
+      return true;
+    } catch (error) {
+      if (state !== current || edits !== current.edits) return false;
+      current.warning = error.message === 'DAILY_LIMIT'
+        ? t('今日 AI 翻译次数已用完。', 'Daily translation limit reached.')
+        : t('生成失败，可手动填写。', 'Could not generate a draft. You can enter it manually.');
+      if (automatic) alert(current.warning + ' ' + t('将保存原文并保留现有译文。', 'The original and existing translations will be saved.'));
+      return automatic;
+    } finally {
+      if (state === current) {
+        current.busy = false;
+        save.disabled = false;
+        if (edits !== current.edits) current.warning = t('表单已修改，已忽略旧请求。请重新保存。', 'The form changed. The previous draft was ignored. Save again.');
+        render();
+      }
+    }
+  }
+  draft.onclick = () => generate(false);
+
+  async function attach(data) {
+    const current = state;
+    if (!current || current.busy) return false;
+    const edits = current.edits;
+    await current.ready;
+    if (state !== current || current.busy || current.edits !== edits) return false;
+    if (current.unsupported && fields.some(key => translated(key).value.trim())) {
+      alert(updateRequired());
+      return false;
+    }
+    if (current.settings?.enabled && current.settings.auto && !lock.checked) {
+      if (!await generate(true) || state !== current) return false;
+    }
+    const entry = { locked: lock.checked, needs_review: {}, reviewed: {} };
+    for (const field of fields) {
+      entry[field] = translated(field).value.trim();
+      if (stale(field)) entry.needs_review[field] = true;
+      else entry.reviewed[field] = true;
+    }
+    data.source_locale = source.value;
+    data.translations = { [target()]: entry };
+    data.text_revision = current.portal.text_revision;
+    return true;
+  }
+
+  return { open, attach, render, close() { state = null; save.disabled = false; } };
+})();
+
+let portalRows;
+let portalLogPage;
+const portalLabels = new WeakMap();
+function portalLabel(element, zh, en) {
+  if (!element) return;
+  portalLabels.set(element, [zh, en]);
+  element.textContent = PortalLocale.t(zh, en);
+}
+window.addEventListener('genesis:locale', () => {
+  portalEditor.render();
+  if (portalRows) renderPortals(portalRows);
+  if (portalLogPage) renderLogs(...portalLogPage);
+  if (document.getElementById('portalModal').classList.contains('active')) {
+    togglePortalTypeFields();
+    for (const el of document.querySelectorAll('#portalForm option, #portal-scene-hint, #portal-target-world-hint')) {
+      const label = portalLabels.get(el);
+      if (label) el.textContent = PortalLocale.t(...label);
+      if (el.dataset.sceneName) el.textContent = PortalLocale.scene(el.dataset.sceneName) + ' (' + el.value + ')';
+    }
+  }
+});
 
 async function loadPortals() {
   try {
@@ -192,6 +316,7 @@ async function loadPortals() {
 }
 
 function renderPortals(portals) {
+  portalRows = portals;
   const container = document.getElementById('portals-content');
   const t = (key) => window.i18n ? window.i18n.t(key) : key;
   const tp = (key, params) => window.i18n ? window.i18n.tp(key, params) : key;
@@ -220,8 +345,9 @@ function renderPortals(portals) {
         ${portals.map(p => `
           <tr>
             <td>${p.id}</td>
-            <td>${escapeHtml(p.name)}${p.description && String(p.description).trim() ? '' : ' <span class="badge badge-inactive" title="未填描述：AI 读不到这个传送门的用途（编辑器弹窗里可补）">🤖 未填</span>'}</td>
-            <td><span class="badge badge-${p.portal_type}">${p.portal_type === 'local' ? t('adminFed.fedLocal') : (p.portal_type === 'scene' ? '场景' : t('adminFed.fedRemote'))}</span></td>
+            <td title="${escapeHtml(PortalLocale.field(p, 'description'))}">${escapeHtml(PortalLocale.field(p))}${p.description?.trim() ? '' : ' <span class="badge badge-inactive">' + PortalLocale.t('🤖 缺描述', '🤖 No description') + '</span>'}
+              ${portalTranslationBadge(p)}</td>
+            <td><span class="badge badge-${p.portal_type}">${p.portal_type === 'local' ? t('adminFed.fedLocal') : (p.portal_type === 'scene' ? PortalLocale.t('场景', 'Scene') : t('adminFed.fedRemote'))}</span></td>
             <td>${formatPosition(p.source_position)}</td>
             <td>${formatPortalTarget(p)}</td>
             <td>${p.required_level}</td>
@@ -242,6 +368,16 @@ function renderPortals(portals) {
   container.innerHTML = html;
 }
 
+function portalTranslationBadge(p) {
+  const target = p.source_locale === 'en-US' ? 'zh-CN' : 'en-US';
+  const entry = p.translations?.[target];
+  const stale = entry?.needs_review?.name || entry?.needs_review?.description;
+  const missing = !entry?.name || (p.description?.trim() && !entry?.description);
+  const label = stale ? PortalLocale.t('译文待确认', 'Review translation')
+    : missing ? PortalLocale.t('待补译', 'Translation missing') : PortalLocale.t('双语', 'Bilingual');
+  return '<span class="badge badge-' + (stale || missing ? 'inactive' : 'active') + '">' + label + '</span>';
+}
+
 function formatPosition(pos) {
   if (!pos) return '-';
   if (typeof pos === 'string') pos = JSON.parse(pos);
@@ -255,17 +391,18 @@ function formatPosition(pos) {
  *   跨服门 + NULL   → 「千鹤展厅（出生点）」
  */
 function formatPortalTarget(p) {
-  if (p.portal_type === 'scene') return '场景：' + escapeHtml(p.target_scene_slug || '(未绑定场景)');
+  if (p.portal_type === 'scene') return PortalLocale.t('场景：', 'Scene: ') + escapeHtml(p.target_scene_slug || PortalLocale.t('(未绑定场景)', '(no scene linked)'));
   if (p.portal_type !== 'remote') return formatPosition(p.target_position);
-  const name = escapeHtml(p.target_world_name || p.target_world_url || '(未配置目标世界)');
+  const name = escapeHtml(p.target_world_name || p.target_world_url || PortalLocale.t('(未配置目标世界)', '(no destination world)'));
   const pos = formatPosition(p.target_position);
-  return pos === '-' ? `${name}（出生点）` : `${name} @ ${pos}`;
+  return pos === '-' ? name + PortalLocale.t('（出生点）', ' (spawn)') : `${name} @ ${pos}`;
 }
 
 function showCreatePortalModal() {
   currentPortalId = null;
   document.getElementById('portalModalTitle').textContent = window.i18n ? window.i18n.t('adminFed.fedPortalModalTitle') : '创建传送门';
   document.getElementById('portalForm').reset();
+  portalEditor.open();
   document.getElementById('portal-id').value = '';
   document.getElementById('portal-show-in-list').value = '1';
   // 新建默认：跨服门的落点 = 对方出生点
@@ -286,34 +423,36 @@ async function loadPortalScenes(selectedSlug) {
   const sel = document.getElementById('portal-scene-slug');
   const hint = document.getElementById('portal-scene-hint');
   if (!sel) return;
-  sel.innerHTML = '<option value="">加载中…</option>';
-  if (hint) hint.textContent = '';
+  sel.innerHTML = '<option value=""></option>';
+  portalLabel(sel.options[0], '加载中…', 'Loading…');
+  portalLabel(hint, '', '');
   try {
     const data = await apiRequest('/scene/list');
     // 2026-12-21：取消作品类型二选一，任何已上传作品都能绑到创世门（后端本就不校验 kind）
     const scenes = ((data && data.scenes) || []);
     if (!scenes.length) {
-      sel.innerHTML = '<option value="">（还没有上传 AI 作品）</option>';
-      if (hint) hint.textContent = '先到「AI 作品接入」页把一个 zip 作品接进来，再回来建门。';
+      portalLabel(sel.options[0], '（还没有上传 AI 作品）', 'No creations uploaded');
+      portalLabel(hint, '先到「AI 作品接入」页把一个 zip 作品接进来，再回来建门。', 'Upload a zip on the AI Creations page before creating the portal.');
     } else {
-      sel.innerHTML = '<option value="">请选择目标作品…</option>' + scenes.map(s => {
+      sel.innerHTML = '<option value=""></option>' + scenes.map(s => {
         const slug = escapeHtml(s.slug || '');
-        const name = escapeHtml(s.name || s.slug || '');
-        return `<option value="${slug}">${name}（${slug}）</option>`;
+        const name = escapeHtml(PortalLocale.scene(s.name || s.slug || ''));
+        return `<option value="${slug}" data-scene-name="${escapeHtml(s.name || s.slug || '')}">${name} (${slug})</option>`;
       }).join('');
+      portalLabel(sel.options[0], '请选择目标作品…', 'Choose a creation…');
     }
     if (selectedSlug) {
       const has = Array.from(sel.options).some(o => o.value === selectedSlug);
       if (!has) {
         const opt = document.createElement('option');
         opt.value = selectedSlug;
-        opt.textContent = selectedSlug + '（当前绑定，可能已停用或删除）';
+        portalLabel(opt, selectedSlug + '（当前绑定，可能已停用或删除）', selectedSlug + ' (linked, possibly disabled or deleted)');
         sel.appendChild(opt);
       }
       sel.value = selectedSlug;
     }
   } catch (e) {
-    sel.innerHTML = '<option value="">加载失败：' + escapeHtml(e.message || '') + '</option>';
+    portalLabel(sel.options[0], '加载失败：' + e.message, 'Could not load: ' + e.message);
     if (selectedSlug) {
       const opt = document.createElement('option');
       opt.value = selectedSlug;
@@ -325,6 +464,7 @@ async function loadPortalScenes(selectedSlug) {
 }
 
 function closePortalModal() {
+  portalEditor.close();
   document.getElementById('portalModal').classList.remove('active');
 }
 
@@ -351,7 +491,7 @@ function togglePortalTypeFields() {
   if (block) block.style.display = showTargetPos ? 'block' : 'none';
 
   const label = document.getElementById('target-position-label');
-  if (label) label.textContent = isRemote ? '落地坐标 (x, y, z)' : '目标位置 (x, y, z)';
+  if (label) label.textContent = isRemote ? PortalLocale.t('落地坐标 (x, y, z)', 'Arrival coordinates (x, y, z)') : PortalLocale.t('目标位置 (x, y, z)', 'Destination (x, y, z)');
 
   const hint = document.getElementById('target-position-hint');
   if (hint) hint.style.display = isRemote && showTargetPos ? 'block' : 'none';
@@ -384,8 +524,9 @@ async function loadPortalTargetWorlds() {
   const hint = document.getElementById('portal-target-world-hint');
   if (!sel) return;
 
-  sel.innerHTML = '<option value="">加载中…</option>';
-  if (hint) hint.textContent = '';
+  sel.innerHTML = '<option value=""></option>';
+  portalLabel(sel.options[0], '加载中…', 'Loading…');
+  portalLabel(hint, '', '');
 
   try {
     const data = await apiRequest('/federation/worlds');
@@ -393,21 +534,22 @@ async function loadPortalTargetWorlds() {
     _portalTargetWorlds = worlds;
 
     if (!worlds.length) {
-      sel.innerHTML = '<option value="">（没有已握手的世界）</option>';
-      if (hint) hint.textContent = '还没有和任何世界建立信任。请先到「联邦与传送 → 受信任世界」握手，再回来建跨服门。';
+      portalLabel(sel.options[0], '（没有已握手的世界）', 'No trusted worlds');
+      portalLabel(hint, '还没有和任何世界建立信任。请先到「联邦与传送 → 受信任世界」握手，再回来建跨服门。', 'Connect a world under Federation → Trusted Worlds before creating a cross-world portal.');
       syncPortalManualMode(true);
       return;
     }
 
-    sel.innerHTML = '<option value="">请选择目标世界…</option>' + worlds.map(w => {
+    sel.innerHTML = '<option value=""></option>' + worlds.map(w => {
       const url = escapeHtml(w.worldUrl || '');
       const name = escapeHtml(w.worldName || w.worldUrl || '');
       return `<option value="${url}" data-name="${escapeHtml(w.worldName || '')}">${name} — ${url}</option>`;
     }).join('');
+    portalLabel(sel.options[0], '请选择目标世界…', 'Choose a world…');
     syncPortalManualMode(false);
   } catch (e) {
-    sel.innerHTML = '<option value="">加载失败</option>';
-    if (hint) hint.textContent = '加载已握手世界失败：' + e.message + '（可临时在下方手填 URL）';
+    portalLabel(sel.options[0], '加载失败', 'Could not load');
+    portalLabel(hint, '加载已握手世界失败：' + e.message + '（可临时在下方手填 URL）', 'Could not load connected worlds: ' + e.message + ' (you can enter a URL below)');
     syncPortalManualMode(true);
   }
 }
@@ -420,7 +562,7 @@ function onPortalTargetWorldChange() {
   const hint = document.getElementById('portal-target-world-hint');
   if (!hint || !sel) return;
 
-  if (!sel.value) { hint.textContent = ''; return; }
+  if (!sel.value) { portalLabel(hint, '', ''); return; }
 
   // 选中了已握手世界 → 收起手输兜底，避免两处值打架
   syncPortalManualMode(false);
@@ -428,9 +570,8 @@ function onPortalTargetWorldChange() {
   document.getElementById('portal-target-name-manual').value = '';
 
   const w = _portalTargetWorlds.find(x => x.worldUrl === sel.value);
-  hint.textContent = (w && w.identityChanged)
-    ? '⚠️ 对方世界自报的 worldId 与本地记录不一致，建议先到联邦面板点「重新绑定」，否则传送会验签失败。'
-    : '';
+  if (w && w.identityChanged) portalLabel(hint, '⚠️ 对方世界自报的 worldId 与本地记录不一致，建议先到联邦面板点「重新绑定」，否则传送会验签失败。', '⚠️ The remote world ID changed. Rebind it in Federation before teleporting.');
+  else portalLabel(hint, '', '');
 }
 
 async function editPortal(id) {
@@ -483,7 +624,7 @@ async function editPortal(id) {
         syncPortalManualMode(true);
         const hint = document.getElementById('portal-target-world-hint');
         if (hint) {
-          hint.textContent = '⚠️ 这扇门指向的世界已不在信任列表（可能已解绑或改了地址）。原值已保留，可直接保存；要正常传送请先重新握手。';
+          portalLabel(hint, '⚠️ 这扇门指向的世界已不在信任列表（可能已解绑或改了地址）。原值已保留，可直接保存；要正常传送请先重新握手。', '⚠️ This destination is no longer trusted. Its address is preserved. Reconnect it before teleporting.');
         }
       } else {
         onPortalTargetWorldChange();
@@ -495,6 +636,7 @@ async function editPortal(id) {
     document.getElementById('portal-level').value = portal.required_level;
     document.getElementById('portal-cooldown').value = portal.cooldown_seconds;
     document.getElementById('portal-description').value = portal.description || '';
+    portalEditor.open(portal);
     document.getElementById('portal-active').value = portal.is_active ? '1' : '0';
     document.getElementById('portal-show-in-list').value = portal.show_in_list === false ? '0' : '1';
     
@@ -526,7 +668,7 @@ document.getElementById('portalForm').addEventListener('submit', async (e) => {
       z: num('portal-position-z')
     };
     if (!isTriple(position)) {
-      alert('传送门位置必须填完整的 X / Y / Z（数字）');
+      alert(PortalLocale.t('传送门位置必须填完整的 X / Y / Z（数字）', 'Enter numbers for all three portal coordinates (X, Y and Z).'));
       return;
     }
 
@@ -545,7 +687,7 @@ document.getElementById('portalForm').addEventListener('submit', async (e) => {
     if (type === 'scene') {
       const sceneSlug = (document.getElementById('portal-scene-slug').value || '').trim();
       if (!sceneSlug) {
-        alert('场景传送门必须选择一个目标场景。');
+        alert(PortalLocale.t('场景传送门必须选择一个目标场景。', 'Choose a destination scene.'));
         return;
       }
       data.target_scene_slug = sceneSlug;
@@ -559,7 +701,7 @@ document.getElementById('portalForm').addEventListener('submit', async (e) => {
         z: num('portal-target-z')
       };
       if (!isTriple(tp)) {
-        alert('本地传送门必须填完整的目标位置 X / Y / Z');
+        alert(PortalLocale.t('本地传送门必须填完整的目标位置 X / Y / Z', 'Enter all three destination coordinates (X, Y and Z).'));
         return;
       }
       data.target_position = tp;
@@ -579,12 +721,12 @@ document.getElementById('portalForm').addEventListener('submit', async (e) => {
         if (mu) {
           worldUrl = mu;
           worldName = mn || worldName;
-          if (!confirm('这个目标世界还没握手，传送时会验签失败（点门进不去）。\n确定要这样保存吗？（建议先到联邦面板握手）')) return;
+          if (!confirm(PortalLocale.t('这个目标世界还没握手，传送时会验签失败（点门进不去）。\n确定要这样保存吗？（建议先到联邦面板握手）', 'This world is not trusted yet. Teleportation will fail until you connect it. Save anyway?'))) return;
         }
       }
 
       if (!worldUrl) {
-        alert('请选择目标世界（下拉里只列出已握手的世界）。列表为空的话，先到「联邦与传送 → 受信任世界」握手，或在下方手填 URL。');
+        alert(PortalLocale.t('请选择目标世界（下拉里只列出已握手的世界）。列表为空的话，先到「联邦与传送 → 受信任世界」握手，或在下方手填 URL。', 'Select a trusted world. If the list is empty, connect a world in Federation or enter its URL below.'));
         return;
       }
       data.target_world_url = worldUrl;
@@ -598,7 +740,7 @@ document.getElementById('portalForm').addEventListener('submit', async (e) => {
           z: num('portal-target-z')
         };
         if (!isTriple(tp)) {
-          alert('落地方式选了「指定坐标」，就必须填完整的 X / Y / Z。想落到对方出生点，请把落地方式改成「对方世界出生点」。');
+          alert(PortalLocale.t('落地方式选了「指定坐标」，就必须填完整的 X / Y / Z。想落到对方出生点，请把落地方式改成「对方世界出生点」。', 'Enter X, Y and Z or select World spawn.'));
           return;
         }
         data.target_position = tp;
@@ -609,6 +751,7 @@ document.getElementById('portalForm').addEventListener('submit', async (e) => {
     }
 
     const portalId = document.getElementById('portal-id').value;
+    if (!await portalEditor.attach(data)) return;
     if (portalId) {
       await apiRequest(`/admin/portals/${portalId}`, {
         method: 'PUT',
@@ -625,9 +768,11 @@ document.getElementById('portalForm').addEventListener('submit', async (e) => {
 
     closePortalModal();
     loadPortals();
-    loadStats();
   } catch (error) {
-    alert(window.i18n ? window.i18n.tp('adminFed.fedPortalSaveFailed', { message: error.message }) : '保存失败: ' + error.message);
+    const message = error.message === 'PORTAL_UPDATED'
+      ? PortalLocale.t('传送门已被其他人修改，请重新打开后再编辑。', 'This portal changed. Reopen it before editing.')
+      : error.message;
+    alert(window.i18n ? window.i18n.tp('adminFed.fedPortalSaveFailed', { message }) : '保存失败: ' + message);
   }
 });
 
@@ -646,7 +791,6 @@ async function deletePortal(id) {
     await apiRequest(`/admin/portals/${id}`, { method: 'DELETE' });
     alert(window.i18n ? window.i18n.t('adminFed.fedPortalDeleted') : '传送门删除成功！');
     loadPortals();
-    loadStats();
   } catch (error) {
     alert(window.i18n ? window.i18n.tp('adminFed.fedPortalDeleteFailed', { message: error.message }) : '删除失败: ' + error.message);
   }
@@ -654,73 +798,81 @@ async function deletePortal(id) {
 
 // ==================== 用户管理 ====================
 
+const userPage = {page: 1, pageSize: 20, version: 0};
+let userTimer;
+function filterUsers(immediate = false) {
+  clearTimeout(userTimer);
+  ++userPage.version;
+  userPage.page = 1;
+  if (immediate) loadUsers();
+  else userTimer = setTimeout(loadUsers, 220);
+}
+
 async function loadUsers() {
+  clearTimeout(userTimer);
+  const version = ++userPage.version;
+  const box = document.getElementById('users-content');
+  const params = new URLSearchParams({
+    page:userPage.page, pageSize:userPage.pageSize,
+    q:document.getElementById('user-search').value.trim(),
+    role:document.getElementById('user-role-filter').value
+  });
+  box.setAttribute('aria-busy','true');
   try {
-    const users = await apiRequest('/admin/users');
-    renderUsers(users);
+    const data = await apiRequest('/admin/users?' + params);
+    if (version !== userPage.version) return;
+    userPage.page = data.page;
+    box.className = 'table-wrap';
+    renderUsers(data.users,box);
+    AdminPagination.mount(box, {
+      page:data.page, pageSize:data.pageSize, total:data.total,
+      onChange(page, pageSize) { Object.assign(userPage,{page,pageSize}); loadUsers(); }
+    });
   } catch (error) {
-    const msg = window.i18n ? window.i18n.tp('admin.usersLoadFailed', { message: error.message }) : `加载失败: ${error.message}`;
-    document.getElementById('users-content').innerHTML = 
-      `<div class="empty">${msg}</div>`;
+    if (version !== userPage.version) return;
+    AdminPagination.clear(box);
+    box.className = 'empty';
+    box.textContent = window.i18n.tp('admin.usersLoadFailed',{message:error.message});
+  } finally {
+    if (version === userPage.version) box.removeAttribute('aria-busy');
   }
 }
 
-function renderUsers(users) {
-  const container = document.getElementById('users-content');
-  
-  const userList = Array.isArray(users) ? users : (Array.isArray(users?.users) ? users.users : []);
-
-  const t = (key) => window.i18n ? window.i18n.t(key) : key;
-  const tp = (key, params) => window.i18n ? window.i18n.tp(key, params) : key;
-  
-  if (userList.length === 0) {
-    container.innerHTML = `<div class="empty">${t('admin.usersNoUsers')}</div>`;
+function renderUsers(users,box) {
+  const t = key => window.i18n.t('admin.'+key);
+  if (!users.length) {
+    box.innerHTML = '<div class="empty">' + t('usersNoUsers') + '</div>';
     return;
   }
-
-  const html = `
-    <table>
-      <thead>
-        <tr>
-          <th>${t('admin.usersColId')}</th>
-          <th>${t('admin.usersColUsername')}</th>
-          <th>${t('admin.usersColEmail')}</th>
-          <th>${t('admin.usersColCharacterName')}</th>
-          <th>${t('admin.usersColLevel')}</th>
-          <th>${t('admin.usersColRole')}</th>
-          <th>${t('admin.usersColRegistered')}</th>
-          <th>${t('admin.usersColActions')}</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${userList.map(u => {
-          const roleBadge = u.role === 'admin' ? t('admin.usersAdminBadge') : t('admin.usersUserBadge');
-          const toggleBtn = u.role === 'admin' ? t('admin.usersSetAsUser') : t('admin.usersSetAsAdmin');
-          return `
-          <tr>
-            <td>${u.id}</td>
-            <td>${escapeHtml(u.username)}</td>
-            <td>${escapeHtml(u.email)}</td>
-            <td>${escapeHtml(u.character_name || '-')}</td>
-            <td>${u.level || '-'}</td>
-            <td><span class="badge badge-${u.role}">${roleBadge}</span></td>
-            <td>${new Date(u.created_at).toLocaleDateString()}</td>
-            <td>
-              <div class="action-btns">
-                <button class="btn" onclick="toggleUserRole('${u.id}', '${u.role}')">${toggleBtn}</button>
-                <button class="btn btn-danger" onclick="deleteUser('${u.id}')">${t('admin.usersDelete')}</button>
-              </div>
-            </td>
-          </tr>
-        `}).join('')}
-      </tbody>
-    </table>
-  `;
-  
-  container.innerHTML = html;
+  const headers = ['Id','Username','Email','CharacterName','Level','Role','Registered','Actions'];
+  box.innerHTML = `<table><thead><tr>${headers.map(h=>'<th>'+t('usersCol'+h)+'</th>').join('')}</tr></thead>
+    <tbody>${users.map(u=>{
+      const admin = u.role === 'admin';
+      return `<tr>
+        <td><details class="ap-id"><summary>${escapeHtml(String(u.id).slice(0,8))}…</summary>${escapeHtml(u.id)}</details></td>
+        <td>${escapeHtml(u.username)}</td><td>${escapeHtml(u.email || '—')}</td>
+        <td>${u.character_id ? '<button type="button" class="ap-detail" data-action="detail">'+escapeHtml(u.character_name || t('usersCharDetails'))+'</button>' : '—'}</td>
+        <td>${escapeHtml(u.character_level ?? '—')}</td>
+        <td><span class="badge ${admin?'badge-blue':'badge-gray'}">${t(admin?'usersAdminBadge':'usersUserBadge')}</span></td>
+        <td>${new Date(u.created_at).toLocaleDateString(window.i18n.getCurrentLocale())}</td>
+        <td><div class="action-btns">
+          <button class="btn btn-sm btn-secondary" data-action="role">${t(admin?'usersSetAsUser':'usersSetAsAdmin')}</button>
+          <button class="btn btn-sm btn-danger" data-action="delete">${t('usersDelete')}</button>
+        </div></td>
+      </tr>`;
+    }).join('')}</tbody></table>`;
+  box.onclick = event => {
+    const action = event.target.closest('button[data-action]');
+    if (!action || box.getAttribute('aria-busy') === 'true') return;
+    const u = users[action.closest('tr').sectionRowIndex];
+    if (!u) return;
+    if (action.dataset.action === 'detail') openCharacterModal(u.character_id,u.username);
+    if (action.dataset.action === 'role') toggleUserRole(u.id,u.role,u.username);
+    if (action.dataset.action === 'delete') deleteUser(u.id,u.username);
+  };
 }
 
-async function toggleUserRole(userId, currentRole) {
+async function toggleUserRole(userId, currentRole, username) {
   const newRole = currentRole === 'admin' ? 'user' : 'admin';
   const roleName = newRole === 'admin' 
     ? (window.i18n ? window.i18n.t('admin.usersAdminRole') : '管理员')
@@ -729,7 +881,7 @@ async function toggleUserRole(userId, currentRole) {
   const confirmMsg = window.i18n 
     ? window.i18n.tp('admin.usersRoleChangeConfirm', { role: roleName })
     : `确定要将用户角色改为 ${roleName} 吗？`;
-  if (!confirm(confirmMsg)) return;
+  if (!confirm(username + '\n' + confirmMsg)) return;
   
   try {
     await apiRequest(`/admin/users/${userId}/role`, {
@@ -743,14 +895,13 @@ async function toggleUserRole(userId, currentRole) {
   }
 }
 
-async function deleteUser(userId) {
-  if (!confirm(window.i18n ? window.i18n.t('admin.usersDeleteConfirm') : '确定要删除这个用户吗？此操作不可恢复！')) return;
+async function deleteUser(userId, username) {
+  if (!confirm(window.i18n ? window.i18n.tp('admin.usersDeleteConfirm', {name:username}) : '确定要删除这个用户吗？此操作不可恢复！')) return;
   
   try {
     await apiRequest(`/admin/users/${userId}`, { method: 'DELETE' });
     alert(window.i18n ? window.i18n.t('admin.usersUserDeleted') : '用户删除成功！');
     loadUsers();
-    loadStats();
   } catch (error) {
     alert(window.i18n ? window.i18n.tp('admin.usersDeleteFailed', { message: error.message }) : '删除失败: ' + error.message);
   }
@@ -876,85 +1027,54 @@ async function removeWorld(worldId) {
 
 // ==================== 传送日志 ====================
 
-let logsCurrentPage = 1;
-let logsSearchTerm = '';   // 用户主动搜索词（防浏览器自动填充污染输入框）
-
+const logQuery = {page:1,pageSize:20,search:'',version:0};
 async function loadLogs() {
-  try {
-    const searchTerm = logsSearchTerm;   // 不直接读 DOM 的 .value，避免浏览器自动填充
-    const filter = document.getElementById('logs-filter')?.value || 'all';
-    const page = logsCurrentPage;
-    const limit = 50;
-    
-    const logs = await apiRequest(`/admin/portal-logs?limit=${limit}&page=${page}&search=${encodeURIComponent(searchTerm)}&filter=${filter}`);
-    renderLogs(logs, page, limit);
-  } catch (error) {
-    document.getElementById('logs-content').innerHTML = 
-      `<div class="empty">${window.i18n.t('adminWorld.loadFailed').replace('{{message}}', error.message)}</div>`;
-  }
-}
-
-// 用户主动点击"搜索"时同步搜索词
-function doLogSearch() {
-  logsSearchTerm = document.getElementById('logs-search')?.value || '';
-  logsCurrentPage = 1;
-  loadLogs();
-}
-
-function renderLogs(logs, currentPage, limit) {
   const container = document.getElementById('logs-content');
-  
-  if (logs.length === 0) {
-    container.innerHTML = '<div class="empty" data-i18n="adminWorld.logNoLogs">暂无传送日志</div>';
-    if (typeof applyAdminTranslations === 'function') applyAdminTranslations(container);
-    return;
+  const version = ++logQuery.version;
+  const {page,pageSize,search} = logQuery;
+  const params = new URLSearchParams({page,pageSize,search,filter:document.getElementById('logs-filter').value});
+  container.setAttribute('aria-busy','true');
+  try {
+    const result = await apiRequest('/admin/portal-logs?' + params);
+    if (version !== logQuery.version) return;
+    logQuery.page = result.page;
+    renderLogs(result.rows,result.page,result.pageSize,result.total);
+  } catch (error) {
+    if (version !== logQuery.version) return;
+    portalLogPage = null;
+    AdminPagination.clear(container);
+    container.className='empty';
+    container.textContent=adminText('加载失败，点击刷新重试','Loading failed. Refresh to retry.');
+  } finally {
+    if (version === logQuery.version) container.removeAttribute('aria-busy');
   }
-
-  const html = `
-    <div style="margin-bottom: 15px;">
-      <table>
-        <thead>
-          <tr>
-            <th data-i18n="adminWorld.logTime">时间</th>
-            <th data-i18n="adminWorld.logUser">用户</th>
-            <th data-i18n="adminWorld.logCharacter">角色</th>
-            <th data-i18n="adminWorld.logPortal">传送门</th>
-            <th data-i18n="adminWorld.logType">类型</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${logs.map(log => `
-            <tr>
-              <td>${new Date(log.used_at).toLocaleString()}</td>
-              <td>${escapeHtml(log.username)}</td>
-              <td>${escapeHtml(log.character_name)}</td>
-              <td>${escapeHtml(log.portal_name)}</td>
-              <td><span class="badge badge-${log.portal_type}">${log.portal_type === 'local' ? window.i18n.t('adminWorld.logLocal') : window.i18n.t('adminWorld.logRemote')}</span></td>
-            </tr>
-          `).join('')}
-        </tbody>
-      </table>
-    </div>
-    <div style="display: flex; justify-content: center; align-items: center; gap: 10px; margin-top: 15px;">
-      <button class="btn btn-sm" onclick="changePage(${parseInt(currentPage) - 1})" ${parseInt(currentPage) === 1 ? 'disabled' : ''} data-i18n="adminWorld.logPagePrev">上一页</button>
-      <span>${window.i18n.t('adminWorld.logPageOf').replace('{{current}}', currentPage)}</span>
-      <button class="btn btn-sm" onclick="changePage(${parseInt(currentPage) + 1})" data-i18n="adminWorld.logPageNext">下一页</button>
-      <select id="logs-page" onchange="changePage(this.value)">
-        ${Array.from({ length: 10 }, (_, i) => `<option value="${i + 1}" ${i + 1 === parseInt(currentPage) ? 'selected' : ''}>${i + 1}</option>`).join('')}
-      </select>
-    </div>
-  `;
-  
-  container.innerHTML = html;
-  if (typeof applyAdminTranslations === 'function') applyAdminTranslations(container);
 }
 
-function changePage(page) {
-  logsCurrentPage = parseInt(page) || 1;
+function doLogSearch() {
+  logQuery.search = document.getElementById('logs-search').value.trim();
+  logQuery.page = 1;
   loadLogs();
 }
 
-// ==================== 世界统计 ====================
+function renderLogs(logs, currentPage, limit, total) {
+  portalLogPage = [logs,currentPage,limit,total];
+  const container = document.getElementById('logs-content');
+  container.className = 'table-wrap';
+  const label = key => window.i18n.t('adminWorld.' + key);
+  const columns = ['logTime','logUser','logCharacter','logPortal','logType'];
+  container.innerHTML = !logs.length ? '<div class="empty">'+label('logNoLogs')+'</div>' :
+    `<table><thead><tr>${columns.map(col=>'<th>'+label(col)+'</th>').join('')}</tr></thead>
+    <tbody>${logs.map(log => `<tr>
+      <td>${new Date(log.used_at).toLocaleString(PortalLocale.locale())}</td>
+      <td>${escapeHtml(log.username)}</td>
+      <td>${escapeHtml(log.character_name)}</td>
+      <td>${escapeHtml(PortalLocale.field({name:log.portal_name, translations:log.translations, portal_type:log.portal_type}))}</td>
+      <td><span class="badge badge-blue">${log.portal_type === 'scene' ? PortalLocale.t('场景','Scene') : label(log.portal_type === 'local' ? 'logLocal' : 'logRemote')}</span></td>
+    </tr>`).join('')}</tbody></table>`;
+  AdminPagination.mount(container, {page:currentPage,pageSize:limit,total,
+    onChange(page,pageSize){Object.assign(logQuery,{page,pageSize});loadLogs();}
+  });
+}
 
 async function loadWorldStats() {
   try {

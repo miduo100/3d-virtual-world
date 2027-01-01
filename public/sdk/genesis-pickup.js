@@ -24,6 +24,14 @@
 (function (global) {
   'use strict';
 
+  // The trusted shell provides only the locale. Existing point titles remain valid.
+  function label(zh, en) {
+    return global.Genesis?.context?.locale === 'en-US' ? en : zh;
+  }
+  function rewardTitle(point) {
+    return label(point.titleZh, point.titleEn) || point.title || label('奖励', 'Reward');
+  }
+
   var active = null;
 
   function stop() {
@@ -91,7 +99,7 @@
       var cfg = {
         x: Number(pt.x), y: Number(pt.y) || 0, z: Number(pt.z),
         radius: Number(pt.radius) > 0 ? Number(pt.radius) : 2.5,
-        title: pt.title || '奖励'
+        title: pt.title, titleZh: pt.titleZh, titleEn: pt.titleEn
       };
       var m = makeMarker(THREE, cfg, opts);
       scene.add(m.group);
@@ -107,7 +115,7 @@
     var hintText = document.createElement('span');
     var claimBtn = document.createElement('button');
     claimBtn.type = 'button';
-    claimBtn.textContent = '领取';
+    claimBtn.textContent = label('领取', 'Claim');
     claimBtn.style.cssText = 'padding:4px 12px;border:0;border-radius:6px;background:#ffb703;color:#1a1a1a;font:600 13px system-ui;cursor:pointer';
     hintEl.appendChild(hintText);
     hintEl.appendChild(claimBtn);
@@ -150,21 +158,21 @@
           m.requesting = false;
           if (r && r.code === 'ALREADY_CLAIMED') {
             hideMarkerNow(ruleKey);
-            hintText.textContent = '已领取过';
+            hintText.textContent = label('已领取过', 'Already claimed');
             setTimeout(function () { if (state.nearKey === null) hintEl.style.display = 'none'; }, 1500);
           } else {
             m.pending = true;   // 申请确认成功才置位，避免 request 未返回时提前走 claim
-            hintText.textContent = '🎁 ' + m.cfg.title + ' · 再按 E / 点「领取」入包';
+            hintText.textContent = '🎁 ' + rewardTitle(m.cfg) + label(' · 再按 E / 点「领取」入包', ' · Press E again or tap Confirm');
           }
         } else {
           // 第二段：确认入包（等价点击外壳页的「领取」按钮，无鼠标 / PointerLock 也能完成）
           if (!global.Genesis.reward.claim) {
-            hintText.textContent = '请点页面顶部的「领取」';
+            hintText.textContent = label('请点页面顶部的「领取」', 'Tap Claim at the top of the page.');
             return;
           }
           await global.Genesis.reward.claim(ruleKey);
           hideMarkerNow(ruleKey);       // 已入包 → 对该玩家隐藏，别人仍可见
-          hintText.textContent = '🎉 已领取，放入背包';
+          hintText.textContent = label('🎉 已领取，放入背包', '🎉 Added to your inventory');
           setTimeout(function () { if (state.nearKey === null) hintEl.style.display = 'none'; }, 1800);
         }
       } catch (e) {
@@ -172,12 +180,12 @@
         var code = e && e.code;
         if (code === 'ALREADY_CLAIMED') hideMarkerNow(ruleKey);
         else if (code === 'AUTH_REQUIRED') {
-          hintText.textContent = '请登录后领取';
+          hintText.textContent = label('请登录后领取', 'Sign in to claim.');
           setTimeout(function () { if (state.nearKey === null) hintEl.style.display = 'none'; }, 2500);
         } else if (code === 'NO_PENDING') {
           // 待领取已过期或被「稍后」：回到未申请态，允许重新申请
           m.pending = false;
-          hintText.textContent = '请点页面顶部的「领取」';
+          hintText.textContent = label('请点页面顶部的「领取」', 'Tap Claim at the top of the page.');
         }
         // 其余错误（停用/池空/限流等）静默吞掉，不阻断作品流程
       }
@@ -210,9 +218,9 @@
       state.nearKey = near;
       if (near) {
         hintText.textContent = markers[near].pending
-          ? '🎁 ' + markers[near].cfg.title + ' · 再按 E / 点「领取」入包'
-          : '🎁 ' + markers[near].cfg.title + ' · 按 E / 点「领取」';
-        claimBtn.textContent = markers[near].pending ? '领取入包' : '领取';
+          ? '🎁 ' + rewardTitle(markers[near].cfg) + label(' · 再按 E / 点「领取」入包', ' · Press E again or tap Confirm')
+          : '🎁 ' + rewardTitle(markers[near].cfg) + label(' · 按 E / 点「领取」', ' · Press E or tap Claim');
+        claimBtn.textContent = markers[near].pending ? label('领取入包', 'Confirm') : label('领取', 'Claim');
         hintEl.style.display = 'flex';
       } else {
         hintEl.style.display = 'none';

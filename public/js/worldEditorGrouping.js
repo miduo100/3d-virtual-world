@@ -9,15 +9,15 @@
  *  4. 组感知复制：整组复制并自动重新编组，副本可直接整体拖动
  *  5. 组感知删除：删除组内任一对象 = 删除整组
  *  6. 解组：成员恢复独立（世界变换保持不变）
- *  7. 方向键整体移动：全选/多选后按 ↑↓←→ 自动编组并整体移动（Shift 加速，跟随相机视角），无需鼠标拖动
+ *  7. 方向键整体移动：按 ↑↓←→ 移动所选对象（Shift 加速，跟随相机视角），保持编组关系
  *  8. 组变换数值面板：右侧属性面板显示组的位置/旋转/缩放输入框，精确控制整体变换（绕组中心旋转/缩放），无需拖拽
  *  9. 多选整体变换锚点：框选多个对象后点「移动/旋转/缩放」，gizmo 附着整体中心，拖动即整体变换全部选中对象
  *
  * 依赖（world_editor.html 提供，均为全局顶层声明，直接按标识符引用）：
  *  scene/camera/renderer/controls/transformControls/editMode/worldObjects/selectedObjects/API_BASE
- *  weT/weTp/showNotification/highlightObject/deselectAll/updateSelection/
+ *  weT/weTp/showNotification/highlightObject/clearSelectionState/updateSelection/pickEditorObject/
  *  updateObjectList/updateStats/disposeObject3D/setEditMode/deleteSelected/loadWorldObjects
- *  THREE（r128）
+ *  THREE（r185）
  */
 (function () {
     'use strict';
@@ -31,6 +31,8 @@
     let _marqueeState = null;       // 框选进行中状态
     let _suppressClickUntil = 0;    // 框选结束后抑制 click 的截止时间
     let _bakeTimer = null;          // 烘焙保存防抖定时器
+    let pendingBake = null;         // 保存发生变换时的成员，不能等计时器到点再读当前选择
+    let saveTail = Promise.resolve();
 
     // ===== 对外暴露（HTML 按钮直接调用） =====
     window.toggleMarqueeMode = toggleMarqueeMode;
@@ -48,7 +50,10 @@
         deactivate: deactivateGroup,
         activeId: function () { return activeGroupId; },
         members: function () { return groupMembers.slice(); },
-        bake: function (silent) { bakeGroupAndSave(!!silent); }
+        bake: function (silent) { bakeGroupAndSave(!!silent); },
+        finishDrag: finishGroupDrag,
+        saveObject: saveObject,
+        flush: flushPendingBake
     };
 
     // ===== 初始化：轮询等待编辑器就绪后绑定事件 =====
@@ -91,10 +96,7 @@
         //  2) 组模式下点击组成员 → 保持整组选择（不切换到成员单选）
         container.addEventListener('click', onCapturedClick, true);
 
-        // 组拖动结束 → 烘焙保存
-        transformControls.addEventListener('dragging-changed', onGizmoDragEnd);
-
-        // 方向键整体移动（单选 / 多选自动编组 / 已编组）
+        // 方向键平移当前选择，不改变编组关系
         document.addEventListener('keydown', onGroupKeyDown);
 
         // 注入框选矩形样式 + 组变换面板
@@ -126,14 +128,17 @@
     function onCanvasPointerDownCapture(e) {
         if (_marqueeState) return;
         if (e.button !== 0) return;                       // 仅左键
+        _suppressClickUntil = 0;                         // 前次拖拽若没发 click，不应吞掉这次点击
         if (transformControls && transformControls.dragging) return; // gizmo 拖动中
 
         const shift = e.shiftKey;
         const shouldMarquee = marqueeMode || shift;       // 框选模式 或 Shift 临时框选
         if (!shouldMarquee) return;
+        // Shift 拖缩放手柄用于单轴缩放，不能同时触发框选。
+        if (transformControls?.object && transformControls.axis) return;
 
         // 点到对象 → 交给 click 正常选择；仅在空白处启动框选
-        if (hitTestObject(e.clientX, e.clientY)) return;
+        if (pickEditorObject(e.clientX, e.clientY)) return;
 
         // capture 先于 OrbitControls 执行：禁用后其 onPointerDown 直接 return，不进入旋转
         if (controls) controls.enabled = false;
@@ -178,47 +183,39 @@
     function onMarqueeUp(e) {
         if (!_marqueeState) return;
         const s = _marqueeState;
+        const viewport = s.moved && renderer.domElement.getBoundingClientRect();
         document.removeEventListener('pointermove', onMarqueeMove);
         document.removeEventListener('pointerup', onMarqueeUp);
         if (s.el && s.el.parentNode) s.el.parentNode.removeChild(s.el);
         _marqueeState = null;
         if (controls) controls.enabled = true;
-        finishMarquee(s);
+        if (s.moved) finishMarquee(s, viewport);
     }
 
-    function finishMarquee(s) {
-        // 矩形（视口坐标系，与 getObjectScreenBox 返回的 sx/sy 一致）
-        const m = {
+    function finishMarquee(s, viewport) {
+        const rect = {
             left: Math.min(s.startX, s.endX),
             right: Math.max(s.startX, s.endX),
             top: Math.min(s.startY, s.endY),
             bottom: Math.max(s.startY, s.endY)
         };
 
-        // 命中判定
+        // 所有对象共用同一次画布测量和临时向量，先投影中心，只有命中才检查八角。
+        const box = new THREE.Box3();
+        const point = new THREE.Vector3();
         const hits = worldObjects.filter(function (obj) {
-            return obj.mesh && testObjectInRect(obj.mesh, m);
+            return obj.mesh && testObjectInRect(obj.mesh, rect, viewport, box, point);
         });
 
-        // 应用选择
-        if (s.append) {
-            hits.forEach(function (obj) {
-                if (selectedObjects.indexOf(obj) < 0) {
-                    selectedObjects.push(obj);
-                    highlightObject(obj.mesh, true);
-                }
-            });
-        } else {
-            deselectAll();
-            hits.forEach(function (obj) {
-                selectedObjects.push(obj);
-                highlightObject(obj.mesh, true);
-            });
-        }
+        const previous = s.append ? new Set(selectedObjects) : null;
+        if (!s.append) clearSelectionState();
+        hits.forEach(function (obj) {
+            if (previous && previous.has(obj)) return;
+            selectedObjects.push(obj);
+            highlightObject(obj.mesh, true);
+        });
+        // wrapGlobalFunctions 已在 updateSelection 后同步整体变换锚点。
         updateSelection();
-
-        // 多选整体变换锚点：强制同步（框选多对象后 gizmo 立即附着整体中心）
-        syncTransformAnchor();
 
         showNotify(
             hits.length
@@ -228,75 +225,32 @@
         );
 
         // 拖动超过阈值 → 抑制后续 click
-        if (s.moved) _suppressClickUntil = performance.now() + 300;
+        _suppressClickUntil = performance.now() + 300;
     }
 
-    // 对象 8 角投影到屏幕的 AABB
-    function getObjectScreenBox(mesh) {
-        const box = new THREE.Box3().setFromObject(mesh);
+    function testObjectInRect(mesh, rect, viewport, box, point) {
+        box.setFromObject(mesh);
+        if (box.isEmpty()) return false;
+        box.getCenter(point).project(camera);
+        if (point.z < -1 || point.z > 1) return false;
+        const cx = (point.x + 1) * 0.5 * viewport.width + viewport.left;
+        const cy = (1 - point.y) * 0.5 * viewport.height + viewport.top;
+        if (!(cx >= rect.left && cx <= rect.right && cy >= rect.top && cy <= rect.bottom)) return false;
+
+        // 保留原来的裁剪规则。跨越近远平面时，只用深度有效的角点计算屏幕包围盒。
         const min = box.min, max = box.max;
-        const corners = [
-            new THREE.Vector3(min.x, min.y, min.z), new THREE.Vector3(max.x, min.y, min.z),
-            new THREE.Vector3(min.x, max.y, min.z), new THREE.Vector3(max.x, max.y, min.z),
-            new THREE.Vector3(min.x, min.y, max.z), new THREE.Vector3(max.x, min.y, max.z),
-            new THREE.Vector3(min.x, max.y, max.z), new THREE.Vector3(max.x, max.y, max.z)
-        ];
-        const rect = renderer.domElement.getBoundingClientRect();
         let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-        let valid = 0;
-        corners.forEach(function (c) {
-            // 克隆后投影，避免覆盖原始世界坐标，同时读取 NDC z
-            const v = c.clone().project(camera);
-            // NDC z 必须在 [-1,1] 视锥内；z 越界说明该角在相机后方或超出远近裁剪面，
-            // 其屏幕坐标会被镜像到画面另一侧，导致 AABB 异常巨大
-            if (v.z < -1 || v.z > 1) return;
-            const sx = (v.x + 1) * 0.5 * rect.width + rect.left;
-            const sy = (1 - v.y) * 0.5 * rect.height + rect.top;
+        for (let i = 0; i < 8; i++) {
+            point.set(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z).project(camera);
+            if (point.z < -1 || point.z > 1) continue;
+            const sx = (point.x + 1) * 0.5 * viewport.width + viewport.left;
+            const sy = (1 - point.y) * 0.5 * viewport.height + viewport.top;
             if (sx < minX) minX = sx;
             if (sx > maxX) maxX = sx;
             if (sy < minY) minY = sy;
             if (sy > maxY) maxY = sy;
-            valid++;
-        });
-        // 全部角点都在视锥外/相机后方，不应被框选命中
-        if (valid === 0) return { left: 0, right: 0, top: 0, bottom: 0, empty: true };
-        return { left: minX, right: maxX, top: minY, bottom: maxY };
-    }
-
-    function testObjectInRect(mesh, rect) {
-        const sb = getObjectScreenBox(mesh);
-        if (sb.empty) return false;
-        // AABB 粗筛：屏幕包围盒与框选矩形相交
-        if (!(sb.left <= rect.right && sb.right >= rect.left &&
-              sb.top <= rect.bottom && sb.bottom >= rect.top)) return false;
-        // 精筛：对象中心点必须在框选矩形内，避免 space_场景 等超大包围盒被 AABB 误命中
-        const center = new THREE.Vector3();
-        new THREE.Box3().setFromObject(mesh).getCenter(center);
-        const ndc = center.clone().project(camera);
-        if (ndc.z < -1 || ndc.z > 1) return false;
-        const canvasRect = renderer.domElement.getBoundingClientRect();
-        const sx = (ndc.x + 1) * 0.5 * canvasRect.width + canvasRect.left;
-        const sy = (1 - ndc.y) * 0.5 * canvasRect.height + canvasRect.top;
-        return sx >= rect.left && sx <= rect.right && sy >= rect.top && sy <= rect.bottom;
-    }
-
-    // 与 world_editor.html onMouseClick 一致的射线拾取
-    function hitTestObject(clientX, clientY) {
-        const r = renderer.domElement.getBoundingClientRect();
-        const m = new THREE.Vector2();
-        m.x = ((clientX - r.left) / r.width) * 2 - 1;
-        m.y = -((clientY - r.top) / r.height) * 2 + 1;
-        const rc = new THREE.Raycaster();
-        rc.setFromCamera(m, camera);
-        const selectables = worldObjects.map(function (o) { return o.mesh; }).filter(Boolean);
-        if (!selectables.length) return null;
-        const hits = rc.intersectObjects(selectables, true);
-        if (!hits.length) return null;
-        let target = hits[0].object;
-        while (target.parent && !target.userData.objectId) target = target.parent;
-        const id = target.userData.objectId;
-        if (!id) return null;
-        return worldObjects.find(function (o) { return o.id === id; }) || null;
+        }
+        return minX <= rect.right && maxX >= rect.left && minY <= rect.bottom && maxY >= rect.top;
     }
 
     // ===== 组激活 / 退出（持久化编组）=====
@@ -312,26 +266,22 @@
             showNotify(weT('group.emptyGroup', '⚠️ 该编组没有成员'), 'info');
             return;
         }
-        if (activeGroupId && activeGroupId !== groupId) {
-            // 切组：先把旧组未落库的变换保存掉
-            clearTimeout(_bakeTimer);
-            doBakeMembers(groupMembers.slice(), true);
-        }
+        if (activeGroupId !== groupId) flushPendingBake(true);
 
         activeGroupId = groupId;
         groupMembers = members.slice();
 
-        // 手动切换选中集（不能调 deselectAll：它会触发 updateSelection，
-        // 而 updateSelection 里的「不再整组全选就退出组模式」校验会把刚激活的组立刻退掉）
-        if (typeof selectedObjects !== 'undefined') {
-            selectedObjects.forEach(function (o) { if (o && o.mesh) highlightObject(o.mesh, false); });
-            selectedObjects = members.slice();
+        // 勾选整组后再点定位，已有成员无需重新合批、拆批和创建高亮材质。
+        const added = new Set(members);
+        for (const obj of selectedObjects) {
+            if (!added.delete(obj) && obj?.mesh) highlightObject(obj.mesh, false);
         }
-        members.forEach(function (obj) { if (obj.mesh) highlightObject(obj.mesh, true); });
+        selectedObjects = members.slice();
+        for (const obj of added) {
+            if (obj.mesh && !window.EditorObjectLock?.isLocked(obj)) highlightObject(obj.mesh, true);
+        }
 
-        editMode = 'select';
-        const modeEl = document.getElementById('current-mode');
-        if (modeEl) modeEl.textContent = weT('status.modeSelectMove', '选择/移动');
+        // 保留当前工具，连续旋转或缩放不同编组时无需重新切换。
         const btn = document.getElementById('ctb-group');
         if (btn) btn.classList.add('active');
 
@@ -348,9 +298,8 @@
         if (!activeGroupId) return;
         if (groupId && activeGroupId !== groupId) return;
 
-        // 退出前同步落库（不能等防抖：清空 groupMembers 后定时器就取不到成员了）
-        clearTimeout(_bakeTimer);
-        if (groupMembers.length) doBakeMembers(groupMembers.slice(), true);
+        // 仅浏览/选中编组没有变换，无需向服务器发送每个成员的 PUT。
+        flushPendingBake(true);
 
         transformControls.detach();
         destroyTransformAnchor();
@@ -369,7 +318,7 @@
     // ===== 编组 / 解组（转交 worldObjectGroups.js：建组要落库、列表要成树）=====
     function groupSelected() {
         if (!window.WorldObjectGroups) {
-            showNotify('❌ 编组模块未加载，请刷新页面', 'error');
+            showNotify(('❌ ' + adminText("编组模块未加载，请刷新页面", "Reload to enable grouping.")), 'error');
             return;
         }
         // 规则：选中的对象已在别的组里 → 提示并禁止（不做「组内再分组」）
@@ -385,22 +334,50 @@
     }
 
     // ===== 烘焙保存（组/多选锚点拖动结束自动写库） =====
-    function onGizmoDragEnd(event) {
-        if (event.value) return; // 拖动开始
-        if (activeGroupId || (transformAnchor && anchorMembers.length)) bakeGroupAndSave();
+    function finishGroupDrag() {
+        if (activeGroupId) refreshGroupPanelValues();
+        bakeGroupAndSave();
     }
 
     function bakeGroupAndSave(silent) {
+        const members = activeGroupId && groupMembers.length ? groupMembers : selectedObjects;
+        if (!members.length) return;
+        if (pendingBake && (pendingBake.members.length !== members.length ||
+            pendingBake.members.some((member, i) => member !== members[i]))) {
+            flushPendingBake(true);
+        }
         clearTimeout(_bakeTimer);
-        _bakeTimer = setTimeout(function () { doBake(!!silent); }, 250);
+        pendingBake = { members: members.slice(), silent: !!silent };
+        _bakeTimer = setTimeout(flushPendingBake, 250);
     }
 
-    // 通用烘焙保存：组 → 全部成员；多选锚点 → 全部选中；单选 → 单个对象；silent 用于方向键静默保存
-    async function doBake(silent) {
-        const members = (activeGroupId && groupMembers.length)
-            ? groupMembers.slice()
-            : (selectedObjects.length >= 1 ? selectedObjects.slice() : []);
-        return doBakeMembers(members, silent);
+    // 先快照再排队，连续拖动同一物体的旧请求不能晚于新位置落库。
+    function queueSave(write) {
+        const result = saveTail.then(write);
+        saveTail = result.catch(() => {});
+        return result;
+    }
+
+    function putObject(id, body) {
+        return fetch(API_BASE + '/objects/' + id, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        }).then(r => r.json());
+    }
+
+    function saveObject(id, updates) {
+        flushPendingBake(true);
+        return queueSave(() => putObject(id, updates));
+    }
+
+    function flushPendingBake(silent) {
+        if (!pendingBake) return saveTail;
+        clearTimeout(_bakeTimer);
+        _bakeTimer = null;
+        const pending = pendingBake;
+        pendingBake = null;
+        return doBakeMembers(pending.members, silent || pending.silent);
     }
 
     // 用显式成员列表烘焙（退出组时要在清空 groupMembers 之前同步调用）
@@ -434,39 +411,29 @@
                 }
             };
         }).filter(Boolean);
-        try {
-            const results = await Promise.all(updates.map(function (u) {
-                return fetch(API_BASE + '/objects/' + u.id, {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(u.body)
-                }).then(function (r) { return r.json(); })
-                  .then(function (d) { return { id: u.id, ok: !!(d && d.success), u: u }; })
-                  .catch(function () { return { id: u.id, ok: false, u: u }; });
-            }));
-            const failed = results.filter(function (r) { return !r.ok; });
-            if (failed.length) {
-                showNotify(weTp('group.saveFailed', { count: failed.length }, '❌ ' + failed.length + ' 个对象变换保存失败'), 'error');
-            } else {
-                results.forEach(function (r) {
-                    const obj = members.find(function (o) { return o.id === r.id; });
-                    if (obj) Object.assign(obj.data, r.u.body);
-                });
-                if (!silent) {
-                    showNotify(
-                        activeGroupId
-                            ? weTp('group.saved', { count: members.length }, '💾 组变换已保存 (' + members.length + ' 个对象)')
-                            : (selectedObjects.length === 1
-                                ? weT('group.savedSingle', '💾 位置已保存')
-                                : weTp('group.savedMulti', { count: members.length }, '💾 整体变换已保存 (' + members.length + ' 个对象)')),
-                        'success'
-                    );
+        const isGroup = !!activeGroupId;
+        return queueSave(async () => {
+            // 现有接口每次只写一个变换，大组限制在途请求，避免同时发出上千个 PUT。
+            let next = 0, failed = 0;
+            async function worker() {
+                while (next < updates.length) {
+                    const u = updates[next++];
+                    try {
+                        const result = await putObject(u.id, u.body);
+                        if (!result?.success) failed++;
+                    } catch (e) { failed++; }
                 }
             }
-        } catch (error) {
-            console.error('[编组] 烘焙保存失败:', error);
-            showNotify(weTp('group.saveError', { error: error.message }, '❌ 组保存失败: ' + error.message), 'error');
-        }
+            await Promise.all(Array.from({ length: Math.min(6, updates.length) }, worker));
+            if (failed) {
+                showNotify(weTp('group.saveFailed', { count: failed }, '❌ ' + failed + ' 个对象变换保存失败'), 'error');
+            } else if (!silent) {
+                const count = updates.length;
+                showNotify(isGroup
+                    ? weTp('group.saved', { count }, '💾 组变换已保存 (' + count + ' 个对象)')
+                    : weTp('group.savedMulti', { count }, '💾 整体变换已保存 (' + count + ' 个对象)'), 'success');
+            }
+        });
     }
 
     // ===== 组感知复制 =====
@@ -660,97 +627,27 @@
             _pnum(obj && obj.scale_z, _pnum(d.scale_z, 1))
         );
     }
+    const transformEuler = new THREE.Euler();
     function setObjTransform(obj, pos, quat, scl) {
-        const e = new THREE.Euler().setFromQuaternion(quat, 'XYZ');
-        const body = {
-            position_x: pos.x, position_y: pos.y, position_z: pos.z,
-            rotation_x: e.x, rotation_y: e.y, rotation_z: e.z,
-            scale_x: scl.x, scale_y: scl.y, scale_z: scl.z
-        };
-        Object.assign(obj, body);
-        if (!obj.data) obj.data = {};
-        Object.assign(obj.data, body);
+        const e = obj.mesh?.rotation.order === 'XYZ' ? obj.mesh.rotation : transformEuler.setFromQuaternion(quat, 'XYZ');
+        const d = obj.data || (obj.data = {});
+        obj.position_x = d.position_x = pos.x;
+        obj.position_y = d.position_y = pos.y;
+        obj.position_z = d.position_z = pos.z;
+        obj.rotation_x = d.rotation_x = e.x;
+        obj.rotation_y = d.rotation_y = e.y;
+        obj.rotation_z = d.rotation_z = e.z;
+        obj.scale_x = d.scale_x = scl.x;
+        obj.scale_y = d.scale_y = scl.y;
+        obj.scale_z = d.scale_z = scl.z;
     }
 
     function createTransformAnchor() {
         if (selectedObjects.length < 2) { destroyTransformAnchor(); return; }
-        // 逐对象计算世界包围盒并求并集，跳过无效对象（NaN 顶点/空 AABB/计算异常），
-        // 避免个别特殊对象（媒体/记忆空间/空几何等）拖垮整体锚点导致 gizmo 不出现
-        let box = null;
-        let validCount = 0;
-        selectedObjects.forEach(function (obj) {
-            if (!obj || !obj.mesh) return;
-            try {
-                const b = new THREE.Box3().setFromObject(obj.mesh);
-                if (!isFinite(b.min.x) || !isFinite(b.min.y) || !isFinite(b.min.z) ||
-                    !isFinite(b.max.x) || !isFinite(b.max.y) || !isFinite(b.max.z) || b.isEmpty()) {
-                    console.warn('[锚点] 跳过无效包围盒对象:', obj.id, obj.name || obj.mesh.name || '');
-                    return;
-                }
-                if (!box) box = new THREE.Box3();
-                box.union(b);
-                validCount++;
-            } catch (e) {
-                console.warn('[锚点] 对象包围盒计算异常:', obj.id, (obj.name || ''), e.message);
-            }
-        });
-        if (!box) {
-            console.warn('[锚点] 无有效包围盒对象，无法创建整体锚点 selected=', selectedObjects.length);
-            destroyTransformAnchor();
-            return;
-        }
-        const center = box.getCenter(new THREE.Vector3());
-        if (!isFinite(center.x) || !isFinite(center.y) || !isFinite(center.z)) {
-            console.warn('[锚点] 包围盒中心无效，无法创建整体锚点 valid=', validCount);
-            destroyTransformAnchor();
-            return;
-        }
-
-        /**
-         * 【2026-11-18 修】gizmo 跑到很远的地方
-         * ------------------------------------------------------------
-         * 上面只统计了「已经有 mesh 的成员」。组往往有上千个对象，流式加载只把
-         * 相机附近的拉进来（loadDistance 200m），其余 obj.mesh 为空被跳过；
-         * 只要此刻恰好有几个远处成员加载完成，包围盒并集中心就会飞到那边，
-         * 表现为「选中组后移动箭头在很远的地方，根本不在组上方」。
-         *
-         * 修法：再用数据库里的位置字段（position_x/y/z，恒可用、与加载状态无关）
-         * 算一个位置中心做交叉校验；两者偏差超过阈值时以位置中心为准。
-         * 位置不会说谎 —— 它描述的是这套东西实际摆在哪。
-         */
-        let px = 0, py = 0, pz = 0, pn = 0;
-        selectedObjects.forEach(function (o) {
-            if (!o) return;
-            if (typeof o.position_x === 'number' && typeof o.position_z === 'number') {
-                px += o.position_x;
-                py += (typeof o.position_y === 'number' ? o.position_y : 0);
-                pz += o.position_z;
-                pn++;
-            }
-        });
-
-        let finalCenter = center.clone();
-        let posCenter = null;
-        if (pn > 0) {
-            posCenter = new THREE.Vector3(px / pn, py / pn, pz / pn);
-            const gap = center.distanceTo(posCenter);
-            /**
-             * 【2026-11-18 二次修】组模式**强制**用位置中心，不再看偏差阈值。
-             * 组动辄上千个成员，网格只加载了零星几个（流式加载按距离），
-             * 采样出来的包围盒中心根本没有代表性 —— 哪怕只差 30 米，gizmo 也是飘的。
-             * 普通多选（非组）成员少、加载基本齐全，仍优先用网格中心。
-             */
-            if (activeGroupId || (pn > 1 && gap > 80)) {
-                finalCenter.copy(posCenter);
-            }
-        }
-
-        console.log('[锚点] 成员=' + selectedObjects.length +
-            ' 有效mesh=' + validCount + ' 有坐标=' + pn +
-            ' | 网格中心=' + center.toArray().map(function (v) { return +v.toFixed(1); }).join(',') +
-            ' | 位置中心=' + (posCenter ? posCenter.toArray().map(function (v) { return +v.toFixed(1); }).join(',') : 'n/a') +
-            ' | 采用=' + finalCenter.toArray().map(function (v) { return +v.toFixed(1); }).join(',') +
-            ' | 组模式=' + (!!activeGroupId));
+        // 组容器恒等，优先使用当前网格坐标。未加载的成员沿用持久化坐标。
+        // 编组中心和面板保持一致，避免首次拖动后旋转轴突然移到另一高度。
+        const finalCenter = selectionCenter(selectedObjects, !!activeGroupId);
+        if (!finalCenter) { destroyTransformAnchor(); return; }
 
         if (!transformAnchor) {
             transformAnchor = new THREE.Object3D();
@@ -786,9 +683,8 @@
         if (!transformAnchor) return;
         if (transformControls && transformControls.object === transformAnchor) {
             transformControls.detach();
-        } else if (transformAnchor.parent) {
-            scene.remove(transformAnchor);
         }
+        transformAnchor.removeFromParent();
         transformAnchor = null;
         anchorMembers = [];
         anchorStart = null;
@@ -805,16 +701,18 @@
             transformAnchor.scale.y / anchorStart.scl.y,
             transformAnchor.scale.z / anchorStart.scl.z
         );
+        // 三个中间量只在本次拖动回调里复用，成员的持久值均通过 copy 或数字字段写入。
+        const rel = new THREE.Vector3(), newQuat = new THREE.Quaternion(), finalScl = new THREE.Vector3();
         anchorMembers.forEach(function (obj) {
             const s = memberStart[obj.id];
             if (!s) return;
-            const rel = new THREE.Vector3().subVectors(s.pos, anchorStart.pos);
+            rel.subVectors(s.pos, anchorStart.pos);
             rel.multiply(dScl);
             rel.applyQuaternion(dQuat);
             const newPos = rel.add(anchorStart.pos).add(dPos);
-            const newQuat = new THREE.Quaternion().multiplyQuaternions(dQuat, s.quat);
+            newQuat.multiplyQuaternions(dQuat, s.quat);
             const mesh = obj.mesh;
-            const finalScl = new THREE.Vector3(s.scl.x * dScl.x, s.scl.y * dScl.y, s.scl.z * dScl.z);
+            finalScl.copy(s.scl).multiply(dScl);
             if (mesh) {
                 mesh.position.copy(newPos);
                 mesh.quaternion.copy(newQuat);
@@ -826,7 +724,7 @@
             // gizmo 就留在原地、跟模型差出两百多米。
             setObjTransform(obj, newPos, newQuat, finalScl);
         });
-        if (transformControls && transformControls.object === transformAnchor) transformControls.update();
+        if (transformControls?.object === transformAnchor) transformControls.update?.();
     }
 
     // 根据 编辑模式 + 选择状态 同步锚点（select=移动，rotate/scale 同理）
@@ -864,7 +762,8 @@
         }
         if (typeof window.loadWorldObjects === 'function' && !window.loadWorldObjects.__groupWrapped) {
             const orig = window.loadWorldObjects;
-            const wrapper = function () {
+            const wrapper = async function () {
+                await flushPendingBake(true);
                 destroyTransformAnchor();
                 return orig.apply(null, arguments);
             };
@@ -873,7 +772,7 @@
         }
     }
 
-    // ===== 方向键整体移动（全选 → 自动编组 → 方向键移动，无需拖拽） =====
+    // ===== 方向键整体移动 =====
     function onGroupKeyDown(e) {
         const key = e.key;
         if (key !== 'ArrowUp' && key !== 'ArrowDown' && key !== 'ArrowLeft' && key !== 'ArrowRight') return;
@@ -884,39 +783,23 @@
         if (!selectedObjects.length && !activeGroupId) return;
         e.preventDefault(); // 阻止方向键滚动页面
 
-        // 多选且未编组 → 先建组（会落库），再按键才整体移动。
-        // 编组已经成为持久概念，不再做「按一下键就偷偷建个临时组」的动作。
-        if (!activeGroupId && selectedObjects.length > 1) {
-            groupSelected();
-            return;
-        }
-        if (!activeGroupId && selectedObjects.length !== 1) return;
-
-        const step = e.shiftKey ? 2 : 0.5;          // 默认步长 0.5，Shift 加速到 2
-        const delta = getScreenMoveDelta(key, step);
+        const delta = getScreenMoveDelta(key, e.shiftKey ? 2 : 0.5);
         if (!delta) return;
 
-        if (activeGroupId && groupMembers.length) {
-            // 组整体移动：组容器恒等，直接平移每个成员（世界坐标）
-            groupMembers.forEach(function (obj) {
-                if (obj && obj.mesh) obj.mesh.position.add(delta);
-            });
-            // 锚点/起始快照一起前移，否则下次 gizmo 拖动会把这段位移重复应用一次
-            if (transformAnchor) {
-                transformAnchor.position.add(delta);
-                if (anchorStart) anchorStart.pos.add(delta);
-                anchorMembers.forEach(function (obj) {
-                    const s = memberStart[obj.id];
-                    if (s && obj.mesh) s.pos.copy(obj.mesh.position);
-                });
-            }
+        if (selectedObjects.length > 1) {
+            // 普通多选与编组同样平移。只移动锚点，沿用原始快照计算一次变换。
+            if (!transformAnchor) return;
+            transformAnchor.position.add(delta);
+            onAnchorObjectChange();
         } else {
-            const mesh = selectedObjects[0].mesh;
-            if (!mesh) return;
-            mesh.position.add(delta);
+            const obj = selectedObjects[0];
+            if (!obj?.mesh) return;
+            obj.mesh.position.add(delta);
+            setObjTransform(obj, obj.mesh.position, obj.mesh.quaternion, obj.mesh.scale);
+            updateTransformFieldsOnly(obj);
         }
-        bakeGroupAndSave(true);      // 防抖静默保存（按住不放只保存最后一次）
-        refreshGroupPanelValues();   // 面板数值同步
+        bakeGroupAndSave(true);
+        refreshGroupPanelValues();
     }
 
     // 屏幕方向键 → 世界坐标位移（跟随相机视角，始终"屏幕上下左右"）
@@ -949,35 +832,35 @@
         div.style.margin = '8px';
         div.style.background = 'rgba(102,126,234,0.08)';
         div.innerHTML =
-            '<div style="font-weight:bold;color:#38ef7d;margin-bottom:8px;">📦 编组变换（整体）</div>' +
+            ('<div style="font-weight:bold;color:#38ef7d;margin-bottom:8px;">📦 ' + adminLabel("编组变换（整体）", "Group transform") + '</div>') +
             '<div class="right-prop-group">' +
-            '  <div class="right-prop-label">位置 (X, Y, Z)</div>' +
+            ('  <div class="right-prop-label">' + adminLabel("位置 (X, Y, Z)", "Position (X, Y, Z)") + '</div>') +
             '  <div class="right-prop-row">' +
-            '    <input type="number" step="0.1" class="right-prop-input" id="group-prop-x" placeholder="X">' +
-            '    <input type="number" step="0.1" class="right-prop-input" id="group-prop-y" placeholder="Y">' +
-            '    <input type="number" step="0.1" class="right-prop-input" id="group-prop-z" placeholder="Z">' +
+            '    <input type="number" step="0.01" class="right-prop-input" id="group-prop-x" placeholder="X">' +
+            '    <input type="number" step="0.01" class="right-prop-input" id="group-prop-y" placeholder="Y">' +
+            '    <input type="number" step="0.01" class="right-prop-input" id="group-prop-z" placeholder="Z">' +
             '  </div>' +
             '</div>' +
             '<div class="right-prop-group">' +
-            '  <div class="right-prop-label">旋转 (X, Y, Z) 度</div>' +
+            ('  <div class="right-prop-label">' + adminLabel("相对旋转 (X, Y, Z) °", "Relative rotation (X, Y, Z) °") + '</div>') +
             '  <div class="right-prop-row">' +
-            '    <input type="number" step="1" class="right-prop-input" id="group-prop-rx" placeholder="X°">' +
-            '    <input type="number" step="1" class="right-prop-input" id="group-prop-ry" placeholder="Y°">' +
-            '    <input type="number" step="1" class="right-prop-input" id="group-prop-rz" placeholder="Z°">' +
+            '    <input type="number" step="0.01" class="right-prop-input" id="group-prop-rx" placeholder="X°">' +
+            '    <input type="number" step="0.01" class="right-prop-input" id="group-prop-ry" placeholder="Y°">' +
+            '    <input type="number" step="0.01" class="right-prop-input" id="group-prop-rz" placeholder="Z°">' +
             '  </div>' +
             '</div>' +
             '<div class="right-prop-group">' +
-            '  <div class="right-prop-label">缩放 (X, Y, Z)</div>' +
+            ('  <div class="right-prop-label">' + adminLabel("缩放倍数 (X, Y, Z)", "Scale (X, Y, Z)") + '</div>') +
             '  <div class="right-prop-row">' +
-            '    <input type="number" step="0.1" class="right-prop-input" id="group-prop-sx" placeholder="X" min="0.01">' +
-            '    <input type="number" step="0.1" class="right-prop-input" id="group-prop-sy" placeholder="Y" min="0.01">' +
-            '    <input type="number" step="0.1" class="right-prop-input" id="group-prop-sz" placeholder="Z" min="0.01">' +
+            '    <input type="number" step="0.01" class="right-prop-input" id="group-prop-sx" placeholder="X" min="0.01">' +
+            '    <input type="number" step="0.01" class="right-prop-input" id="group-prop-sy" placeholder="Y" min="0.01">' +
+            '    <input type="number" step="0.01" class="right-prop-input" id="group-prop-sz" placeholder="Z" min="0.01">' +
             '  </div>' +
             '</div>' +
             '<button class="right-prop-apply-btn" onclick="applyGroupTransform()" ' +
             'style="width:100%;margin-top:6px;padding:10px;background:linear-gradient(135deg,#667eea,#764ba2);font-size:13px;font-weight:bold;">' +
-            '✅ 应用组变换（移动/旋转/缩放）</button>' +
-            '<div style="margin-top:6px;color:#999;font-size:11px;">↑↓←→ 方向键整体移动，Shift 加速</div>';
+            ('✅ ' + adminText("应用组变换（移动/旋转/缩放）", "Apply group transform") + '</button>') +
+            ('<div style="margin-top:6px;color:#bbb;font-size:11px;">' + adminLabel("方向键微调，Shift 加速。缩放时按住 Shift 可沿单轴缩放。", "Nudge with arrows. Hold Shift to accelerate or scale a single axis.") + '</div>');
         content.insertBefore(div, content.firstChild);
     }
 
@@ -1017,19 +900,32 @@
         }
     }
 
-    // 组的锚点 = 全体成员的世界包围盒中心（组容器恒等，自身没有 transform）
+    function selectionCenter(members, isGroup) {
+        const mean = new THREE.Vector3();
+        const box = isGroup ? null : new THREE.Box3();
+        const part = isGroup ? null : new THREE.Box3();
+        let count = 0;
+        for (const obj of members) {
+            if (!obj) continue;
+            const p = obj.mesh ? obj.mesh.position : objVec3(obj);
+            if (Number.isFinite(p.lengthSq())) { mean.add(p); count++; }
+            if (!box || !obj.mesh) continue;
+            try {
+                part.setFromObject(obj.mesh);
+                if (!part.isEmpty() && Number.isFinite(part.min.lengthSq() + part.max.lengthSq())) box.union(part);
+            } catch (e) { /* 个别无效几何不影响其他成员 */ }
+        }
+        if (count) mean.divideScalar(count);
+        if (box && !box.isEmpty()) {
+            const center = box.getCenter(new THREE.Vector3());
+            // 普通多选仍用外接盒中心，保留对极端偏轴模型的兜底。
+            if (count < 2 || center.distanceTo(mean) <= 80) return center;
+        }
+        return count ? mean : null;
+    }
+
     function groupAnchorCenter() {
-        if (!groupMembers.length) return null;
-        const box = new THREE.Box3();
-        let valid = false;
-        groupMembers.forEach(function (obj) {
-            if (!obj || !obj.mesh) return;
-            try { box.expandByObject(obj.mesh); valid = true; } catch (e) { /* 个别空几何跳过 */ }
-        });
-        if (!valid || box.isEmpty()) return null;
-        const c = box.getCenter(new THREE.Vector3());
-        if (!isFinite(c.x) || !isFinite(c.y) || !isFinite(c.z)) return null;
-        return c;
+        return transformAnchor ? transformAnchor.position.clone() : selectionCenter(groupMembers, true);
     }
 
     function refreshGroupPanelValues() {
@@ -1050,10 +946,12 @@
     }
     function setGroupInput(id, v) {
         const el = document.getElementById(id);
-        if (el) el.value = (+v).toFixed(2);
+        if (!el) return;
+        el.value = (+v).toFixed(2);
+        el.dataset.displayValue = el.value;
     }
 
-    // 应用组变换：位置=绝对锚点，旋转/缩放=相对增量，绕包围盒中心作用到每个成员
+    // 应用组变换：位置为绝对锚点，旋转和缩放为相对增量
     function applyGroupTransform() {
         if (!activeGroupId || !groupMembers.length) {
             showNotify(weT('group.noGroup', '⚠️ 当前没有编组'), 'info');
@@ -1061,11 +959,13 @@
         }
         const center = groupAnchorCenter();
         if (!center) {
-            showNotify('❌ 无法计算编组中心（成员几何体异常）', 'error');
+            showNotify(('❌ ' + adminText("无法计算编组中心（成员几何体异常）", "Cannot calculate group center. Check member geometry.")), 'error');
             return;
         }
         const num = function (id, dft) {
             const el = document.getElementById(id);
+            // 未改过的坐标沿用完整精度，避免只填角度时按显示的小数位移动整组。
+            if (el && el.value === el.dataset.displayValue) return dft;
             const v = parseFloat(el ? el.value : '');
             return isFinite(v) ? v : dft;
         };
@@ -1096,12 +996,12 @@
             mesh.position.copy(target).add(rel);
             mesh.quaternion.premultiply(q);
             mesh.scale.set(mesh.scale.x * scl.x, mesh.scale.y * scl.y, mesh.scale.z * scl.z);
+            setObjTransform(obj, mesh.position, mesh.quaternion, mesh.scale);
         });
 
         syncTransformAnchor();      // 重建锚点与起始快照，避免下次拖动跳变
         bakeGroupAndSave();
         refreshGroupPanelValues();
-        showNotify(weT('group.transformApplied', '✅ 组变换已应用并保存'), 'success');
     }
 
     // ===== capture 阶段 click 拦截 =====
@@ -1113,12 +1013,13 @@
             return;
         }
         // 2. 组模式下点击组成员 → 保持整组选择
-        if (activeGroupId && editMode === 'select' && !e.ctrlKey && !e.metaKey &&
+        if (activeGroupId && !e.ctrlKey && !e.metaKey &&
             e.target === renderer.domElement) {
-            const hit = hitTestObject(e.clientX, e.clientY);
+            const hit = pickEditorObject(e.clientX, e.clientY);
             if (hit && groupMembers.indexOf(hit) >= 0) {
                 e.stopImmediatePropagation();
-                selectGroupAsWhole();
+                // 组模式保证全体成员已选中，只有额外加选了其他对象才需恢复选择。
+                if (selectedObjects.length !== groupMembers.length) selectGroupAsWhole();
             }
         }
     }

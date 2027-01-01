@@ -20,6 +20,10 @@ class WSClient {
           this.connected = true;
           this.reconnectAttempts = 0;
           this.flushMessageQueue();
+          // 重连由 wsPresenceGuard 补发 PLAYER_JOIN。服务端的 WORLD_STATE 不含怪物。
+          if (this.monstersStarted) {
+            this.fetchWorldState().catch(err => console.warn('[WS] 怪物重连同步失败', err));
+          }
           resolve();
         };
 
@@ -59,11 +63,32 @@ class WSClient {
     }
   }
 
+  // 请求快照期间按顺序暂存增量，避免网络较慢时旧快照将已死亡的怪物重新放回场内。
+  static async fetchWorldState() {
+    this.monstersStarted = true;
+    const pending = this.pendingMonsters = [];
+    try {
+      const state = await API.getWorldState();
+      if (pending === this.pendingMonsters) window.gameWorld?.syncMonsterSnapshot(state);
+      return state;
+    } finally {
+      if (pending === this.pendingMonsters) {
+        this.pendingMonsters = null;
+        for (const event of pending) this.handleMessage(event);
+      }
+    }
+  }
+
   static handleMessage(data) {
     const { type, payload } = data;
+    if (this.pendingMonsters && (type === 'MONSTERS_MOVED' || type?.startsWith('MONSTER_'))) {
+      this.pendingMonsters.push(data);
+      return;
+    }
 
     switch (type) {
       case 'WORLD_STATE':
+        if (window.WorldPets && window.WorldPets.onWorldState) window.WorldPets.onWorldState();
         this.handleWorldState(payload);
         break;
 
@@ -84,15 +109,32 @@ class WSClient {
         break;
 
       case 'MONSTER_SPAWNED':
-        this.handleMonsterSpawned(payload);
+      case 'MONSTER_UPDATED':
+        window.gameWorld?.syncMonster(payload, type === 'MONSTER_SPAWNED');
+        break;
+
+      case 'MONSTER_APPEARANCE':
+        window.gameWorld?.setMonsterAppearance(payload.id, payload.geometry_type, payload.geometry_color);
         break;
 
       case 'MONSTER_MOVE':
-        this.handleMonsterMove(payload);
+        window.gameWorld?.updateMonsterPosition(payload.monsterId, payload.position);
+        break;
+
+      case 'MONSTERS_MOVED': {
+        const now = performance.now();
+        for (const move of payload.moves) {
+          window.gameWorld?.updateMonsterPosition(move.monsterId, move.position, now);
+        }
+        break;
+      }
+
+      case 'MONSTER_HEALTH':
+        window.gameWorld?.updateMonsterHealth(payload.monsterId, payload.health, payload.max_health);
         break;
 
       case 'MONSTER_DIED':
-        this.handleMonsterDied(payload);
+        window.gameWorld?.removeMonster(payload.monsterId, payload.silent === true);
         break;
 
       case 'VOICE_COMMAND':
@@ -116,12 +158,20 @@ class WSClient {
       // 玩家看到的是"点了发送毫无反应"，这里给出可读提示
       case 'RATE_LIMITED':
         if (typeof UI !== 'undefined' && UI.addChatMessage) {
-          UI.addChatMessage('系统', (payload && payload.message) || '操作过于频繁，请稍后再试');
+          UI.addChatMessage(PlayerText.t("系统"), (payload && payload.message) || PlayerText.t("操作过于频繁，请稍后再试"));
         }
         break;
 
       case 'WEATHER_CHANGE':
         this.handleWeatherChange(payload);
+        break;
+
+      case 'PET_BEHAVIOR_CHANGE':
+        if (window.WorldPets && window.WorldPets.onBehaviorChange) window.WorldPets.onBehaviorChange(payload);
+        break;
+
+      case 'PET_VISIT_CHANGE':
+        if (window.WorldPets && window.WorldPets.onVisitChange) window.WorldPets.onVisitChange(payload);
         break;
 
       case 'MODEL_UPDATE':
@@ -147,7 +197,7 @@ class WSClient {
     gameWorld.removePlayer(characterId);
     // 清理头顶气泡与 🎤 speaking 残留（说话中直接关世界的玩家此前会永久残留）
     if (window.nearbyBubbles && nearbyBubbles.removeFor) nearbyBubbles.removeFor(characterId);
-    UI.addChatMessage('系统', `${characterName || characterId} 离开了虚拟世界`);
+    UI.addChatMessage(PlayerText.t("系统"), `${characterName || characterId} ${PlayerText.t("离开了虚拟世界")}`);
   }
 
   static handleModelUpdate(payload) {
@@ -305,8 +355,8 @@ class WSClient {
         }
       }
 
-      const statusText = isAgent ? '(AI)加入了' : (!isGuest ? '加入了' : '(游客)加入了');
-      UI.addChatMessage('系统', `${displayName} ${statusText}虚拟世界`);
+      const statusText = isAgent ? PlayerText.t("(AI)加入了") : (!isGuest ? PlayerText.t("加入了") : PlayerText.t("(游客)加入了"));
+      UI.addChatMessage(PlayerText.t("系统"), `${displayName} ${statusText}${PlayerText.t("虚拟世界")}`);
     }
   }
 
@@ -322,6 +372,18 @@ class WSClient {
         const isGlb = !!(pd.group.userData.isGlbLoaded || pd.group.userData.glbModel);
         this.snapAgentPosition(position, isGlb ? 0 : 1.5, baseY);
       }
+      if (pd && !pd.group.userData.isAgent && !payload.snap && pd.receivedPosition) {
+        const p = pd.group.position;
+        const distance = (position.x-p.x)**2 + (position.y-p.y)**2 + (position.z-p.z)**2;
+        if (distance < 25 && (distance > 0 || pd.group.rotation.y !== rotation)) {
+          pd.remoteMotion = {
+            start: performance.now(), from: p.clone(), to: position,
+            yaw: pd.group.rotation.y, rotation, animMode, stopped: payload.moving === false
+          };
+          return;
+        }
+      }
+      if (pd) { pd.receivedPosition = true; pd.remoteMotion = null; }
       gameWorld.updatePlayerPosition(characterId, position, false, animMode, rotation);
     }
   }
@@ -357,42 +419,10 @@ class WSClient {
     const { characterId, skillName, effect, duration } = payload;
 
     if (effect === 'ATTACK_BOOST_3MIN') {
-      UI.addChatMessage('系统', `${characterId} 使用了攻击强化技能！`);
+      UI.addChatMessage(PlayerText.t("系统"), `${characterId} ${PlayerText.t("使用了攻击强化技能！")}`);
     } else if (effect === 'ENABLE_FLIGHT') {
-      UI.addChatMessage('系统', `${characterId} 启动了飞行技能！`);
+      UI.addChatMessage(PlayerText.t("系统"), `${characterId} ${PlayerText.t("启动了飞行技能！")}`);
     }
-  }
-
-  static handleMonsterSpawned(payload) {
-    if (!window.gameWorld) return;
-    const { id, monster_type, spawn_position, health, max_health } = payload;
-    if (!id || window.gameWorld.monsters.has(id)) return;
-    let pos = spawn_position;
-    if (typeof pos === 'string') {
-      try { pos = JSON.parse(pos); } catch(e) { pos = { x: 0, y: 0, z: 0 }; }
-    }
-    if (!pos || typeof pos.x === 'undefined') pos = { x: 0, y: 0, z: 0 };
-    window.gameWorld.addMonster(id, monster_type, pos, health || null, max_health || null);
-    console.log('[WS] 新怪物已加入场景:', id, monster_type, pos, 'HP:', health);
-  }
-
-  static handleMonsterMove(payload) {
-    if (!window.gameWorld) return;
-    const { monsterId, position } = payload;
-    if (!monsterId || !position) return;
-    let pos = position;
-    if (typeof pos === 'string') {
-      try { pos = JSON.parse(pos); } catch(e) { return; }
-    }
-    window.gameWorld.updateMonsterPosition(monsterId, pos);
-  }
-
-  static handleMonsterDied(payload) {
-    if (!window.gameWorld) return;
-    const { monsterId } = payload;
-    if (!monsterId) return;
-    window.gameWorld.removeMonster(monsterId);
-    console.log('[WS] 怪物已死亡移除:', monsterId);
   }
 
   static handleMonsterAttack(payload) {
@@ -400,7 +430,7 @@ class WSClient {
 
     if (targetCharacterId === GAME_STATE.characterId) {
       player.takeDamage(damage);
-      UI.addChatMessage('系统', `受到 ${damage} 点伤害`);
+      UI.addChatMessage(PlayerText.t('系统'), PlayerText.t('受到 {amount} 点伤害').replace('{amount}', () => damage));
     }
   }
 
@@ -408,7 +438,7 @@ class WSClient {
     const { characterId, recognizedText, timestamp } = payload;
 
     if (characterId !== GAME_STATE.characterId) {
-      UI.addChatMessage('语音', `${characterId}: ${recognizedText}`);
+      UI.addChatMessage(PlayerText.t("语音"), `${characterId}: ${recognizedText}`);
     }
   }
 
@@ -494,8 +524,8 @@ class WSClient {
     document.querySelectorAll('.wb').forEach(b => b.classList.remove('active'));
     document.getElementById('wb-' + (payload.type || 'clear'))?.classList.add('active');
     // 聊天提示
-    const names = { clear:'晴天☀️', rain:'雨天🌧️', snow:'雪天❄️', fog:'大雾🌫️', storm:'雷暴⛈️' };
-    UI.addChatMessage('系统', `天气变化：${names[payload.type] || payload.type}`);
+    const names = { clear:PlayerText.t("晴天") + '☀️', rain:PlayerText.t("雨天") + '🌧️', snow:PlayerText.t("雪天") + '❄️', fog:PlayerText.t("大雾") + '🌫️', storm:PlayerText.t("雷暴") + '⛈️' };
+    UI.addChatMessage(PlayerText.t("系统"), `${PlayerText.t("天气变化：")}${names[payload.type] || payload.type}`);
   }
 
   static handleChat(payload) {
@@ -504,9 +534,9 @@ class WSClient {
     const isAgent = this.isAgentCharacter(characterId);
     let label;
     if (system) {
-      label = '系统';                                    // 进出场景提示：走系统消息样式
+      label = PlayerText.t("系统");                                    // 进出场景提示：走系统消息样式
     } else if (sceneName) {
-      label = '【' + sceneName + '】' + (sender || '玩家'); // 坑 A：场景里的话，主世界标注来源场景
+      label = '【' + sceneName + '】' + (sender || PlayerText.t("玩家")); // 坑 A：场景里的话，主世界标注来源场景
     } else {
       label = this.agentDisplayName(characterId, sender);
     }

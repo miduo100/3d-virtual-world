@@ -41,14 +41,5 @@ CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires_at ON admin_sessions(expir
 CREATE INDEX IF NOT EXISTS idx_admin_action_logs_admin_user_id ON admin_action_logs(admin_user_id);
 CREATE INDEX IF NOT EXISTS idx_admin_action_logs_created_at ON admin_action_logs(created_at);
 
--- 插入默认管理员账号
--- 默认账号: admin
--- 默认密码: admin123456
--- 密码哈希使用 bcrypt，轮数为10
-INSERT INTO admin_users (username, password_hash, email, full_name)
-VALUES (
-  'admin',
-  '$2b$10$YourHashHere',  -- 这将在初始化脚本中被替换
-  'admin@virtualworld.com',
-  '系统管理员'
-) ON CONFLICT (username) DO NOTHING;
+-- 历史脚本，程序不会自动执行（建表和种子以 database/ 目录为准）。
+-- 本发行版不设默认密码：请用 npm run init-admin 生成一次性随机密码。

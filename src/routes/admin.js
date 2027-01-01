@@ -6,29 +6,46 @@ const express = require('express');
 const router = express.Router();
 const { query, pool } = require('../database/db');
 const { ensureShowInListColumn } = require('../database/ensurePortalColumns');
+const { portalText } = require('../services/portalLocalization');
 const { authenticateAdminToken, logAdminAction } = require('../middleware/adminAuth');
 const configService = require('../services/configService');
 const visitorStats = require('../services/visitorStats');
 
 // 管理员认证中间件：所有管理后台API都需要管理员登录
 router.use(authenticateAdminToken);
+router.use('/gameplay', require('./admin/gameplay'));
+router.use(require('./admin/listViews'));
+const {selectPage} = require('../utils/adminPagination');
 
 // ==================== 用户管理 ====================
 
 // 获取所有用户
 router.get('/users', async (req, res) => {
   try {
-    const result = await query(`
-      SELECT u.id, u.username, u.email, u.role, u.federation_user, u.created_at,
-             c.id as character_id, c.name as character_name,
-             c.level as character_level, c.health as character_hp,
-             c.max_health as character_max_hp, c.experience as character_exp,
-             c.attack_power, c.defense
-      FROM users u
-      LEFT JOIN characters c ON u.id = c.user_id
-      ORDER BY u.created_at DESC
-    `);
-    res.json(result.rows);
+    const conditions = [];
+    const params = [];
+    const term = String(req.query.q || '').trim().slice(0, 180);
+    if (term) {
+      params.push(term);
+      conditions.push("(strpos(lower(u.username), lower($1)) > 0 OR strpos(lower(u.email), lower($1)) > 0 OR strpos(lower(c.name), lower($1)) > 0 OR u.id::text = $1)");
+    }
+    if (['user', 'admin'].includes(req.query.role)) {
+      params.push(req.query.role);
+      conditions.push('u.role = $' + params.length);
+    }
+    const source = 'FROM users u LEFT JOIN characters c ON u.id = c.user_id' +
+      (conditions.length ? ' WHERE ' + conditions.join(' AND ') : '');
+    const fields = 'u.id, u.username, u.email, u.role, u.federation_user, u.created_at, ' +
+      'c.id AS character_id, c.name AS character_name, c.level AS character_level, ' +
+      'c.health AS character_hp, c.max_health AS character_max_hp, c.experience AS character_exp, c.attack_power, c.defense';
+    const order = 'u.created_at DESC, u.id, c.id';
+    if (req.query.page == null && req.query.pageSize == null && req.query.limit == null) {
+      // Keep legacy consumers that expect an array working.
+      const result = await query('SELECT ' + fields + ' ' + source + ' ORDER BY ' + order, params);
+      return res.json(result.rows);
+    }
+    const {rows, ...meta} = await selectPage(query, req.query, fields, source, params, order);
+    res.json({users: rows, ...meta});
   } catch (error) {
     console.error('获取用户列表失败:', error);
     res.status(500).json({ error: '获取用户列表失败' });
@@ -125,7 +142,7 @@ router.get('/portals', async (req, res) => {
   try {
     const result = await query(`
       SELECT p.*, 
-             COUNT(pl.id) as usage_count
+             MAX(p.xmin::text) AS text_revision, COUNT(pl.id) as usage_count
       FROM portals p
       LEFT JOIN portal_logs pl ON p.id = pl.portal_id
       GROUP BY p.id
@@ -192,11 +209,13 @@ router.post('/portals', async (req, res) => {
 
     await ensureShowInListColumn();
 
+    const localized = portalText(req.body);
     const result = await query(`
       INSERT INTO portals (
         name, description, source_position, target_position, target_world_url, target_world_name,
-        portal_type, is_bidirectional, cooldown_seconds, required_level, show_in_list, is_active, target_scene_slug
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        portal_type, is_bidirectional, cooldown_seconds, required_level, show_in_list, is_active, target_scene_slug,
+        source_locale, translations
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
       RETURNING id
     `, [
       name,
@@ -213,7 +232,7 @@ router.post('/portals', async (req, res) => {
       required_level || 1,
       show_in_list !== false,
       is_active !== false,
-      sceneSlug
+      sceneSlug, localized.source_locale, localized.translations
     ]);
 
     res.json({
@@ -222,6 +241,7 @@ router.post('/portals', async (req, res) => {
       message: '传送门创建成功'
     });
   } catch (error) {
+    if (error.code === 'INVALID_PORTAL_TRANSLATION') return res.status(400).json({ error: error.message, code: error.code });
     console.error('创建传送门失败:', error);
     console.error('错误详情:', error.message, error.detail, error.where);
     res.status(500).json({ error: '创建失败: ' + error.message });
@@ -255,7 +275,13 @@ router.put('/portals/:portalId', async (req, res) => {
       return res.status(400).json({ error: '场景传送门需要选择目标场景（合法 slug）' });
     }
 
-    await query(`
+    const current = (await query(
+      'SELECT name, description, source_locale, translations, xmin::text AS text_revision FROM portals WHERE id = $1',
+      [portalId]
+    )).rows[0];
+    if (!current) return res.status(404).json({ error: 'Portal not found' });
+    const localized = portalText({ ...req.body, description: description || '' }, current);
+    const saved = await query(`
       UPDATE portals SET
         name = $1,
         description = $2,
@@ -269,8 +295,11 @@ router.put('/portals/:portalId', async (req, res) => {
         show_in_list = $10,
         target_world_name = $11,
         is_active = $12,
-        target_scene_slug = $13
-      WHERE id = $14
+        target_scene_slug = $13,
+        source_locale = $15,
+        translations = $16,
+        updated_at = CURRENT_TIMESTAMP
+      WHERE id = $14 AND xmin::text = $17
     `, [
       name,
       description || '',
@@ -285,11 +314,13 @@ router.put('/portals/:portalId', async (req, res) => {
       isScene ? null : (target_world_name || null),
       is_active !== false,
       sceneSlug,
-      portalId
+      portalId, localized.source_locale, localized.translations, req.body.text_revision || current.text_revision
     ]);
+    if (!saved.rowCount) return res.status(409).json({ error: 'PORTAL_UPDATED', code: 'PORTAL_UPDATED' });
 
     res.json({ success: true, message: '传送门更新成功' });
   } catch (error) {
+    if (error.code === 'INVALID_PORTAL_TRANSLATION') return res.status(400).json({ error: error.message, code: error.code });
     console.error('更新传送门失败:', error);
     res.status(500).json({ error: '更新失败' });
   }
@@ -413,48 +444,22 @@ router.delete('/worlds/:worldId', async (req, res) => {
 // 获取传送日志
 router.get('/portal-logs', async (req, res) => {
   try {
-    const { limit = 50, page = 1, search, filter } = req.query;
-    const offset = (parseInt(page) - 1) * parseInt(limit);
-
-    let queryString = `
-      SELECT 
-        pl.*,
-        p.name as portal_name,
-        p.portal_type,
-        c.name as character_name,
-        u.username
-      FROM portal_logs pl
-      JOIN portals p ON pl.portal_id = p.id
-      JOIN characters c ON pl.character_id = c.id
-      JOIN users u ON c.user_id = u.id
-    `;
-
-    // 添加搜索条件
-    let params = [];
-    let paramIndex = 1;
-
+    const { filter } = req.query;
+    const search = String(req.query.search || '').trim().slice(0, 180);
+    const fields = 'pl.*, p.name AS portal_name, p.translations, p.portal_type, c.name AS character_name, u.username';
+    let source = 'FROM portal_logs pl JOIN portals p ON pl.portal_id = p.id ' +
+      'JOIN characters c ON pl.character_id = c.id JOIN users u ON c.user_id = u.id';
+    const params = [];
     if (search) {
-      if (filter === 'user') {
-        queryString += ` WHERE u.username ILIKE $${paramIndex} OR c.name ILIKE $${paramIndex}`;
-        params.push(`%${search}%`);
-        paramIndex++;
-      } else if (filter === 'world') {
-        queryString += ` WHERE p.name ILIKE $${paramIndex}`;
-        params.push(`%${search}%`);
-        paramIndex++;
-      } else {
-        queryString += ` WHERE u.username ILIKE $${paramIndex} OR c.name ILIKE $${paramIndex} OR p.name ILIKE $${paramIndex}`;
-        params.push(`%${search}%`);
-        paramIndex++;
-      }
+      const name = ['u.username','c.name'];
+      const portal = ['p.name', "p.translations #>> '{zh-CN,name}'", "p.translations #>> '{en-US,name}'"];
+      const cols = filter === 'user' ? name : (filter === 'world' || filter === 'portal') ? portal : [...name, ...portal];
+      source += ' WHERE ' + cols.map(col => 'strpos(lower(' + col + '), lower($1)) > 0').join(' OR ');
+      params.push(search);
     }
-
-    queryString += ` ORDER BY pl.used_at DESC LIMIT $${paramIndex} OFFSET $${paramIndex + 1}`;
-    params.push(parseInt(limit), offset);
-
-    const result = await query(queryString, params);
-
-    res.json(result.rows);
+    const data = await selectPage(query, {limit:50,...req.query}, fields, source, params, 'pl.used_at DESC, pl.id DESC');
+    if (req.query.pageSize == null) return res.json(data.rows);
+    res.json(data);
   } catch (error) {
     console.error('获取传送日志失败:', error);
     res.status(500).json({ error: '获取日志失败' });

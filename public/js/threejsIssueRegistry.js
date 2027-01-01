@@ -29,7 +29,7 @@
 (function (global) {
   'use strict';
 
-  const REGISTRY_VERSION = '1.1.0';
+  const REGISTRY_VERSION = '1.2.0';
   const ENTRIES = [];
   const SESSION_FINDINGS = [];
 
@@ -41,7 +41,7 @@
       'TextureLoader', 'CubeTextureLoader', 'FileLoader', 'ImageBitmapLoader', 'Loader',
       'AudioLoader', 'BufferGeometryLoader'],
     deadApi: ['THREE.Geometry', 'THREE.Face3', 'RGBFormat', 'THREE.VertexColors', 'THREE.ImageUtils',
-      'THREE.UniformsUtils', 'THREE.TextGeometry', 'THREE.PlaneBufferGeometry', 'THREE.BoxBufferGeometry',
+      'THREE.TextGeometry', 'THREE.PlaneBufferGeometry', 'THREE.BoxBufferGeometry',
       'THREE.SphereBufferGeometry', 'THREE.CylinderBufferGeometry', 'THREE.Math'],
     lights: ['AmbientLight', 'DirectionalLight', 'PointLight', 'SpotLight', 'HemisphereLight', 'RectAreaLight'],
     externalHostsAllow: [],           // 允许的外链域名（命中即不报 ISS-1002）
@@ -160,7 +160,7 @@
       });
       return Object.keys(hosts).length ? { count: urls.length, hosts: Object.keys(hosts) } : null;
     },
-    hint: '按流程 2.3 节做资源本地化（下载到 public/ 并改为相对路径），否则只能接受占位观感',
+    hint: '部分已收录的示例会读取本站副本。未收录的外链可能缺失，请检查预览结果',
     firstSeen: '2026-09-24', samples: ['草地.html', '光柱.html', '代码云.html', '展台.html']
   });
 
@@ -174,7 +174,7 @@
       // 后台加一行名字即不再报警告，无需改代码
       const BUILTIN = CONFIG.loaders || [];
       const missing = {};
-      const re = /new\s+([A-Z][A-Za-z0-9]*Loader)\s*\(/g;
+      const re = /new\s+(?:THREE\s*\.\s*)?([A-Z][A-Za-z0-9]*Loader)\s*\(/g;
       let m;
       while ((m = re.exec(code)) !== null) {
         if (BUILTIN.indexOf(m[1]) < 0) missing[m[1]] = true;
@@ -193,8 +193,8 @@
     detect: function (code) {
       const dangling = [];
       ['renderer', 'controls', 'camera', 'scene'].forEach(function (name) {
-        const used = new RegExp('\\b' + name + '\\b').test(code);
-        const declared = new RegExp('(?:var|let|const)\\s+' + name + '\\b|\\b' + name + '\\s*=|function\\s*\\w*\\s*\\([^)]*\\b' + name + '\\b').test(code);
+        const used = new RegExp('(?:^|[^.\\w$])' + name + '\\b(?!\\s*:)').test(code);
+        const declared = new RegExp('(?:var|let|const)\\s+(?:[\\w$]+\\s*,\\s*)*' + name + '\\b|\\b' + name + '\\s*=|function\\s*\\w*\\s*\\([^)]*\\b' + name + '\\b').test(code);
         if (used && !declared) dangling.push(name);
       });
       return dangling.length ? { names: dangling } : null;
@@ -265,7 +265,7 @@
     rootCause: '代码是纯函数声明/工具片段，或只有副作用又不创建 Object3D；world 模式拿不到可挂载对象',
     detect: function (code) {
       const hasEntry = /^\s*function\s+((?:create|build|make|init|setup)[A-Za-z0-9_$]*)\s*\(/m.test(code) ||
-        /\b__export_entries\b/.test(code);
+        /\b__export_(?:entries|default)\b|\b(?:let|const|var)\s+(?:create|build|make)\w*\s*=/.test(code);
       const createsObject = /new\s+THREE\.(?:Mesh|Group|Points|Line|Sprite|Scene|InstancedMesh|SkinnedMesh)\b/.test(code) ||
         /\.add\s*\(/.test(code);
       return (!hasEntry && !createsObject) ? {} : null;
@@ -303,9 +303,67 @@
       if (!big) return null;
       return Number(big[1]) >= limit ? { sample: big[0] } : null;
     },
-    fixRef: 'world.js addThreeJSModel 尺寸归一化（>50m 等比缩到 50m；<0.1m 放大到 1m）',
+    fixRef: 'world.js addThreeJSModel 尺寸归一化（>50m 等比缩到 50m；<0.5m 放大到 1m）',
     hint: '运行时已自动缩放；若比例仍不合适，用编辑器的缩放手柄微调',
     firstSeen: '2026-09-24', samples: ['小区.html']
+  });
+
+  E({
+    id: 'ISS-1012', scope: 'code', category: 'structure', severity: 'high', action: 'fatal',
+    title: '网页没有可执行的内联脚本',
+    symptom: '整页粘贴后只剩 HTML、导入映射或着色器',
+    rootCause: '模型生成代码可能在另一个 JS 文件中，复制网页不包含外部文件的内容',
+    detect: function (code, ctx) {
+      const input = ctx.input;
+      return input && !input.code && ['html','mixed','markdown'].includes(input.type)
+        ? { files: input.meta?.externalScripts || [] } : null;
+    },
+    hint: '请把入口文件的 JS 代码一起粘贴，或直接导入该文件',
+    firstSeen: '2026-12-31', samples: []
+  });
+
+  E({
+    id: 'ISS-1013', scope: 'code', category: 'structure', severity: 'low', action: 'delegated',
+    title: '网页加载事件或异步建模入口',
+    symptom: '初始化时场景暂时为空，或被重复初始化',
+    rootCause: '脚本运行结束后才触发加载事件，异步函数和模型加载还需要等待',
+    detect: code => /\bonload\s*=|addEventListener\s*\(\s*['"](?:DOMContentLoaded|load)['"]|\basync\s+function\s+(?:create|init|build|make)\w*/.test(code) ? {} : null,
+    fixRef: 'ThreeJSCodeRunner.finalizeWorld / waitForContent',
+    hint: '脚本执行后触发加载事件。预览等待初始化，超时请检查模型或媒体依赖',
+    firstSeen: '2026-12-31', samples: ['小区.html']
+  });
+
+  E({
+    id: 'ISS-1014', scope: 'code', category: 'resource', severity: 'medium', action: 'warn',
+    title: '模型引用了单独的资源文件',
+    symptom: '场景只剩背景、网格辅助线或灯光',
+    rootCause: '复制整页不会带上模型文件，原站相对路径可能在本站失效',
+    detect: function (code) {
+      const files = code.match(/[^"'\x60\s/?#]+\.(?:glb|gltf|vox|fbx|obj|ifc)\b/gi);
+      return files ? {files:[...new Set(files)].slice(0,8)} : null;
+    },
+    hint: '检查文件是否存在。隔离预览可读取本站 models 目录中明确引用的 GLB 和 VOX 模型',
+    firstSeen: '2026-12-31', samples: ['城堡.html','展台.html','小区.html']
+  });
+
+  E({
+    id: 'ISS-1015', scope: 'code', category: 'resource', severity: 'medium', action: 'warn',
+    title: '等待视频就绪后才开始建模',
+    symptom: '视频加载失败时，后续建模代码一直无法执行',
+    rootCause: '仅在 loadeddata 回调中完成等待，没有媒体失败分支',
+    detect: code => /\bawait\b/.test(code) && /\b(?:on)?loadeddata\b/.test(code) ? {} : null,
+    hint: '隔离预览用静态材质替代视频。要保留动态效果，请提供可播放的本地资源',
+    firstSeen: '2026-12-31', samples: ['展台.html']
+  });
+
+  E({
+    id: 'ISS-1016', scope: 'code', category: 'loader', severity: 'high', action: 'fatal',
+    title: '依赖 IFC 或 WebAssembly 解析建筑模型',
+    symptom: '建筑模型不显示，控制台提示缺少 IfcAPI 或 WASM',
+    rootCause: '运行环境没有内置 web-ifc，单独复制页面无法解析 IFC 文件',
+    detect: code => /\bnew\s+(?:[\w$]+\.)?(?:IfcAPI|IFCLoader)\s*\(/.test(code) ? {} : null,
+    hint: '请先将 IFC 导出为 GLB，再使用 GLTFLoader 引用本站模型',
+    firstSeen: '2026-12-31', samples: ['教学楼.html']
   });
 
   // ======================= 场景级条目（运行时体检验 + 自动修复） =======================
@@ -435,8 +493,10 @@
     rootCause: '依赖缺失（外部资源/未内置加载器/WASM）、异步等待未完成、或代码只创建了非渲染对象',
     detect: function (ctx) {
       let renderables = 0;
-      ctx.root.traverse(function (o) {
-        if (o.isMesh || o.isPoints || o.isLine || o.isSprite || o.isInstancedMesh) renderables++;
+      if (ctx.root.userData?.__asyncPending) return null;
+      const test = global.ThreeJSCodeRunner?.isContent;
+      (ctx.root.traverseVisible || ctx.root.traverse).call(ctx.root, function (o) {
+        if (test ? test(o) : (!/Helper$/.test(o.type) && (o.isMesh || o.isPoints || o.isLine || o.isSprite))) renderables++;
       });
       return renderables === 0 ? {} : null;
     },

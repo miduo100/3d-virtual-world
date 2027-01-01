@@ -114,7 +114,7 @@ const bootGame = async () => {
     await initializeGame();
   } catch (error) {
     console.error('Initialization error:', error);
-    UI.showNotification('错误', '初始化失败：' + error.message);
+    UI.showNotification(PlayerText.t("错误"), PlayerText.t("初始化失败：") + PlayerText.message(error.message, error.code));
   }
 };
 
@@ -125,6 +125,14 @@ if (document.readyState === 'loading') {
   bootGame();
 }
 
+// 本页传送专用，刷新与 WS 重连可以沿用，普通登录不会唤醒历史副本。
+function rememberPetVisit(pets) {
+  try {
+    if (pets && pets.visit) sessionStorage.setItem('petVisit', pets.visit);
+    else sessionStorage.removeItem('petVisit');
+  } catch (_) {}
+}
+
 // 处理从其他世界传送过来的到达流程
 async function handleTeleportArrival(teleportToken) {
   // 显示加载画面
@@ -132,7 +140,7 @@ async function handleTeleportArrival(teleportToken) {
   if (loadingScreen) {
     loadingScreen.style.display = 'flex';
     const loadingText = loadingScreen.querySelector('.loading-text') || loadingScreen.querySelector('p');
-    if (loadingText) loadingText.textContent = '正在验证传送...';
+    if (loadingText) loadingText.textContent = PlayerText.t("正在验证传送...");
   }
 
   try {
@@ -146,6 +154,7 @@ async function handleTeleportArrival(teleportToken) {
     if (data.success) {
       // 保存登录信息
       localStorage.setItem('token', data.token);
+      rememberPetVisit(data.pets);
       localStorage.setItem('userId', data.user?.id || '');
       localStorage.setItem('characterId', data.user?.characterId || '');
       localStorage.setItem('userInfo', JSON.stringify(data.user));
@@ -252,6 +261,7 @@ async function handleTeleportArrival(teleportToken) {
       // 清除URL参数后初始化世界
       const cleanUrl = window.location.origin + window.location.pathname;
       window.history.replaceState({}, document.title, cleanUrl);
+      window.i18n?.syncAccount?.();
 
       // 兜底看门狗：initializeGame 内部若有某个 await 长期挂起（既不 resolve 也不 reject），
       // 遮罩会一直挂着 —— 表现为「传送成功、世界已经能跑，但一直卡在加载画面」。
@@ -268,7 +278,13 @@ async function handleTeleportArrival(teleportToken) {
 
       // 世界初始化后显示欢迎消息
       setTimeout(() => {
-        UI.showNotification('🌀 传送成功', data.message || '欢迎来到新世界！', 4000);
+        UI.showNotification('🌀 ' + PlayerText.t("传送成功"), (PlayerText.locale() === 'zh-CN' && data.message) || PlayerText.t("欢迎来到新世界！"), 4000);
+        // 🐾 宠物随行：带过来 N 只宠物
+        if (data.pets && data.pets.brought > 0) {
+          setTimeout(() => {
+            UI.showNotification('🐾 ' + PlayerText.t('宠物随行'), PlayerText.locale() === 'en-US' ? 'Pets brought along: ' + data.pets.brought : '带过来 ' + data.pets.brought + ' 只宠物', 4000);
+          }, 900);
+        }
       }, 2000);
     } else {
       // 传送验证失败，显示登录页
@@ -279,7 +295,7 @@ async function handleTeleportArrival(teleportToken) {
       window.history.replaceState({}, document.title, window.location.origin + window.location.pathname);
       showLoginScreen();
       setTimeout(() => {
-        UI.showNotification('⚠️ 传送失败', data.error || '传送验证失败，请手动登录', 4000);
+        UI.showNotification('⚠️ ' + PlayerText.t("传送失败"), PlayerText.message(data.error, data.code) || PlayerText.t("传送验证失败，请手动登录"), 4000);
       }, 500);
     }
   } catch (error) {
@@ -321,6 +337,7 @@ async function initializeGameAsGuest() {
     player = new Player(gameWorld, guestId, null, null);
     player.position.set(spawnPosition.x, spawnPosition.y, spawnPosition.z);
     window.player = player;
+    window.soundManager?.loadTemplateAudio({});
 
     // 初始化画廊系统（虚拟世界中显示照片/视频）
     if (typeof window.initGallerySystem === 'function') {
@@ -364,8 +381,8 @@ async function initializeGameAsGuest() {
     UI.hideLoadingScreen();
 
     // 游客欢迎消息
-    UI.addChatMessage('系统', '🌟 游览模式 - 您可以自由浏览世界');
-    UI.showNotification('游览模式', '点击画面启用控制 | 注册登录获得完整身份', 3500);
+    UI.addChatMessage(PlayerText.t("系统"), '🌟 ' + PlayerText.t("游览模式 - 您可以自由浏览世界"));
+    UI.showNotification(PlayerText.t("游览模式"), PlayerText.t("点击画面启用控制") + ' | ' + PlayerText.t("注册登录获得完整身份"), 3500);
 
     // 设置快捷键
     setupKeyboardShortcuts();
@@ -388,7 +405,7 @@ async function initializeGameAsGuest() {
     showGuestBanner();
   } catch (error) {
     console.error('游客初始化失败:', error);
-    UI.showNotification('错误', '初始化失败：' + error.message);
+    UI.showNotification(PlayerText.t("错误"), PlayerText.t("初始化失败：") + PlayerText.message(error.message, error.code));
   }
 }
 
@@ -406,11 +423,11 @@ function showGuestBanner() {
     '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 16px;">' +
       '<span style="display:flex;align-items:center;gap:6px;">' +
         '<span style="font-size:18px;">🌟</span>' +
-        '<span>' + guestBannerText + '</span>' +
+        '<span data-i18n="guestBanner.text">' + guestBannerText + '</span>' +
       '</span>' +
       '<div style="display:flex;gap:8px;">' +
-        '<button id="guest-login-btn" style="padding:5px 14px;background:#00ff00;color:#000;border:none;border-radius:4px;cursor:pointer;font-weight:bold;font-size:12px;font-family:\'Courier New\',monospace;">' + loginBtnText + '</button>' +
-        '<button id="guest-register-btn" style="padding:5px 14px;background:rgba(0,255,0,0.2);color:#00ff00;border:1px solid #00ff00;border-radius:4px;cursor:pointer;font-size:12px;font-family:\'Courier New\',monospace;">' + registerBtnText + '</button>' +
+        '<button id="guest-login-btn" data-i18n="guestBanner.loginBtn" style="padding:5px 14px;background:#00ff00;color:#000;border:none;border-radius:4px;cursor:pointer;font-weight:bold;font-size:12px;font-family:\'Courier New\',monospace;">' + loginBtnText + '</button>' +
+        '<button id="guest-register-btn" data-i18n="guestBanner.registerBtn" style="padding:5px 14px;background:rgba(0,255,0,0.2);color:#00ff00;border:1px solid #00ff00;border-radius:4px;cursor:pointer;font-size:12px;font-family:\'Courier New\',monospace;">' + registerBtnText + '</button>' +
       '</div>' +
     '</div>';
   banner.style.cssText =
@@ -477,12 +494,12 @@ function initializeCopyCoordinates() {
               console.log('Copy successful!');
               // Success feedback
               const originalText = newBtn.innerHTML;
-              newBtn.innerHTML = '✅ 已复制！';
+              newBtn.innerHTML = '✅ ' + PlayerText.t("已复制！");
               newBtn.style.background = 'linear-gradient(135deg, rgba(0, 255, 0, 0.6), rgba(0, 255, 0, 0.8))';
               newBtn.style.transform = 'scale(1.05)';
               
               // Show detailed notification
-              UI.showNotification('📋 坐标已复制到剪贴板', `${coords}\n\n可分享此坐标给其他玩家`, 3000);
+              UI.showNotification('📋 ' + PlayerText.t("坐标已复制到剪贴板"), `${coords}\n\n${PlayerText.t("可分享此坐标给其他玩家")}`, 3000);
               
               // Reset button after 3 seconds
               setTimeout(() => {
@@ -494,7 +511,7 @@ function initializeCopyCoordinates() {
             .catch(err => {
               console.error('复制失败:', err);
               // Fallback: show prompt with coordinates
-              prompt('📋 请手动复制坐标:', coords);
+              prompt('📋 ' + PlayerText.t("请手动复制坐标:"), coords);
             });
         } else {
           // Fallback for older browsers
@@ -510,9 +527,9 @@ function initializeCopyCoordinates() {
             document.execCommand('copy');
             console.log('Fallback copy successful!');
             const originalText = newBtn.innerHTML;
-            newBtn.innerHTML = '✅ 已复制！';
+            newBtn.innerHTML = '✅ ' + PlayerText.t("已复制！");
             newBtn.style.background = 'linear-gradient(135deg, rgba(0, 255, 0, 0.6), rgba(0, 255, 0, 0.8))';
-            UI.showNotification('📋 坐标已复制', coords, 2000);
+            UI.showNotification('📋 ' + PlayerText.t("坐标已复制"), coords, 2000);
             
             setTimeout(() => {
               newBtn.innerHTML = originalText;
@@ -520,14 +537,14 @@ function initializeCopyCoordinates() {
             }, 3000);
           } catch (err) {
             console.error('Fallback copy failed:', err);
-            prompt('📋 请手动复制坐标:', coords);
+            prompt('📋 ' + PlayerText.t("请手动复制坐标:"), coords);
           }
           
           document.body.removeChild(textarea);
         }
       } else {
         console.warn('Player or position not available');
-        UI.showNotification('⚠️ 提示', '玩家位置未加载，请稍候重试', 2000);
+        UI.showNotification('⚠️ ' + PlayerText.t("提示"), PlayerText.t("玩家位置未加载，请稍候重试"), 2000);
       }
     });
     console.log('Copy button listener added successfully');
@@ -546,6 +563,7 @@ async function initializeGame() {
     GAME_STATE.userId = localStorage.getItem('userId');
     GAME_STATE.characterId = localStorage.getItem('characterId');
     if (!GAME_STATE.characterId || GAME_STATE.characterId === 'undefined') {
+      rememberPetVisit(null);
       localStorage.removeItem('token');
       localStorage.removeItem('userId');
       localStorage.removeItem('characterId');
@@ -810,7 +828,7 @@ async function initializeGame() {
     // ── 加载角色模板音效到内存 ──
     // 模板音效优先；跨世界到达（_currentTmplData 为空）时用源世界带来的音效。
     // 判定与缓存实现在 soundFederation.js（本文件已超 500 行，只保留调用）。
-    // 注意：即使音效为空也必须调用 loadTemplateAudio —— 它还负责预热合成音。
+    // 注意：模板音效为空也要加载，走内置音效并清除上一模板的循环。
     if (typeof soundManager !== 'undefined' && soundManager.loadTemplateAudio) {
       const _sndPick = window.SoundFederation
         ? window.SoundFederation.resolveForLoad(_currentTmplData)
@@ -839,9 +857,12 @@ async function initializeGame() {
       const calRaw = localStorage.getItem('selectedTemplateCalibration');
       if (calRaw) _calibrationConfig = JSON.parse(calRaw);
     } catch(e) {}
+    let petVisit;
+    try { petVisit = sessionStorage.getItem('petVisit') || undefined; } catch (_) {}
     WSClient.send({
       type: 'PLAYER_JOIN',
       payload: {
+        petVisit,
         characterId: GAME_STATE.characterId,
         characterName: characterData.character.name,
         position: spawnPosition,
@@ -876,8 +897,8 @@ async function initializeGame() {
     UI.hideLoadingScreen();
 
     // Welcome message
-    UI.addChatMessage('系统', `欢迎 ${characterData.character.name} 加入虚拟世界！`);
-    UI.showNotification('连接成功', '虚拟世界已初始化 - 点击画面启用控制', 2000);
+    UI.addChatMessage(PlayerText.t("系统"), `${PlayerText.t("欢迎")} ${characterData.character.name} ${PlayerText.t("加入虚拟世界！")}`);
+    UI.showNotification(PlayerText.t("连接成功"), PlayerText.t("虚拟世界已初始化 - 点击画面启用控制"), 2000);
 
     // Setup keyboard shortcuts
     setupKeyboardShortcuts();
@@ -906,22 +927,13 @@ async function initializeGame() {
 
 async function loadWorldEntities() {
   try {
-    const worldState = await API.getWorldState();
+    // 怪物快照与加载期间的实时消息由 WSClient 统一处理，重连时只更新怪物。
+    const worldState = await WSClient.fetchWorldState();
 
     // Load shops
     worldState.shops.forEach((shop) => {
       // Shops are visual elements in the world
       console.log('Loading shop:', shop.shop_name);
-    });
-
-    // Load monsters
-    worldState.monsters.forEach((monster) => {
-      let pos = monster.spawn_position;
-      if (typeof pos === 'string') {
-        try { pos = JSON.parse(pos); } catch(e) { pos = { x: 0, y: 0, z: 0 }; }
-      }
-      if (!pos || typeof pos.x === 'undefined') pos = { x: 0, y: 0, z: 0 };
-      gameWorld.addMonster(monster.id, monster.monster_type, pos, monster.health || null, monster.max_health || null);
     });
 
     // Load other players
@@ -966,7 +978,8 @@ async function loadPortals() {
         portal.portal_type,
         portal.target_world_url || null,
         portal.target_world_name || null,
-        portal.target_scene_slug || null
+        portal.target_scene_slug || null,
+        portal.translations || {}
       );
 
       // 【2026-09-16 修复】传送门 rotation/scale 持久化在 transform_overrides，
@@ -1038,10 +1051,23 @@ function setupKeyboardShortcuts() {
 
   // 左键单击：拾取怪物目标（仅在非拖拽时触发）
   let _mousedownX = 0, _mousedownY = 0;
+  let tapStart = null;
+  // 宠物等交互在捕获期消费 pointerdown，只有通过的触摸才能触发空挥。
+  document.addEventListener('pointerdown', () => { tapStart = null; }, true);
+  canvas.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'touch' && e.isPrimary && !e.defaultPrevented) {
+      tapStart = { x:e.clientX, y:e.clientY, time:e.timeStamp };
+    }
+  });
+  canvas.addEventListener('pointercancel', () => { tapStart = null; });
   canvas.addEventListener('mousedown', (e2) => {
     _mousedownX = e2.clientX; _mousedownY = e2.clientY;
   }, true);
   canvas.addEventListener('click', (e) => {
+    if (window.gameWorld?.buildingManager?.isAdminMode) return;
+    const touch = tapStart;
+    tapStart = null;
+    if (e.pointerType === 'touch' && !touch) return;
     // 安全修复 D2：游客是只读观察者（无背包/不能打怪），点怪不发 take-damage 请求，
     // 否则会收到 401 并被 api.js 判定为 token 失效、弹出全屏登录框
     if (GAME_STATE && GAME_STATE.isGuest) return;
@@ -1056,32 +1082,16 @@ function setupKeyboardShortcuts() {
     const raycaster = new THREE.Raycaster();
     raycaster.setFromCamera({ x: ndcX, y: ndcY }, window.gameWorld.camera);
 
-    // 收集所有怪物的子Mesh
-    const monsterMeshes = [];
-    window.gameWorld.monsters.forEach((monsterData) => {
-      monsterData.group.traverse((child) => {
-        if (child.isMesh) monsterMeshes.push(child);
-      });
-    });
-
-    const intersects = raycaster.intersectObjects(monsterMeshes, false);
-    if (intersects.length > 0) {
-      const hit = intersects[0].object;
-      // 找到 monsterId（自身或祖先上标记）
-      let monsterId = hit.userData.monsterId;
-      if (!monsterId) {
-        let obj = hit.parent;
-        while (obj) { if (obj.userData.monsterId) { monsterId = obj.userData.monsterId; break; } obj = obj.parent; }
-      }
-      if (monsterId && window.gameWorld.monsters.has(monsterId)) {
-        const monsterData = window.gameWorld.monsters.get(monsterId);
-        player.setTarget(monsterId, monsterData);
-        console.log(`[Combat] 点击选中怪物: ${monsterId}`);
-      }
+    const monsterId = window.gameWorld.pickMonster(raycaster);
+    if (monsterId && window.gameWorld.monsters.has(monsterId)) {
+      player.setTarget(monsterId, window.gameWorld.monsters.get(monsterId));
     } else {
-      // 点击空地，取消战斗
+      // 保留手机轻点空地的原有挥击，拖拽、取消追击或点中宠物不挥刀。
       if (player.combatState !== 'idle') {
         player.clearCombat();
+      } else if (touch && e.timeStamp - touch.time < 420 &&
+          Math.hypot(e.clientX - touch.x, e.clientY - touch.y) <= 6) {
+        window.gameWorld.triggerAttackAnimation(GAME_STATE.characterId);
       }
     }
   });
@@ -1143,17 +1153,9 @@ function setupKeyboardShortcuts() {
   // 这里原先也写 MOUSE.targetRotationY，造成两个后果：
   //   ① 单指滑屏时两条监听各写一次，实际灵敏度是 0.005 x 2 = 0.01；
   //   ② 门槛 e.touches.length === 1 让「摇杆按住 + 另一指滑屏」时整段转向被跳过，视角僵住。
-  // 现在只保留「点屏幕攻击」和「隐藏操作提示」，isDragging 的维护也移交 mobileControls.js。
-  canvas.addEventListener('touchstart', (e) => {
-    if (e.touches.length === 1) {
-      // 触发攻击动画
-      if (window.gameWorld && GAME_STATE.characterId) {
-        window.gameWorld.triggerAttackAnimation(GAME_STATE.characterId);
-      }
-      UI.hideControlsHint();
-      e.preventDefault();
-    }
-  });
+  // 触屏点怪与鼠标走同一条 click 路径。滑动由 mobileControls 取消点击，
+  // 手指刚落下时不能判定为出手，否则滑动视角、抚摸宠物也会响挥击。
+  canvas.addEventListener('touchstart', () => UI.hideControlsHint(), { passive: true });
 
   // Keyboard state management
   document.addEventListener('keydown', (e) => {
@@ -1212,10 +1214,10 @@ function setupKeyboardShortcuts() {
       if (voiceManager) {
         if (voiceManager.isListening) {
           voiceManager.stopListening();
-          UI.addChatMessage('系统', '语音识别已暂停');
+          UI.addChatMessage(PlayerText.t("系统"), PlayerText.t("语音识别已暂停"));
         } else {
           voiceManager.startListening();
-          UI.addChatMessage('系统', '语音识别已启用');
+          UI.addChatMessage(PlayerText.t("系统"), PlayerText.t("语音识别已启用"));
         }
       }
     }
@@ -1223,8 +1225,8 @@ function setupKeyboardShortcuts() {
     // C key to toggle camera mode
     if (e.key === 'c' || e.key === 'C') {
       GAME_STATE.cameraMode = GAME_STATE.cameraMode === 'first-person' ? 'third-person' : 'first-person';
-      const modeText = GAME_STATE.cameraMode === 'first-person' ? '第一视角' : '第三视角';
-      UI.addChatMessage('系统', `已切换到${modeText}`);
+      const modeText = GAME_STATE.cameraMode === 'first-person' ? PlayerText.t("第一视角") : PlayerText.t("第三视角");
+      UI.addChatMessage(PlayerText.t("系统"), `${PlayerText.t("已切换到")}${modeText}`);
     }
 
     // M key for minimap
@@ -1237,14 +1239,14 @@ function setupKeyboardShortcuts() {
     if (e.key === 'p' || e.key === 'P') {
       // 安全修复 D2：游客只读，不发注定 401 的写请求（否则会被 api.js 弹出全屏登录框）
       if (GAME_STATE.isGuest) {
-        UI.addChatMessage('系统', '游客模式下无法设置重生点，请先登录');
+        UI.addChatMessage(PlayerText.t("系统"), PlayerText.t("游客模式下无法设置重生点，请先登录"));
       } else {
         API.setRespawnPoint(GAME_STATE.characterId, {
           x: player.position.x,
           y: player.position.y,
           z: player.position.z,
         });
-        UI.addChatMessage('系统', '重生点已设置');
+        UI.addChatMessage(PlayerText.t("系统"), PlayerText.t("重生点已设置"));
       }
     }
 
@@ -1268,7 +1270,7 @@ function setupKeyboardShortcuts() {
           const ok = gameWorld.enableVideoSpatialAudio(closestId);
           if (ok) {
             const info = gameWorld._mediaMeshes.get(closestId);
-            UI.addChatMessage('系统', `🔊 视频声音已开启: ${info.obj.name || ''}`);
+            UI.addChatMessage(PlayerText.t("系统"), `🔊 ${PlayerText.t("视频声音已开启:")} ${info.obj.name || ''}`);
           }
         }
       }
@@ -1309,7 +1311,7 @@ function setupVRSupport() {
         console.log('VR is supported');
         // Add VR button to UI
         const vrButton = document.createElement('button');
-        vrButton.textContent = 'Enter VR';
+        PlayerText.bind(vrButton, '进入 VR');
         vrButton.style.cssText = `
           position: fixed;
           bottom: 20px;
@@ -1334,7 +1336,7 @@ function setupVRSupport() {
 
 function enterVRMode() {
   GAME_STATE.isInVR = true;
-  UI.addChatMessage('系统', 'VR模式已启用');
+  UI.addChatMessage(PlayerText.t("系统"), PlayerText.t("VR模式已启用"));
 }
 
 function showLoginScreen() {
@@ -1382,11 +1384,11 @@ function showLoginScreen() {
       text-align: center;
       font-family: 'Courier New', monospace;
     ">
-      <h1 style="color: #00ff00; margin-bottom: 10px; font-size: 32px;">${loginTitle}</h1>
-      <p style="color: #88ff88; font-size: 12px; margin-bottom: 10px;">${loginSubtitle}</p>
-      <p style="color: #ff6666; font-size: 11px; margin-bottom: 20px;">${loginNoHint}</p>
+      <h1 style="color: #00ff00; margin-bottom: 10px; font-size: 32px;"><span data-i18n="login.title">${loginTitle}</span></h1>
+      <p style="color: #88ff88; font-size: 12px; margin-bottom: 10px;"><span data-i18n="login.subtitle">${loginSubtitle}</span></p>
+      <p style="color: #ff6666; font-size: 11px; margin-bottom: 20px;"><span data-i18n="login.noHint">${loginNoHint}</span></p>
       
-      <input type="text" id="username" placeholder="${loginUsernamePh}" autocomplete="username" style="
+      <input type="text" id="username" data-i18n-placeholder="login.usernamePlaceholder" placeholder="${loginUsernamePh}" autocomplete="username" style="
         width: 100%;
         padding: 12px;
         margin: 10px 0;
@@ -1398,7 +1400,7 @@ function showLoginScreen() {
         font-size: 14px;
       ">
       
-      <input type="password" id="password" placeholder="${loginPasswordPh}" autocomplete="current-password" style="
+      <input type="password" id="password" data-i18n-placeholder="login.passwordPlaceholder" placeholder="${loginPasswordPh}" autocomplete="current-password" style="
         width: 100%;
         padding: 12px;
         margin: 10px 0;
@@ -1422,7 +1424,7 @@ function showLoginScreen() {
         font-weight: bold;
         font-size: 16px;
         font-family: 'Courier New', monospace;
-      ">${loginLoginBtn}</button>
+      "><span data-i18n="login.loginBtn">${loginLoginBtn}</span></button>
       
       <button id="registerBtn" style="
         width: 100%;
@@ -1435,7 +1437,7 @@ function showLoginScreen() {
         cursor: pointer;
         font-family: 'Courier New', monospace;
         font-size: 14px;
-      ">${loginRegisterBtn}</button>
+      "><span data-i18n="login.registerBtn">${loginRegisterBtn}</span></button>
       
       <button id="forgotPwdBtn" style="
         width: 100%;
@@ -1448,7 +1450,7 @@ function showLoginScreen() {
         cursor: pointer;
         font-family: 'Courier New', monospace;
         font-size: 12px;
-      ">${loginForgotPwdBtn}</button>
+      "><span data-i18n="login.forgotPwdBtn">${loginForgotPwdBtn}</span></button>
       
       <button id="guestSkipBtn" style="
         width: 100%;
@@ -1461,13 +1463,13 @@ function showLoginScreen() {
         cursor: pointer;
         font-family: 'Courier New', monospace;
         font-size: 12px;
-      ">${loginGuestSkipBtn}</button>
+      "><span data-i18n="login.guestSkipBtn">${loginGuestSkipBtn}</span></button>
       
       <div style="margin-top: 20px; padding-top: 15px; border-top: 1px solid #00ff00;">
-        <div style="color: #ffff00; font-size: 11px; margin-bottom: 5px;">${loginTipTitle}</div>
+        <div style="color: #ffff00; font-size: 11px; margin-bottom: 5px;"><span data-i18n="login.tipTitle">${loginTipTitle}</span></div>
         <div style="color: #88ff88; font-size: 10px; line-height: 1.4;">
-          ${loginTipLine1}<br>
-          ${loginTipLine2}
+          <span data-i18n="login.tipLine1">${loginTipLine1}</span><br>
+          <span data-i18n="login.tipLine2">${loginTipLine2}</span>
         </div>
       </div>
 
@@ -1558,6 +1560,7 @@ function showLoginScreen() {
 
     try {
       const result = await API.login(username, password);
+      rememberPetVisit(null);
       localStorage.setItem('token', result.token);
       localStorage.setItem('userId', result.userId);
       localStorage.setItem('characterId', result.characterId);
@@ -1570,13 +1573,14 @@ function showLoginScreen() {
       }
 
       loginScreen.remove();
+      window.i18n?.syncAccount?.();
       initializeGame();
     } catch (error) {
       console.error('Login error:', error);
 
       // 账号锁定 (423)
       if (error.status === 423) {
-        UI.showNotification('🔒 ' + _t('login.accountLocked'), error.message, 5000);
+        UI.showNotification('🔒 ' + _t('login.accountLocked'), PlayerText.message(error.message, error.code), 5000);
         if (error.retryAfter) {
           startLoginLockCountdown(error.retryAfter, _t('login.accountLocked'));
         } else {
@@ -1587,7 +1591,7 @@ function showLoginScreen() {
 
       // 频率限制 (429)
       if (error.status === 429) {
-        UI.showNotification('⏳ ' + _t('login.requestFrequent'), error.message, 5000);
+        UI.showNotification('⏳ ' + _t('login.requestFrequent'), PlayerText.message(error.message, error.code), 5000);
         if (error.retryAfter) {
           startLoginLockCountdown(error.retryAfter, _t('login.pleaseWait'));
         } else {
@@ -1604,7 +1608,7 @@ function showLoginScreen() {
       } else if (error.message.includes('Network') || error.message.includes('Failed to fetch')) {
         UI.showNotification('❌ ' + _t('login.networkError'), _t('login.networkError'), 4000);
       } else {
-        UI.showNotification('❌ ' + _t('login.loginError'), error.message, 3000);
+        UI.showNotification('❌ ' + _t('login.loginError'), PlayerText.message(error.message, error.code), 3000);
       }
     }
   });
@@ -1859,14 +1863,14 @@ function showRegisterDialog(loginScreen) {
       font-family: 'Courier New', monospace;
       box-shadow: 0 0 30px rgba(0, 255, 0, 0.5);
     ">
-      <h2 style="color: #00ff00; margin-bottom: 10px; font-size: 28px;">${regTitle}</h2>
-      <p style="color: #88ff88; font-size: 12px; margin-bottom: 25px;">${regSubtitle}</p>
+      <h2 style="color: #00ff00; margin-bottom: 10px; font-size: 28px;"><span data-i18n="register.title">${regTitle}</span></h2>
+      <p style="color: #88ff88; font-size: 12px; margin-bottom: 25px;"><span data-i18n="register.subtitle">${regSubtitle}</span></p>
       
       <div style="text-align: left; margin-bottom: 15px;">
         <label style="color: #00ff00; font-size: 13px; display: block; margin-bottom: 5px;">
-          ${regUsernameLabel}
+          <span data-i18n="register.usernameLabel">${regUsernameLabel}</span>
         </label>
-        <input type="text" id="reg-username" placeholder="${regUsernamePh}" maxlength="20" style="
+        <input type="text" id="reg-username" data-i18n-placeholder="register.usernamePlaceholder" placeholder="${regUsernamePh}" maxlength="20" style="
           width: 100%;
           padding: 12px;
           background: rgba(0, 100, 0, 0.2);
@@ -1877,15 +1881,15 @@ function showRegisterDialog(loginScreen) {
           font-size: 14px;
         ">
         <div style="color: #88ff88; font-size: 11px; margin-top: 3px;">
-          ${regUsernameHint}
+          <span data-i18n="register.usernameHint">${regUsernameHint}</span>
         </div>
       </div>
       
       <div style="text-align: left; margin-bottom: 15px;">
         <label style="color: #00ff00; font-size: 13px; display: block; margin-bottom: 5px;">
-          ${regEmailLabel}
+          <span data-i18n="register.emailLabel">${regEmailLabel}</span>
         </label>
-        <input type="email" id="reg-email" placeholder="${regEmailPh}" style="
+        <input type="email" id="reg-email" data-i18n-placeholder="register.emailPlaceholder" placeholder="${regEmailPh}" style="
           width: 100%;
           padding: 12px;
           background: rgba(0, 100, 0, 0.2);
@@ -1896,15 +1900,15 @@ function showRegisterDialog(loginScreen) {
           font-size: 14px;
         ">
         <div style="color: #88ff88; font-size: 11px; margin-top: 3px;">
-          ${regEmailHint}
+          <span data-i18n="register.emailHint">${regEmailHint}</span>
         </div>
       </div>
       
       <div style="text-align: left; margin-bottom: 15px;">
         <label style="color: #00ff00; font-size: 13px; display: block; margin-bottom: 5px;">
-          ${regPasswordLabel}
+          <span data-i18n="register.passwordLabel">${regPasswordLabel}</span>
         </label>
-        <input type="password" id="reg-password" placeholder="${regPasswordPh}" style="
+        <input type="password" id="reg-password" data-i18n-placeholder="register.passwordPlaceholder" placeholder="${regPasswordPh}" style="
           width: 100%;
           padding: 12px;
           background: rgba(0, 100, 0, 0.2);
@@ -1915,15 +1919,15 @@ function showRegisterDialog(loginScreen) {
           font-size: 14px;
         ">
         <div style="color: #88ff88; font-size: 11px; margin-top: 3px;">
-          ${regPasswordHint}
+          <span data-i18n="register.passwordHint">${regPasswordHint}</span>
         </div>
       </div>
       
       <div style="text-align: left; margin-bottom: 25px;">
         <label style="color: #00ff00; font-size: 13px; display: block; margin-bottom: 5px;">
-          ${regConfirmPwdLabel}
+          <span data-i18n="register.confirmPasswordLabel">${regConfirmPwdLabel}</span>
         </label>
-        <input type="password" id="reg-password-confirm" placeholder="${regConfirmPwdPh}" style="
+        <input type="password" id="reg-password-confirm" data-i18n-placeholder="register.confirmPasswordPlaceholder" placeholder="${regConfirmPwdPh}" style="
           width: 100%;
           padding: 12px;
           background: rgba(0, 100, 0, 0.2);
@@ -1937,7 +1941,7 @@ function showRegisterDialog(loginScreen) {
       
       <div style="text-align: left; margin-bottom: 15px;">
         <label style="color: #00ff00; font-size: 13px; display: block; margin-bottom: 5px;">
-          ${regSecQuestionLabel}
+          <span data-i18n="register.securityQuestionLabel">${regSecQuestionLabel}</span>
         </label>
         <select id="reg-security-question" style="
           width: 100%;
@@ -1949,15 +1953,15 @@ function showRegisterDialog(loginScreen) {
           font-family: 'Courier New', monospace;
           font-size: 14px;
         ">
-          <option value="">${regSecQuestionDefault}</option>
+          <option value="" data-i18n="register.securityQuestionDefault">${regSecQuestionDefault}</option>
         </select>
       </div>
       
       <div style="text-align: left; margin-bottom: 25px;">
         <label style="color: #00ff00; font-size: 13px; display: block; margin-bottom: 5px;">
-          ${regSecAnswerLabel}
+          <span data-i18n="register.securityAnswerLabel">${regSecAnswerLabel}</span>
         </label>
-        <input type="text" id="reg-security-answer" placeholder="${regSecAnswerPh}" style="
+        <input type="text" id="reg-security-answer" data-i18n-placeholder="register.securityAnswerPlaceholder" placeholder="${regSecAnswerPh}" style="
           width: 100%;
           padding: 12px;
           background: rgba(0, 100, 0, 0.2);
@@ -1968,7 +1972,7 @@ function showRegisterDialog(loginScreen) {
           font-size: 14px;
         ">
         <div style="color: #88ff88; font-size: 11px; margin-top: 3px;">
-          ${regSecAnswerHint}
+          <span data-i18n="register.securityAnswerHint">${regSecAnswerHint}</span>
         </div>
       </div>
       
@@ -1991,7 +1995,7 @@ function showRegisterDialog(loginScreen) {
         font-weight: bold;
         font-size: 16px;
         font-family: 'Courier New', monospace;
-      ">${regConfirmBtn}</button>
+      "><span data-i18n="register.confirmBtn">${regConfirmBtn}</span></button>
       
       <button id="cancelRegisterBtn" style="
         width: 100%;
@@ -2004,7 +2008,7 @@ function showRegisterDialog(loginScreen) {
         cursor: pointer;
         font-family: 'Courier New', monospace;
         font-size: 14px;
-      ">${regCancelBtn}</button>
+      "><span data-i18n="register.cancelBtn">${regCancelBtn}</span></button>
     </div>
   `;
 
@@ -2030,7 +2034,7 @@ function showRegisterDialog(loginScreen) {
         questions.forEach(q => {
           const opt = document.createElement('option');
           opt.value = q.id;
-          opt.textContent = q.question_text;
+          PlayerText.bind(opt, q.question_text);
           regSecurityQuestion.appendChild(opt);
         });
       }
@@ -2146,6 +2150,7 @@ function showRegisterDialog(loginScreen) {
 
     try {
       const result = await API.register(username, email, password, securityQuestionId, securityAnswer);
+      rememberPetVisit(null);
       localStorage.setItem('token', result.token);
       localStorage.setItem('userId', result.userId);
       localStorage.setItem('characterId', result.characterId);
@@ -2164,6 +2169,7 @@ function showRegisterDialog(loginScreen) {
       setTimeout(() => {
         registerDialog.remove();
         loginScreen.remove();
+        window.i18n?.syncAccount?.();
         initializeGame();
       }, 1500);
     } catch (error) {
@@ -2172,7 +2178,7 @@ function showRegisterDialog(loginScreen) {
       // 频率限制 (429)
       if (error.status === 429) {
         if (error.code === 'EMAIL_RECENTLY_USED') {
-          errorDiv.textContent = '⚠️ ' + (error.message || _t('login.pleaseWait'));
+          errorDiv.textContent = '⚠️ ' + (PlayerText.message(error.message, error.code) || _t('login.pleaseWait'));
           showRegisterRejectDialog(error);
           if (error.retryAfter) {
             startRegisterCountdown(error.retryAfter, _t('login.pleaseWait'));
@@ -2182,7 +2188,7 @@ function showRegisterDialog(loginScreen) {
           return;
         }
         if (error.code === 'REGISTER_RATE_LIMITED_HOUR') {
-          errorDiv.textContent = '⚠️ ' + (error.message || _t('login.pleaseWait'));
+          errorDiv.textContent = '⚠️ ' + (PlayerText.message(error.message, error.code) || _t('login.pleaseWait'));
           showRegisterRejectDialog(error);
           if (error.retryAfter) {
             startRegisterCountdown(error.retryAfter, _t('login.pleaseWait'));
@@ -2192,7 +2198,7 @@ function showRegisterDialog(loginScreen) {
           return;
         }
         // 通用频率限制
-        errorDiv.textContent = '⚠️ ' + error.message;
+        errorDiv.textContent = '⚠️ ' + PlayerText.message(error.message, error.code);
         showRegisterRejectDialog(error);
         if (error.retryAfter) {
           startRegisterCountdown(error.retryAfter, _t('login.pleaseWait'));
@@ -2204,7 +2210,7 @@ function showRegisterDialog(loginScreen) {
 
       // 可疑用户名 (400)
       if (error.code === 'SUSPICIOUS_USERNAME') {
-        errorDiv.textContent = '⚠️ ' + (error.message || _t('register.errorUsernameLength'));
+        errorDiv.textContent = '⚠️ ' + (PlayerText.message(error.message, error.code) || _t('register.errorUsernameLength'));
         showRegisterRejectDialog(error);
         resetRegisterBtn();
         return;
@@ -2219,7 +2225,7 @@ function showRegisterDialog(loginScreen) {
       }
 
       // 常规错误
-      errorDiv.textContent = '❌ ' + (error.message || _t('registerReject.titleFailed'));
+      errorDiv.textContent = '❌ ' + (PlayerText.message(error.message, error.code) || _t('registerReject.titleFailed'));
       resetRegisterBtn();
     }
   });
@@ -2298,7 +2304,7 @@ function initializeUserQuickActions() {
  */
 function openProfilePage() {
   if (GAME_STATE.isGuest) {
-    UI.showNotification('🔒 提示', '请先注册/登录以使用个人资料功能', 3000);
+    UI.showNotification('🔒 ' + PlayerText.t("提示"), PlayerText.t("请先注册/登录以使用个人资料功能"), 3000);
     showLoginScreen();
     return;
   }
@@ -2364,7 +2370,7 @@ async function loadProfileData() {
       document.getElementById('profile-bio').value = char.bio || '';
       document.getElementById('profile-userid').textContent = userId.substring(0, 8) + '...';
       document.getElementById('profile-level').textContent = char.level || 1;
-      document.getElementById('profile-joindate').textContent = new Date(char.created_at).toLocaleDateString('zh-CN');
+      document.getElementById('profile-joindate').textContent = new Date(char.created_at).toLocaleDateString(PlayerText.locale());
 
       // 左栏显示角色名：填完即摘掉 data-i18n，否则切语言时会被占位文案覆盖
       const pfNameEl = document.getElementById('pf-name-text');
@@ -2380,7 +2386,7 @@ async function loadProfileData() {
     console.log('[Profile] 个人资料数据加载完成');
   } catch (error) {
     console.error('[Profile] 加载个人资料失败:', error);
-    UI.showNotification('错误', '加载个人资料失败', 3000);
+    UI.showNotification(PlayerText.t("错误"), PlayerText.t("加载个人资料失败"), 3000);
   }
 }
 
@@ -2412,13 +2418,13 @@ async function loadCharacterTemplates() {
         }
         templateEl.innerHTML = `
           <div class="pf-tpl-thumb">${template.icon || '🎭'}</div>
-          <div class="pf-tpl-name">${template.name}</div>
+          <div class="pf-tpl-name">${PlayerText.contentHtml('character', template.name)}</div>
         `;
 
         templateEl.addEventListener('click', (e) => {
           e.stopPropagation(); // 阻止事件冒泡，避免触发手风琴折叠
           // 弹出确认框，提醒用户需要刷新网页才能完全生效
-          const shouldReload = confirm('切换角色模板需要刷新网页才能完全生效（避免显示T-pose问题）。\n\n点击"确定"立即刷新网页，切换将生效。\n点击"取消"仅选择模板，稍后可手动刷新。');
+          const shouldReload = confirm(PlayerText.t("切换角色模板需要刷新网页才能完全生效（避免显示T-pose问题）。\n\n点击\"确定\"立即刷新网页，切换将生效。\n点击\"取消\"仅选择模板，稍后可手动刷新。"));
 
           // 切换选中态（视觉样式由 CSS 的 .on 承担）
           document.querySelectorAll('.template-option').forEach(el => el.classList.remove('on'));
@@ -2463,12 +2469,18 @@ async function loadCharacterTemplates() {
           localStorage.setItem('selectedTemplateWeaponSocket', JSON.stringify(template.weapon_socket_config || {}));
           localStorage.setItem('selectedTemplateCalibration',  JSON.stringify(template.calibration_config   || {}));
           localStorage.setItem('selectedTemplateFitConfig',    JSON.stringify(template.fit_config           || {}));
-          localStorage.setItem('selectedTemplateWeaponConfig', JSON.stringify(template.weapon_config        || {}));
+          const selectedWeapon = template.weapon_id ? template.weapon_config : null;
+          if (selectedWeapon) localStorage.setItem('selectedTemplateWeaponConfig', JSON.stringify(selectedWeapon));
+          else localStorage.removeItem('selectedTemplateWeaponConfig');
+          // 允许稍后再刷新时，当前角色也应换装，未绑定武器的模板会卸下旧剑。
+          if (gameWorld && GAME_STATE.characterId) {
+            gameWorld.updatePlayerWeaponConfig(GAME_STATE.characterId, selectedWeapon);
+          }
 
           // 显示选中信息
           const infoEl = document.getElementById('template-selected-info');
           if (infoEl) {
-            infoEl.textContent = `已选择: ${template.name}`;
+            infoEl.textContent = `${PlayerText.t("已选择:")} ${PlayerText.content('character', template.name)}`;
           }
 
           console.log('[Profile] 选择角色模板:', template.name,
@@ -2546,7 +2558,7 @@ async function loadCharacterTemplates() {
  */
 async function openInventoryPage() {
   if (GAME_STATE.isGuest) {
-    UI.showNotification('🔒 提示', '请先注册/登录以使用物品栏功能', 3000);
+    UI.showNotification('🔒 ' + PlayerText.t("提示"), PlayerText.t("请先注册/登录以使用物品栏功能"), 3000);
     showLoginScreen();
     return;
   }
@@ -2599,15 +2611,15 @@ async function loadInventoryData() {
     if (homeWorldApiUrl && homeWorldUserId) {
       apiUrl       = `${homeWorldApiUrl}/api/inventory/bag/${homeWorldUserId}`;
       fetchOptions = homeWorldToken ? { headers: { 'Authorization': `Bearer ${homeWorldToken}` } } : {};
-      logTag       = `[家园世界 ${homeWorldApiUrl.replace(/https?:\/\//, '')}]`;
+      logTag       = `[${PlayerText.t("家园世界")} ${homeWorldApiUrl.replace(/https?:\/\//, '')}]`;
     } else if (federatedApiUrl && federatedUserId) {
       apiUrl       = `${federatedApiUrl}/api/inventory/bag/${federatedUserId}`;
       fetchOptions = federatedToken ? { headers: { 'Authorization': `Bearer ${federatedToken}` } } : {};
-      logTag       = `[源世界 ${federatedApiUrl.replace(/https?:\/\//, '')}]`;
+      logTag       = `[${PlayerText.t("源世界")} ${federatedApiUrl.replace(/https?:\/\//, '')}]`;
     } else if (localUserId) {
       apiUrl       = `/api/inventory/bag/${localUserId}`;
-      fetchOptions = {};
-      logTag       = '[本地]';
+      fetchOptions = { headers: { Authorization: 'Bearer ' + localStorage.getItem('token') } };
+      logTag       = '[' + PlayerText.t("本地") + ']';
     } else {
       console.warn('[Inventory] 用户未登录');
       return;
@@ -2616,11 +2628,12 @@ async function loadInventoryData() {
     // 显示加载状态
     const listEl = document.getElementById('inventory-list');
     if (listEl) {
-      listEl.innerHTML = '<div style="grid-column: 1 / -1; text-align: center; padding: 40px;"><div style="font-size: 32px; margin-bottom: 10px;">⏳</div><div>加载中...</div></div>';
+      listEl.innerHTML = '<div style="grid-column: 1 / -1; text-align: center; padding: 40px;"><div style="font-size: 32px; margin-bottom: 10px;">⏳</div><div data-pt="加载中...">' + PlayerText.t("加载中...") + '</div></div>';
     }
 
     console.log(`[Inventory] ${logTag} 查询背包: ${apiUrl}`);
     const response = await fetch(apiUrl, fetchOptions);
+    if (!response.ok) throw new Error('HTTP ' + response.status);
     const data = await response.json();
 
     if (data.items) {
@@ -2633,7 +2646,7 @@ async function loadInventoryData() {
     console.error('[Inventory] 加载背包数据失败:', error);
     const listEl = document.getElementById('inventory-list');
     if (listEl) {
-      listEl.innerHTML = '<div style="grid-column: 1 / -1; text-align: center; padding: 40px; color: #ff4444;"><div style="font-size: 32px; margin-bottom: 10px;">❌</div><div>加载失败，请重试</div></div>';
+      listEl.innerHTML = '<div style="grid-column: 1 / -1; text-align: center; padding: 40px; color: #ff4444;"><div style="font-size: 32px; margin-bottom: 10px;">❌</div><div data-pt="加载失败，请重试">' + PlayerText.t("加载失败，请重试") + '</div></div>';
     }
   }
 }
@@ -2650,8 +2663,8 @@ function renderInventoryItems(items) {
     listEl.innerHTML = `
       <div style="grid-column: 1 / -1; text-align: center; padding: 40px; color: #888;">
         <div style="font-size: 48px; margin-bottom: 15px;">📭</div>
-        <div>背包空空如也</div>
-        <div style="font-size: 12px; margin-top: 10px;">在虚拟世界中探索，获得丰厚奖励！</div>
+        <div data-pt="背包空空如也">${PlayerText.t("背包空空如也")}</div>
+        <div style="font-size: 12px; margin-top: 10px;" data-pt="在虚拟世界中探索，获得丰厚奖励！">${PlayerText.t("在虚拟世界中探索，获得丰厚奖励！")}</div>
       </div>
     `;
     return;
@@ -2673,8 +2686,8 @@ function renderInventoryItems(items) {
 
     itemEl.innerHTML = `
       <div class="inventory-item-icon">${icon}</div>
-      <div class="inventory-item-name">${item.reward_name || '未知物品'}</div>
-      <div class="inventory-item-desc">${item.is_used ? '已使用' : '未使用'}</div>
+      <div class="inventory-item-name">${PlayerText.contentHtml('reward', item.reward_name, '未知物品')}</div>
+      <div class="inventory-item-desc">${PlayerText.labelHtml(item.is_used ? '已使用' : '未使用')}</div>
     `;
 
     // 点击显示详情
@@ -2737,31 +2750,31 @@ function showItemDetail(item) {
     ">
       <div style="text-align: center; margin-bottom: 20px;">
         <div style="font-size: 48px; margin-bottom: 10px;">🎁</div>
-        <div style="font-size: 20px; font-weight: bold;">${item.reward_name || '未知物品'}</div>
+        <div style="font-size: 20px; font-weight: bold;">${PlayerText.contentHtml('reward', item.reward_name, '未知物品')}</div>
       </div>
 
       <div style="background: rgba(255, 193, 7, 0.1); border-radius: 8px; padding: 15px; margin-bottom: 20px;">
         <div style="margin-bottom: 10px;">
-          <span style="color: #888;">描述：</span>
-          <span style="color: #ffeb3b;">${item.reward_desc || '暂无描述'}</span>
+          <span style="color: #888;" data-pt="描述：">${PlayerText.t("描述：")}</span>
+          <span style="color: #ffeb3b;">${PlayerText.contentHtml('reward', item.reward_desc, '暂无描述')}</span>
         </div>
         <div style="margin-bottom: 10px;">
-          <span style="color: #888;">状态：</span>
-          <span style="color: ${item.is_used ? '#888' : '#00ff00'};">${item.is_used ? '已使用' : '未使用'}</span>
+          <span style="color: #888;" data-pt="状态：">${PlayerText.t("状态：")}</span>
+          <span style="color: ${item.is_used ? '#888' : '#00ff00'};">${PlayerText.labelHtml(item.is_used ? '已使用' : '未使用')}</span>
         </div>
         <div style="margin-bottom: 10px;">
-          <span style="color: #888;">获得时间：</span>
-          <span>${new Date(item.acquired_at).toLocaleString('zh-CN')}</span>
+          <span style="color: #888;" data-pt="获得时间：">${PlayerText.t("获得时间：")}</span>
+          <span>${new Date(item.acquired_at).toLocaleString(PlayerText.locale())}</span>
         </div>
         ${item.platform_url ? `
         <div style="margin-bottom: 10px;">
-          <span style="color: #888;">兑换平台：</span>
-          <a href="${item.platform_url}" target="_blank" style="color: #00ffff;">点击访问</a>
+          <span style="color: #888;" data-pt="兑换平台：">${PlayerText.t("兑换平台：")}</span>
+          <a href="${item.platform_url}" target="_blank" style="color: #00ffff;" data-pt='点击访问'>${PlayerText.t("点击访问")}</a>
         </div>
         ` : ''}
         ${item.code ? `
         <div style="margin-top: 15px; padding: 10px; background: rgba(0, 0, 0, 0.5); border-radius: 5px;">
-          <div style="color: #888; font-size: 11px; margin-bottom: 5px;">兑换码：</div>
+          <div style="color: #888; font-size: 11px; margin-bottom: 5px;" data-pt="兑换码：">${PlayerText.t("兑换码：")}</div>
           <div style="font-size: 18px; font-weight: bold; color: #00ff00; letter-spacing: 2px;">${item.code}</div>
         </div>
         ` : ''}
@@ -2779,7 +2792,7 @@ function showItemDetail(item) {
           font-weight: bold;
           cursor: pointer;
           font-family: 'Courier New', monospace;
-        ">📋 复制兑换码</button>
+        " data-pt="📋 复制兑换码">${PlayerText.t("📋 复制兑换码")}</button>
         ` : ''}
         <button id="close-detail-btn" style="
           flex: 1;
@@ -2791,7 +2804,7 @@ function showItemDetail(item) {
           font-weight: bold;
           cursor: pointer;
           font-family: 'Courier New', monospace;
-        ">关闭</button>
+        " data-pt="关闭">${PlayerText.t("关闭")}</button>
       </div>
     </div>
   `;
@@ -2803,9 +2816,9 @@ function showItemDetail(item) {
   if (copyBtn && item.code) {
     copyBtn.addEventListener('click', () => {
       navigator.clipboard.writeText(item.code).then(() => {
-        copyBtn.textContent = '✅ 已复制！';
+        copyBtn.textContent = '✅ ' + PlayerText.t("已复制！");
         setTimeout(() => {
-          copyBtn.textContent = '📋 复制兑换码';
+          copyBtn.textContent = '📋 ' + PlayerText.t("复制兑换码");
         }, 2000);
       });
     });
@@ -2871,7 +2884,16 @@ function initializeProfilePage() {
   const logoutBtn = document.getElementById('logout-btn');
   if (logoutBtn) {
     logoutBtn.addEventListener('click', () => {
-      localStorage.clear();
+      rememberPetVisit(null);
+      // 仅注销玩家及其跨世界会话，保留同源后台登录与语言偏好。
+      const sessionKeys = new Set(['token', 'userId', 'characterId', 'userInfo',
+        'federatedInventoryApiUrl', 'federatedUserId', 'federatedToken',
+        'homeWorldApiUrl', 'homeWorldUserId', 'homeWorldToken']);
+      for (const key of Object.keys(localStorage)) {
+        if (sessionKeys.has(key) || key.startsWith('gs_token_') || key.startsWith('selectedTemplate')) {
+          localStorage.removeItem(key);
+        }
+      }
       window.location.reload();
     });
   }
@@ -2921,8 +2943,8 @@ function initProfileTabs() {
     main.setAttribute('data-page', String(idx));
     pages.forEach(p => p.classList.toggle('on', parseInt(p.getAttribute('data-page'), 10) === idx));
     buttons.forEach(b => b.classList.toggle('on', parseInt(b.getAttribute('data-page'), 10) === idx));
-    // 角色模板页不需要「保存」：点模板即生效，只是需要刷新后才完全应用
-    if (saveBtn) saveBtn.classList.toggle('is-hidden', idx === 0);
+    // 角色模板页不需要「保存」：点模板即生效，只是需要刷新后才完全应用；「我的宠物」页同理无表单保存
+    if (saveBtn) saveBtn.classList.toggle('is-hidden', idx === 0 || idx === 3);
     if (scroll) scroll.scrollTop = 0;
     updateProfileFade();
   };
@@ -2963,9 +2985,9 @@ function initializeInventoryPage() {
   const refreshBtn = document.getElementById('refresh-inventory-btn');
   if (refreshBtn) {
     refreshBtn.addEventListener('click', () => {
-      refreshBtn.textContent = '⏳ 刷新中...';
+      refreshBtn.textContent = '⏳ ' + PlayerText.t("刷新中...");
       loadInventoryData().then(() => {
-        refreshBtn.textContent = '🔄 刷新';
+        refreshBtn.textContent = '🔄 ' + PlayerText.t("刷新");
       });
     });
   }
@@ -2997,15 +3019,15 @@ async function saveProfileData() {
     const data = await response.json();
 
     if (!response.ok) {
-      throw new Error(data.error || '保存失败');
+      throw new Error(data.error || PlayerText.t("保存失败"));
     }
 
-    UI.showNotification('成功', '个人资料已保存', 2000);
+    UI.showNotification(PlayerText.t("成功"), PlayerText.t("个人资料已保存"), 2000);
     closeProfilePage();
     // 注：角色模板已在选择时立即应用并广播 MODEL_UPDATE，保存时无需重复操作
   } catch (error) {
     console.error('[Profile] 保存失败:', error);
-    UI.showNotification('错误', '保存失败：' + error.message, 3000);
+    UI.showNotification(PlayerText.t("错误"), PlayerText.t("保存失败：") + PlayerText.message(error.message, error.code), 3000);
   }
 }
 

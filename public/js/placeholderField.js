@@ -12,7 +12,7 @@
  *   2. fadeOutAndHide(id)  —— 渐缩消失（250ms），替代"删盒子/上模型"的硬切换
  *   3. reveal(obj)         —— 真模型进场景后先隐藏 → renderer.compile 预热着色器
  *                             → 下一帧再显示，消除"模型先白闪一下再正常"的观感
- *   4. hideAfterRevealOrTimeout —— 模型确认可见后再渐缩占位方块（600ms 兜底）
+ *   4. hideAfterRevealOrTimeout —— 模型确认可见后再渐缩占位方块，超时自动收起
  *
  * 【2026-09-20 长帧治理】compileAsync 只"链接"程序、不读 uniform，而 ANGLE/D3D11 下
  * 真正昂贵的是程序**首次真实绘制**时的同步 uniform 反射（three.js WebGLUniforms 构造，
@@ -50,18 +50,8 @@
   // 旧实现"每帧只编译 1 个 mesh"对多 mesh 模型是灾难：world_objects id=8392
   //（model-1788498327710-939035107_dec.glb）2784 mesh / 仅 100 材质，逐 mesh 分帧
   // = 2784 帧 ≈ 40~50 秒才显现。故改为：批编译 + 批大小自适应 + 单模型总时长上限。
-  var MIN_CHUNK = 8;                         // 每批最小 mesh 数
-  var MAX_CHUNK = 1024;                      // 每批最大 mesh 数
-  var BUDGET_MS = 60;                        // 单批耗时预算（超预算则缩小批）
-  var REVEAL_MAX_MS = 5000;                  // 单模型预热总时长上限：超时先显示、后台继续编译
-  var adaptiveChunk = MIN_CHUNK;             // 自适应批大小（跨模型保留经验值）
-
-  // 【2026-09-20 长帧治理】"强制 uniform 反射"的每帧时间预算。
-  // 单个复杂程序首次反射在 ANGLE/D3D11 下要 160~340ms 且不可中断，预算只决定
-  // "一帧最多结算几个程序"，下限天然被单个程序成本托底（约 170ms/帧）。
-  var WARM_BUDGET_MS = 170;
-  var WARM_MIN_MS = 2000;                    // 反射阶段自身的最短预算（与程序数无关的余量）
-  var WARM_PER_PROG_MS = 500;                // 每个程序预留（实测单个 160~340ms，留余量）
+  var MIN_CHUNK = 8, MAX_CHUNK = 96, REVEAL_MAX_MS = 5000;
+  var adaptiveChunk = MIN_CHUNK;
 
   // ===== 状态 =====
   var mesh = null;                 // InstancedMesh
@@ -72,8 +62,16 @@
   var rafRunning = false;
   var pendingReveal = [];          // 等待预热显示的模型
   var revealScheduled = false;
-  var warmQueue = [];              // [{ progs, idx, deadline, finish }] 待强制反射的程序（逐帧摊薄）
-  var warmScheduled = false;
+  var reveals = new WeakMap();
+  var preparedSwaps = new WeakSet();
+  const pendingSwaps = new Set();
+  var hideTimers = new Map();
+  function cancelHide(id) {
+    if (hideTimers.has(id)) {
+      clearTimeout(hideTimers.get(id));
+      hideTimers.delete(id);
+    }
+  }
 
   // ===== 内部：实例矩阵工具 =====
   var _m = null, _q = null, _v = null, _s = null, _zero = null;
@@ -181,6 +179,7 @@
   function show(id, x, y, z) {
     if (id === undefined || id === null) return false;
     if (!mesh) return false;
+    cancelHide(id);
     var index = idToIndex.get(id);
     if (index === undefined) {
       index = allocIndex();
@@ -195,6 +194,7 @@
 
   /** 立即隐藏（无动画） */
   function hide(id) {
+    cancelHide(id);
     var index = idToIndex.get(id);
     if (index === undefined) return false;
     fadeAnims.delete(index);
@@ -206,6 +206,7 @@
 
   /** 渐缩隐藏（250ms），结束后释放槽位；onDone 可选 */
   function fadeOutAndHide(id, onDone) {
+    cancelHide(id);
     var index = idToIndex.get(id);
     if (index === undefined) { if (onDone) onDone(); return false; }
     if (!mesh) return false;
@@ -242,165 +243,276 @@
    */
   function reveal(obj, renderer, camera, scene, onShown) {
     if (!obj) { if (onShown) onShown(obj); return; }
-    if (!THREE || !renderer || !renderer.compileAsync) {
-      // 降级：无 compileAsync（理论不会发生，r185 有）直接显示
-      try { if (renderer && scene && camera) renderer.compile(scene, camera); } catch (e) {}
+    if (!THREE || !renderer || !renderer.compile) {
       if (onShown) onShown(obj);
       return;
     }
+    cancelReveal(obj);
     obj.visible = false;
     if (!obj.userData) obj.userData = {};
     obj.userData.__pendingReveal = true;
-    pendingReveal.push({ obj: obj, onShown: onShown, renderer: renderer, camera: camera, scene: scene });
+    const item = { at: performance.now(), obj, onShown, renderer, camera, scene };
+    reveals.set(obj, item);
+    if (preparedSwaps.delete(obj)) {
+      // Install the already prepared replacement without another hidden frame.
+      // Defer its notification until the world has registered the new model.
+      obj.visible = true;
+      requestAnimationFrame(() => {
+        if (reveals.get(obj) !== item) return;
+        reveals.delete(obj);
+        obj.userData.__pendingReveal = false;
+        const id = obj.userData.worldObjectId;
+        if (id != null && global.gameWorld?.generatedBuildings?.get(id)?.model !== obj) return;
+        if (onShown) { try { onShown(obj); } catch (_) { uploads.errors++; } }
+      });
+      return;
+    }
+    pendingReveal.push(item);
 
     // 【2026-09-09】批编译 + 批大小自适应（见 MIN_CHUNK 处注释）
     if (!revealScheduled) {
       revealScheduled = true;
-      requestAnimationFrame(revealTick);
+      scheduleReveal();
     }
   }
 
-  function nowMs() {
-    return (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  // Warm the detached replacement while the current LOD still draws and
+  // owns collision. World validates the owner again after this promise.
+  function prepareSwap(obj, renderer, camera, scene) {
+    if (!obj || !renderer?.compile || !THREE) return Promise.resolve(false);
+    cancelReveal(obj);
+    return new Promise(resolve => {
+      const item = { at: performance.now(), obj, renderer, camera, scene, resolve };
+      reveals.set(obj, item);
+      // Only a few LOD replacements may be in flight. Prioritise them over
+      // distant clones while keeping FIFO order between replacements.
+      pendingReveal.splice(pendingSwaps.size, 0, item);
+      pendingSwaps.add(item);
+      if (!revealScheduled) { revealScheduled = true; scheduleReveal(); }
+    });
   }
 
-  function programCount(renderer) {
-    try {
-      return (renderer && renderer.info && renderer.info.programs) ? renderer.info.programs.length : -1;
-    } catch (e) { return -1; }
+  function scheduleReveal() {
+    const epoch = generation;
+    requestAnimationFrame(() => { if (epoch === generation) revealTick(); });
   }
 
-  /** 取当前已注册的着色器程序快照（用于编译前后对比，找出"本模型带来的新程序"） */
-  function programList(renderer) {
-    try {
-      var ps = renderer && renderer.info && renderer.info.programs;
-      return ps ? Array.prototype.slice.call(ps) : [];
-    } catch (e) { return []; }
-  }
-
-  /**
-   * 逐帧摊薄"强制 uniform 反射"——长帧治理的核心。
-   *
-   * 背景（2026-09-20 CPU profile 实测）：加载期长帧内 94%~98% 的时间落在 three.js 的
-   * WebGLUniforms 构造（压缩名 Bo）。着色器程序"链接"与"首次真实绘制"是两件事：
-   * compileAsync 只链接、不读 uniform，等到该程序第一次真正 draw call 时才同步向
-   * ANGLE/D3D11 查询全部 uniform 位置，单个复杂程序 160~340ms 且不可中断。
-   * 所以十几个材质同时上屏就是一帧冻结 2~5 秒（实测 13 个程序 2588ms、15 个 5170ms）。
-   *
-   * 对策：在模型【可见之前】按帧预算逐个 getUniforms() 把反射成本结算掉，再让它上屏。
-   * 单帧峰值因此 ≈ 一个程序的成本（约 170ms），观感是"模型稍晚出现"而非"画面死住"。
-   */
-  function warmTick() {
-    var start = nowMs();
-    while (warmQueue.length > 0) {
-      var job = warmQueue[0];
-      // 兜底：程序过多时不能让模型无限期不显示（预算按程序数给，正常不会触发）
-      if (job.deadline && nowMs() > job.deadline) {
-        warmQueue.shift();
-        if (typeof job.finish === 'function') { try { job.finish(); } catch (e) {} }
-        continue;
-      }
-      var pr = job.progs[job.idx];
-      if (pr && typeof pr.getUniforms === 'function') {
-        try { pr.getUniforms(); } catch (e) { /* 单个程序失败不影响其余 */ }
-      }
-      job.idx++;
-      if (job.idx >= job.progs.length) {
-        warmQueue.shift();
-        if (typeof job.finish === 'function') { try { job.finish(); } catch (e) {} }
-      }
-      if (nowMs() - start > WARM_BUDGET_MS) break;   // 本帧预算用尽 → 让出
+  // Unloading and LOD detachment are distinct: only an explicit unload
+  // invalidates callbacks. A detached original may still own merged instances.
+  function cancelReveal(obj) {
+    const item = reveals.get(obj);
+    if (!item) return;
+    reveals.delete(obj);
+    obj.userData.__pendingReveal = false;
+    const idx = pendingReveal.indexOf(item);
+    if (idx !== -1) pendingReveal.splice(idx, 1);
+    if (item.resolve) {
+      pendingSwaps.delete(item);
+      item.resolve(false);
+      return;
     }
-    if (warmQueue.length > 0) requestAnimationFrame(warmTick);
-    else warmScheduled = false;
+    const id = obj.userData.worldObjectId;
+    if (id != null) cancelHide(id);
   }
 
-  function scheduleWarm() {
-    if (warmScheduled) return;
-    warmScheduled = true;
-    requestAnimationFrame(warmTick);
+  // Texture versions and buffer identities are shared by model clones. Weak
+  // keys leave ownership and disposal with the model cache.
+  const textureVersion = new WeakMap();
+  const primedGeometry = new WeakSet();
+  const slots = ['map', 'normalMap', 'metalnessMap', 'roughnessMap', 'emissiveMap',
+    'aoMap', 'alphaMap', 'lightMap', 'bumpMap', 'displacementMap'];
+  const uploads = { textures: 0, geometries: 0, skipped: 0, maxMs: 0, errors: 0 };
+  const budget = global.WorldFrameBudget;
+  let generation = 0;
+  function nowMs() { return performance.now(); }
+
+  function collectUploads(item, mesh, mapsOnly) {
+    const g = mesh.geometry;
+    if (!mapsOnly && g && !primedGeometry.has(g) && (g.index?.count || g.attributes?.position?.count || 0) > 45000) {
+      item.buffers.add(g);
+    }
+    for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+      if (!m) continue;
+      for (const key of slots) {
+        const tex = m[key];
+        if (!tex?.isTexture || tex.isVideoTexture || tex.isRenderTargetTexture || !tex.image ||
+            !tex.version || textureVersion.get(tex) === tex.version) continue;
+        if (mapsOnly && (tex.image.width > 1024 || tex.image.height > 1024 ||
+            (tex.source && item.renderer.properties.get(tex.source).__version === tex.source.version))) continue;
+        item.textures.add(tex);
+      }
+    }
   }
 
-  function revealTick() {
-    var item = pendingReveal.shift();
-    if (!item) { revealScheduled = false; return; }
+  // In r185 projectObject prepares vertex buffers before checking material.visible.
+  // The private scene contains no lights or visible materials. No render target
+  // switches, clearing, programme compilation or dummy draw calls are needed.
+  function primeGeometry(renderer, camera, geometry) {
+    if (renderer.xr?.isPresenting || renderer.getRenderTarget()) return;
+    const group = new THREE.Scene();
+    const mat = new THREE.MeshBasicMaterial({ visible: false });
+    const proxy = new THREE.Mesh(geometry, mat);
+    proxy.frustumCulled = false;
+    group.add(proxy);
+    const clear = renderer.autoClear, reset = renderer.info.autoReset;
+    try {
+      renderer.autoClear = false;
+      renderer.info.autoReset = false;
+      renderer.render(group, camera);
+      primedGeometry.add(geometry);
+      uploads.geometries++;
+    } finally {
+      renderer.info.autoReset = reset;
+      renderer.autoClear = clear;
+      group.remove(proxy);
+      mat.dispose();
+    }
+  }
 
-    var startedAt = nowMs();
-    var shown = false;
+  // One queue owner at a time. Prefer nearby and forward objects within a
+  // bounded window; the oldest job always wins once it has waited one second.
+  function takeNext() {
+    const p = global.player?.position;
+    let best = 0, score = Infinity;
+    if (p && pendingReveal.length > 1 && !pendingReveal[0].resolve && nowMs() - pendingReveal[0].at < 1000) {
+      const yaw = global.MOUSE?.rotationY || 0;
+      const sx = Math.sin(yaw), sz = Math.cos(yaw);
+      for (let i = 0; i < Math.min(24, pendingReveal.length); i++) {
+        const pos = pendingReveal[i].obj.position;
+        const x = pos.x - p.x, z = pos.z - p.z;
+        const d = (x*x + z*z) * (x*sx + z*sz < 0 ? 2 : 1);
+        if (d < score) { score = d; best = i; }
+      }
+    }
+    return pendingReveal.splice(best, 1)[0];
+  }
 
-    var showNow = function () {
-      if (shown) return;
-      shown = true;
-      item.obj.visible = true;
-      item.obj.userData.__pendingReveal = false;
-      if (item.onShown) { try { item.onShown(item.obj); } catch (e) {} }
-    };
-
-    var nextItem = function () {
-      // 让出一帧，给纹理上传等首帧准备工作留时间，再处理下一个模型
-      requestAnimationFrame(function () {
-        if (pendingReveal.length > 0) revealTick();
-        else revealScheduled = false;
-      });
-    };
-
-    var targets = [];
-    if (item.obj.isMesh) targets.push(item.obj);
-    item.obj.traverse(function (o) { if (o.isMesh && o !== item.obj) targets.push(o); });
-    if (targets.length === 0) { showNow(); nextItem(); return; }
-
-    // 编译前程序快照：用于找出"本模型带来的新程序"
-    var compiledSet;
-    try { compiledSet = new Set(programList(item.renderer)); } catch (e) { compiledSet = null; }
-
-    var idx = 0;
-    var step = function () {
-      if (idx >= targets.length) { showNow(); nextItem(); return; }
-      // 预热超时：先上屏（宁可首帧略卡，也不让用户对着空地久等），剩余在后台继续编译
-      if (!shown && nowMs() - startedAt > REVEAL_MAX_MS) showNow();
-
-      var end = Math.min(idx + adaptiveChunk, targets.length);
-      var batch = targets.slice(idx, end);
-      idx = end;
-
-      var t0 = nowMs();
-      var pBefore = programCount(item.renderer);
-      // 临时容器承载整批 mesh：renderer.compile 只 traverse children 收集材质
-      //（内部用 Set 去重），一次调用完成整批预热，避免 N 个独立轮询循环。
-      var holder = new THREE.Group();
-      holder.children = batch;
-
-      var done = function () {
-        holder.children = [];
-        var cost = nowMs() - t0;
-        var added = programCount(item.renderer) - pBefore;
-        if (added === 0) adaptiveChunk = MAX_CHUNK;   // 全是缓存命中 → 全速推进
-        else if (cost > BUDGET_MS) adaptiveChunk = Math.max(MIN_CHUNK, Math.floor(adaptiveChunk / 2));
-        else if (cost < BUDGET_MS * 0.4) adaptiveChunk = Math.min(MAX_CHUNK, adaptiveChunk * 2);
-        if (idx < targets.length) { requestAnimationFrame(step); return; }
-
-        // 编译完毕：compileAsync 只链接、不读 uniform。若此刻直接上屏，这一帧就要
-        // 集中付 Bo（实测 13 个程序 = 2588ms 冻结）。改为先把本模型新增的程序逐个
-        // 强制反射（按帧预算摊薄），反射完再让模型可见。
-        var after = programList(item.renderer);
-        var newProgs = [];
-        for (var i = 0; i < after.length; i++) {
-          if (!compiledSet || !compiledSet.has(after[i])) newProgs.push(after[i]);
+  function revealTick(start = nowMs(), left = 8) {
+    if (!pendingReveal.length) { revealScheduled = false; return; }
+    const item = takeNext();
+    const obj = item.obj, r = item.renderer, epoch = generation;
+    const targets = [];
+    const programs = new Set();
+    let idx = 0, finished = false, denied = 0;
+    item.textures = new Set(); item.buffers = new Set();
+    // 模型、换模与实例合批共用这次遍历，首次编译前挂接，不在切换天气时重编译。
+    const surfaces = !obj.userData?.__npcAnim && global.WeatherSurfaces?.forScene(item.scene);
+    obj.traverse(o => {
+      if (!o.isMesh) return;
+      if (surfaces) surfaces.bindMesh(o);
+      targets.push(o);
+    });
+    function finish(success = true) {
+      if (finished || epoch !== generation) return;
+      finished = true;
+      if (reveals.get(obj) === item) {
+        reveals.delete(obj);
+        if (item.resolve) {
+          pendingSwaps.delete(item);
+          if (success) preparedSwaps.add(obj);
+          item.resolve(success);
+          return;
         }
-        if (shown || newProgs.length === 0) { showNow(); nextItem(); return; }
-        warmQueue.push({
-          progs: newProgs,
-          idx: 0,
-          deadline: nowMs() + WARM_MIN_MS + newProgs.length * WARM_PER_PROG_MS,
-          finish: function () { showNow(); nextItem(); }
-        });
-        scheduleWarm();
-      };
-
+        obj.userData.__pendingReveal = false;
+        obj.visible = true;
+        const id = obj.userData.worldObjectId;
+        const current = id != null && global.gameWorld?.generatedBuildings?.get(id);
+        if (item.onShown && (!current || current.model === obj)) {
+          try { item.onShown(obj); } catch (_) { uploads.errors++; }
+        }
+      }
+    }
+    function step() {
+      advance();
+      // Account for the completed job before admitting another. One clone
+      // per RAF leaves hundreds of already-warm objects hidden for seconds.
+      if (!finished || epoch !== generation) return;
+      if (!pendingReveal.length) { revealScheduled = false; return; }
+      if (left > 1 && nowMs() - start < 1.5) revealTick(start, left - 1);
+      else scheduleReveal();
+    }
+    function advance() {
+      if (epoch !== generation) return;
+      if (reveals.get(obj) !== item || (!obj.parent && !item.resolve) || !targets.length) return finish();
+      const age = nowMs() - item.at;
+      if (age >= REVEAL_MAX_MS) { uploads.skipped++; return finish(false); }
+      if (document.hidden || global.gameWorld?._paused) { requestAnimationFrame(step); return; }
+      const player = global.player?.position;
+      const near = item.resolve || !player || Math.hypot(obj.position.x-player.x, obj.position.z-player.z) < 40;
+      const estimate = idx < targets.length ? (targets.length <= 4 ? .3 : .65) : 1;
+      if (budget && !budget.take('upload', estimate) && ++denied < (near ? 3 : 8)) {
+        requestAnimationFrame(step); return;
+      }
+      denied = 0;
+      const t = nowMs();
       try {
-        item.renderer.compileAsync(holder, item.camera, item.scene).then(done, done);
-      } catch (e) { done(); }
-    };
+        if (idx < targets.length) {
+          const group = new THREE.Group();
+          // compile() traverses the subtree. Only compile each selected mesh,
+          // even when other meshes are parented to it.
+          group.children = targets.slice(idx, idx + adaptiveChunk).map(o =>
+            o.children.length ? Object.assign(Object.create(o), { children: [] }) : o);
+          idx += group.children.length;
+          // Skip disconnected previews before their upload, retaining the
+          // onShown callback which attaches the correct LOD/instance.
+          for (const mesh of group.children) {
+            if (near || obj.userData.__lodPreview) collectUploads(item, mesh);
+            else if (/\.gltf(?:$|\?)/i.test(obj.userData.__texOptSource || '')) collectUploads(item, mesh, true);
+          }
+          const mats = r.compile(group, item.camera, item.scene);
+          for (const mat of mats) {
+            if (global.PreloadSweeper?.collectMaterial) {
+              global.PreloadSweeper.collectMaterial(r, mat, programs);
+            } else {
+              const pr = r.properties.get(mat).currentProgram;
+              if (pr?.getUniforms) programs.add(pr);
+            }
+          }
+          adaptiveChunk = nowMs() - t > 2 ? Math.max(MIN_CHUNK, adaptiveChunk >> 1)
+            : Math.min(MAX_CHUNK, adaptiveChunk * 2);
+        }
+        if (idx >= targets.length) {
+          // A single driver reflection cannot be preempted. Do not issue
+          // another expensive call after it, even on a high-refresh screen.
+          for (const pr of programs) {
+            if (!r.info.programs.includes(pr)) { programs.delete(pr); continue; }
+            if (pr.isReady && !pr.isReady()) break;
+            if (budget?.turning() && !budget.loading() && age < (near ? 160 : 400)) break;
+            if (global.PreloadSweeper) global.PreloadSweeper.warmOne(pr);
+            else pr.getUniforms();
+            programs.delete(pr);
+            if (nowMs() - t > 1.5) break;
+          }
+          if (!programs.size && nowMs() - t < 2) {
+            const buffer = item.buffers.values().next().value;
+            if (buffer) {
+              item.buffers.delete(buffer);
+              primeGeometry(r, item.camera, buffer);
+            } else {
+              for (const tex of item.textures) {
+                if (textureVersion.get(tex) !== tex.version && budget?.admitTexture && !budget.admitTexture(tex)) break;
+                item.textures.delete(tex);
+                if (textureVersion.get(tex) !== tex.version) {
+                  r.initTexture(tex);
+                  textureVersion.set(tex, tex.version);
+                  uploads.textures++;
+                  // WebGL queues the transfer. JS time alone understates GPU work.
+                  if (tex.image.width * tex.image.height >= 512*512) break;
+                }
+                if (nowMs() - t > 1.5) break;
+              }
+            }
+          }
+          if (!programs.size && !item.buffers.size && !item.textures.size) return finish();
+        }
+      } catch (_) { uploads.errors++; return finish(false); }
+      finally {
+        const ms = nowMs() - t;
+        uploads.maxMs = Math.max(uploads.maxMs, ms);
+        budget?.spent(ms, estimate);
+      }
+      requestAnimationFrame(step);
+    }
     step();
   }
 
@@ -414,9 +526,16 @@
    * @param {THREE.Object3D} model 可选：真模型（当前实现未用，保留签名）
    */
   function hideAfterRevealOrTimeout(id, model) {
-    setTimeout(function () {
+    if (!has(id)) return;
+    cancelHide(id);
+    const timer = setTimeout(function () {
+      if (hideTimers.get(id) !== timer) return;
+      hideTimers.delete(id);
+      const entry = global.gameWorld?.generatedBuildings?.get(id);
+      if (entry?.model?.userData?.__pendingReveal || global.GeometryBatcher?.isCulled?.(id)) return;
       fadeOutAndHide(id);
     }, REVEAL_TIMEOUT_MS);
+    hideTimers.set(id, timer);
   }
 
   /** dispose（页面卸载用） */
@@ -433,7 +552,14 @@
     nextIndex = 0;
     fadeAnims.clear();
     pendingReveal.length = 0;
-    warmQueue.length = 0;
+    for (const item of pendingSwaps) item.resolve(false);
+    pendingSwaps.clear();
+    preparedSwaps = new WeakSet();
+    reveals = new WeakMap();
+    hideTimers.forEach(timer => clearTimeout(timer));
+    hideTimers.clear();
+    generation++;
+    revealScheduled = false;
   }
 
   global.PlaceholderField = {
@@ -443,19 +569,9 @@
     fadeOutAndHide: fadeOutAndHide,
     has: has,
     shownCount: shownCount,
-    // 预热进行中的总工作量 = 待显示模型 + 待强制反射的程序。
-    // PreloadSweeper 以此判断"reveal 忙"：若只算 pendingReveal，反射阶段会被误判为空闲，
-    // 扫掠器随即并行渲染制造新程序，两边叠加又把 Bo 挤进同一帧（实测多出 1.8s 长帧）。
-    pendingCount: function () { return pendingReveal.length + warmQueue.length; },
-    _debug: function () {
-      return {
-        adaptiveChunk: adaptiveChunk,
-        pending: pendingReveal.length,
-        warmJobs: warmQueue.length,
-        warmLeft: warmQueue.length > 0 ? (warmQueue[0].progs.length - warmQueue[0].idx) : 0,
-        warmBudgetMs: WARM_BUDGET_MS
-      };
-    },
+    pendingCount: function () { return pendingReveal.length + (revealScheduled ? 1 : 0); },
+    _debug: function () { return { adaptiveChunk, pending: pendingReveal.length, timers: hideTimers.size, ...uploads }; },
+    cancelReveal, prepareSwap,
     reveal: reveal,
     hideAfterRevealOrTimeout: hideAfterRevealOrTimeout,
     dispose: dispose

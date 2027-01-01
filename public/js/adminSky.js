@@ -2,378 +2,207 @@
  * 济宁米多信息科技有限公司 版权所有
  * 如需获取软件授权请联系：888@miduo100.com / 15660440944
  *
- * adminSky.js — 管理后台「天气控制 → 天空」卡片
- * 天空库：默认天空（系统纯色，随天气变色）+ 用户添加的全景图/HDR，点哪个用哪个。
- * 选中后随天气配置一起保存并广播，在线玩家即时生效。
+ * 天空选择和联动只编辑天气草稿。素材增删、素材本身的光照属性走天空库接口。
  */
-(function () {
+(() => {
   'use strict';
-
-  const API_LIST = '/api/sky/list';
-  const API_UPLOAD = '/api/sky/upload';
-  const API_WEATHER = '/api/config/weather';
-
-  let _skies = [];
-  let _activeId = 'default';
-
-  /* 【2026-11-16 天空跟随天气】
-     _link     : 是否开启联动（true 时按下面五个槽位自动切天空）
-     _skyMap   : { clear: { id, env }, rain: {...}, ... }
-                 env 覆盖天空记录自带的 use_env —— 同一条天空可以在晴天当光源、在雨天只当背景。 */
-  let _link = false;
-  let _skyMap = {};
-
-  const WEATHER_ROWS = [
-    { key: 'clear', label: '☀ 晴' },
-    { key: 'rain',  label: '🌧 雨' },
-    { key: 'snow',  label: '❄ 雪' },
-    { key: 'fog',   label: '🌫 雾' },
-    { key: 'storm', label: '⛈ 暴风雨' }
-  ];
-
-  // i18n 辅助：翻译缺失时 i18n.t 返回完整 key，据此回退中文原文
-  function t(key, fallback) {
-    const v = (window.i18n && window.i18n.t) ? window.i18n.t(key) : key;
-    return (v && v !== key) ? v : fallback;
+  const $ = id => document.getElementById(id);
+  const types = [...$('weather-type-btns').children].map(button => button.dataset.type);
+  const skyNames = new Map([
+    ['默认天空', 'Default sky'], ['晴天', 'Clear'], ['多云', 'Cloudy'], ['阴天', 'Overcast'],
+    ['黄昏', 'Dusk'], ['夜晚', 'Night'], ['星空', 'Starry sky'],
+    ['晴天带太阳 2K', 'Sunny sky 2K'], ['晴天带太阳 2K 正午', 'Midday sun 2K']
+  ]);
+  const display = sky => adminText(sky.name, skyNames.get(sky.name) || sky.name);
+  let app, skies = [];
+  const get = id => skies.find(s => String(s.id) === String(id));
+  const slotId = (cfg, key) => String(cfg.sky_map?.[key]?.id ?? 'default');
+  const selectedId = cfg => cfg.sky_link ? slotId(cfg, cfg.type) : String(cfg.sky_id ?? cfg.sky?.id ?? 'default');
+  const selected = cfg => get(selectedId(cfg));
+  function name(cfg) {
+    const s = selected(cfg);
+    return s ? display(s) : adminText('天空不可用', 'Sky unavailable');
   }
 
-  function esc(s) {
-    return String(s === undefined || s === null ? '' : s)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  async function request(path, options = {}) {
+    const response = await fetch('/api/sky/' + path, { cache: 'no-store', ...options });
+    const result = await response.json();
+    if (!response.ok || !result.success) throw new Error(result.error || 'HTTP ' + response.status);
+    return result;
   }
 
-  function fmtSize(n) {
-    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
-    if (n >= 1024) return Math.round(n / 1024) + ' KB';
-    return n + ' B';
+  const make = (tag, className, text) => {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text) element.textContent = text;
+    return element;
+  };
+
+  function metadata(s) {
+    if (s.kind === 'default') return adminText('随天气变色', 'Weather tint');
+    if (s.kind === 'procedural') return adminText('程序生成', 'Procedural');
+    const dims = s.width && s.height ? s.width + '×' + s.height : '';
+    const bytes = s.size >= 1048576 ? (s.size / 1048576).toFixed(1) + ' MB'
+      : s.size ? Math.ceil(s.size / 1024) + ' KB' : '';
+    return [dims, bytes].filter(Boolean).join(' · ');
   }
 
-  /**
-   * 补齐文件体积：后端下发 size 就直接用；没有就 HEAD 拿 Content-Length。
-   * 目的是让管理员一眼看出哪个天空吃空间（HDR 动辄十几 MB），方便清理。
-   */
-  async function fillSizes(skies) {
-    const todo = skies.filter(function (s) {
-      return s.url && typeof s.size !== 'number';
-    });
-    if (!todo.length) return false;
-    await Promise.all(todo.map(async function (s) {
-      try {
-        const r = await fetch(s.url, { method: 'HEAD', cache: 'no-store' });
-        const len = r.headers.get('content-length');
-        if (len) s.size = parseInt(len, 10);
-      } catch (_) { /* 拿不到就不显示 */ }
-    }));
-    return true;
-  }
-
-  function token() { return localStorage.getItem('adminToken'); }
-
-  function g(id) { return document.getElementById(id); }
-
-  /** 收集天气面板当前值（与"立即应用并广播"口径一致） */
-  function collectWeatherBody() {
-    const type = (typeof _currentWeatherType !== 'undefined' && _currentWeatherType) ? _currentWeatherType : 'clear';
-    const intensity = parseInt((g('weather-intensity') || {}).value, 10);
-    const wind = parseInt((g('weather-wind') || {}).value, 10);
-    const cycle = parseInt((g('weather-cycle-interval') || {}).value, 10);
-    const autoEl = g('weather-auto-cycle');
-    return {
-      type: type,
-      intensity: Number.isFinite(intensity) ? intensity : 50,
-      wind: Number.isFinite(wind) ? wind : 20,
-      auto_cycle: !!(autoEl && autoEl.checked),
-      cycle_interval: Number.isFinite(cycle) ? cycle : 30,
-      sky_id: _activeId,
-      // 所有保存都必须带上联动配置：否则点一次天空卡片就会把联动滑回关闭状态
-      // （后端 PUT 收到 undefined 的 sky_link 会按 false 处理，并把 sky_map 清空）
-      sky_link: _link,
-      sky_map: _skyMap
+  function card(s) {
+    const button = make('button', 'wx-sky');
+    button.type = 'button';
+    button.dataset.id = s.id;
+    button.title = display(s);
+    const tile = make('span', 'wx-thumb');
+    tile.dataset.preset = s.preset || s.kind;
+    if (s.kind === 'procedural') {
+      tile.style.setProperty('--zenith', s.top);
+      tile.style.setProperty('--horizon', s.bottom);
+    } else if (s.kind === 'hdr') {
+      tile.textContent = 'HDR';
+    } else if (s.url) {
+      const img = make('img');
+      img.alt = '';
+      img.onerror = () => { tile.textContent = adminText('图片不可用', 'Image unavailable'); };
+      img.src = s.url;
+      tile.append(img);
+    }
+    button.append(tile, make('strong', '', display(s)), make('small', '', metadata(s)));
+    button.onclick = () => {
+      const c = app.current();
+      if (c.sky_link) setSlot(c.type, s.id);
+      else c.sky_id = String(s.id);
+      app.render();
     };
+    return button;
   }
 
-  async function load() {
-    const box = g('sky-library');
-    if (!box) return;
-    box.innerHTML = '<span style="font-size:12px;color:var(--muted)">' + esc(t('adminSky.loading', '加载中...')) + '</span>';
-    try {
-      const r = await fetch(API_LIST, { headers: { Authorization: 'Bearer ' + token() } });
-      const data = await r.json();
-      _skies = (data && data.skies) ? data.skies : [];
-      render();
-      if (await fillSizes(_skies)) render();   // 体积到齐后重绘一次
-      renderLinkBox();   // 联动配置依赖 _skies 的下拉选项，必须在 render 之后
-    } catch (e) {
-      box.innerHTML = '<span style="font-size:12px;color:var(--red)">' +
-        esc(t('adminSky.loadFailed', '天空库加载失败')) + '：' + esc(e.message) + '</span>';
-    }
+  function setSlot(key, id) {
+    const map = app.current().sky_map;
+    if (id === 'default') delete map[key];
+    else map[key] = { id: String(id), env: map[key]?.env ?? false };
   }
 
-  function thumbHtml(sky) {
-    // 内置程序化预设：按后端下发的天地配色画渐变近似（不真渲染，0 成本）
-    if (sky.kind === 'procedural') {
-      const top = esc(sky.top || '#2e6bc4');
-      const bottom = esc(sky.bottom || '#c8e4f2');
-      return '<div style="height:56px;border-radius:6px;background:linear-gradient(180deg,' + top +
-        ' 0%,' + bottom + ' 66%,#4e5b66 100%);display:flex;align-items:flex-end;justify-content:center;' +
-        'font-size:10px;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.65);padding-bottom:3px">⚡ 0KB</div>';
-    }
-    if (sky.builtin || sky.kind === 'default') {
-      return '<div style="height:56px;border-radius:6px;background:linear-gradient(180deg,#87ceeb 0%,#cfe9f7 100%);display:flex;align-items:center;justify-content:center;font-size:11px;color:#333">' +
-        esc(t('adminSky.defaultBadge', '系统默认')) + '</div>';
-    }
-    if (sky.kind === 'hdr') {
-      return '<div style="height:56px;border-radius:6px;background:linear-gradient(135deg,#1a2a4a,#5b7fb9 60%,#f0c36d);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:12px">HDR</div>';
-    }
-    return '<img src="' + esc(sky.url) + '" alt="" style="height:56px;width:100%;object-fit:cover;border-radius:6px;display:block">';
+  function checkbox(label, onChange) {
+    const el = make('label', 'wx-check');
+    const input = make('input');
+    input.type = 'checkbox';
+    input.onchange = () => onChange(input);
+    el.append(input, label);
+    return el;
   }
 
-  function render() {
-    const box = g('sky-library');
-    if (!box) return;
-    box.innerHTML = _skies.map((sky) => {
-      const active = String(sky.id) === String(_activeId);
-      const border = active ? '2px solid var(--blue)' : '1px solid var(--border)';
-      const dims = (sky.width && sky.height)
-        ? (sky.width + '×' + sky.height)
-        : (sky.kind === 'procedural' ? t('adminSky.procedural', '程序生成') : '');
-      const bytes = (typeof sky.size === 'number' && sky.size > 0) ? fmtSize(sky.size) : '';
-      const meta = [dims, bytes].filter(Boolean).join(' · ');
-      const envRow = sky.builtin ? '' :
-        '<label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);cursor:pointer;margin-top:6px" onclick="event.stopPropagation()">' +
-        '<input type="checkbox" ' + (sky.use_env ? 'checked' : '') +
-        ' onchange="adminSkyToggleEnv(' + sky.id + ', this.checked)"> ' +
-        esc(t('adminSky.useEnv', '用作环境光照')) + '</label>';
-      // 删除入口：常显的实心按钮（原来是个右上角 14px 灰 ×，基本看不见）
-      const delBtn = sky.builtin ? '' :
-        '<button onclick="event.stopPropagation();adminSkyDelete(' + sky.id + ')" ' +
-        'title="' + esc(t('adminSky.deleteHint', '删除该天空并移除服务器上的文件')) + '" ' +
-        'style="margin-top:6px;width:100%;padding:3px 0;font-size:11px;line-height:1.5;color:#fff;' +
-        'background:#c0392b;border:0;border-radius:4px;cursor:pointer;opacity:.9">' +
-        esc(t('adminSky.delete', '删除')) + '</button>';
-      return '<div onclick="adminSkySelect(\'' + sky.id + '\')" style="position:relative;width:132px;padding:8px;border:' + border +
-        ';border-radius:8px;cursor:pointer;background:rgba(255,255,255,0.03)">' +
-        thumbHtml(sky) +
-        '<div style="font-size:12px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="' + esc(sky.name) + '">' +
-        (active ? '✅ ' : '') + esc(sky.name) + '</div>' +
-        '<div style="font-size:10px;color:var(--muted)">' + esc(meta) + '</div>' +
-        envRow + delBtn + '</div>';
-    }).join('');
+  function slot(key) {
+    const row = make('div', 'wx-slot');
+    const label = make('label', '', app.name(key));
+    const picker = make('select');
+    picker.dataset.skykey = key;
+    picker.id = label.htmlFor = 'sky-for-' + key;
+    for (const s of skies) picker.add(new Option(display(s), s.id));
+    picker.onchange = () => { setSlot(key, picker.value); app.render(); };
+    const env = checkbox(adminText('用作环境光照', 'Environment lighting'), input => {
+      app.current().sky_map[key].env = input.checked;
+      app.render();
+    });
+    env.firstChild.dataset.skyenv = key;
+    env.firstChild.setAttribute('aria-label', app.name(key) + ' · ' + env.textContent);
+    env.title = window.i18n.t('adminSky.envTip');
+    row.append(label, picker, env);
+    return row;
   }
 
-  // ===== 天空跟随天气：联动开关 + 五个天气槽位 =====
+  function asset(s) {
+    const row = make('div', 'wx-asset');
+    const env = checkbox(adminText('用作环境光照', 'Environment lighting'), input => {
+      app.run(adminText('保存光照…', 'Saving lighting…'), async () => {
+        try {
+          const data = await request(s.id, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ use_env: input.checked })
+          });
+          s.use_env = data.sky.use_env;
+          showToast(adminText('素材光照已保存，广播后同步', 'Lighting saved. Broadcast to sync.'));
+        } finally { input.checked = s.use_env; }
+      });
+    });
+    env.firstChild.checked = !!s.use_env;
+    env.firstChild.setAttribute('aria-label', display(s) + ' · ' + env.textContent);
+    const del = make('button', 'wx-button wx-remove', adminText('删除', 'Delete'));
+    del.type = 'button';
+    del.setAttribute('aria-label', del.textContent + ' ' + display(s));
+    del.onclick = () => remove(s);
+    row.append(make('strong', '', display(s)), make('small', 'wx-note', metadata(s)), env, del);
+    return row;
+  }
 
-  /** 下拉选项：全部天空（默认 / 程序化 / 上传），程序化标注 0KB 便于挑轻的 */
-  function skyOptionsHtml(selected) {
-    const cur = (selected === undefined || selected === null) ? 'default' : String(selected);
-    return _skies.map(function (s) {
-      const id = String(s.id);
-      let hint = '';
-      if (s.kind === 'procedural') {
-        hint = ' · 0KB';
-      } else {
-        const parts = [];
-        if (s.width && s.height) parts.push(s.width + '×' + s.height);
-        if (typeof s.size === 'number' && s.size > 0) parts.push(fmtSize(s.size));
-        if (parts.length) hint = ' · ' + parts.join(' ');
+  function setLibrary(list) {
+    skies = list;
+    $('sky-library').replaceChildren(...skies.map(card));
+    $('sky-link-rows').replaceChildren(...types.map(slot));
+    const custom = skies.filter(s => !s.builtin);
+    $('sky-assets').hidden = !custom.length;
+    $('sky-assets-list').replaceChildren(...custom.map(asset));
+  }
+
+  function render(c) {
+    $('sky-link-on').checked = c.sky_link;
+    $('sky-link-rows').hidden = !c.sky_link;
+    $('sky-mode-hint').textContent = c.sky_link
+      ? adminText('下方点选只修改「' + app.name(c.type) + '」的天空', 'Tiles below change the ' + app.name(c.type) + ' sky only')
+      : adminText('所有天气共用所选天空', 'Use one sky for all weather');
+    for (const btn of $('sky-library').children) btn.setAttribute('aria-pressed', btn.dataset.id === selectedId(c));
+    if (c.sky_link) {
+      for (const key of types) {
+        const select = $('sky-for-' + key);
+        const env = select.nextElementSibling.firstChild;
+        select.parentElement.classList.toggle('wx-current', key === c.type);
+        select.value = slotId(c, key);
+        env.disabled = !select.value || select.value === 'default';
+        env.checked = !!c.sky_map[key]?.env;
       }
-      return '<option value="' + esc(id) + '"' + (id === cur ? ' selected' : '') + '>' +
-        esc(s.name) + esc(hint) + '</option>';
-    }).join('');
-  }
-
-  function linkInnerHtml() {
-    const rows = WEATHER_ROWS.map(function (w) {
-      const slot = _skyMap[w.key] || {};
-      return '<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">' +
-        '<span style="width:72px;font-size:12px;flex-shrink:0">' + w.label + '</span>' +
-        '<select data-skykey="' + w.key + '" style="flex:1;min-width:0;background:rgba(0,0,0,0.5);' +
-          'border:1px solid var(--border);border-radius:4px;color:var(--text);padding:3px 5px;font-size:11px">' +
-          skyOptionsHtml(slot.id) +
-        '</select>' +
-        '<label style="display:flex;align-items:center;gap:3px;font-size:11px;color:var(--muted);flex-shrink:0;cursor:pointer" ' +
-          'title="' + esc(t('adminSky.envTip', '开启后这条天空会作为光源照亮场景；不同天气间状态不一致时，切换会触发一次材质重编译')) + '">' +
-          '<input type="checkbox" data-skyenv="' + w.key + '"' + (slot.env ? ' checked' : '') + '> ' +
-          esc(t('adminSky.useEnv', '用作环境光照')) +
-        '</label>' +
-      '</div>';
-    }).join('');
-
-    return '<label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">' +
-        '<input type="checkbox" id="sky-link-on"' + (_link ? ' checked' : '') + '>' +
-        '<b>' + esc(t('adminSky.skyLink', '天空跟随天气')) + '</b>' +
-      '</label>' +
-      '<div style="font-size:10px;color:var(--muted);line-height:1.5;margin:4px 0 8px">' +
-        esc(t('adminSky.skyLinkHint', '开启后天气变化时按下面配置自动切换天空；上面卡片的点选不再生效。')) +
-      '</div>' +
-      '<div id="sky-link-rows"' + (_link ? '' : ' style="display:none"') + '>' + rows + '</div>';
-  }
-
-  function renderLinkBox() {
-    const lib = g('sky-library');
-    if (!lib || !lib.parentNode) return;
-    let host = g('sky-link-box');
-    if (!host) {
-      host = document.createElement('div');
-      host.id = 'sky-link-box';
-      host.style.cssText = 'border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:10px;background:rgba(255,255,255,0.02)';
-      lib.parentNode.insertBefore(host, lib);
-    }
-    host.innerHTML = linkInnerHtml();
-    bindLink();
-  }
-
-  function bindLink() {
-    const on = g('sky-link-on');
-    if (on) {
-      on.addEventListener('change', function () {
-        _link = on.checked;
-        const rows = g('sky-link-rows');
-        if (rows) rows.style.display = _link ? '' : 'none';
-        saveLink();
-      });
-    }
-    document.querySelectorAll('[data-skykey]').forEach(function (sel) {
-      sel.addEventListener('change', function () {
-        const k = sel.getAttribute('data-skykey');
-        if (!_skyMap[k]) _skyMap[k] = { id: 'default', env: false };
-        _skyMap[k].id = sel.value;
-        saveLink();
-      });
-    });
-    document.querySelectorAll('[data-skyenv]').forEach(function (cb) {
-      cb.addEventListener('change', function () {
-        const k = cb.getAttribute('data-skyenv');
-        if (!_skyMap[k]) _skyMap[k] = { id: 'default', env: false };
-        _skyMap[k].env = cb.checked;
-        saveLink();
-      });
-    });
-  }
-
-  async function saveLink() {
-    try {
-      const body = collectWeatherBody();
-      body.sky_link = _link;
-      body.sky_map = _skyMap;
-      const r = await fetch(API_WEATHER, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token() },
-        body: JSON.stringify(body)
-      });
-      const d = await r.json();
-      if (!r.ok || !d.success) throw new Error(d.error || ('HTTP ' + r.status));
-      showToast('✅ ' + t('adminSky.skyLinkSaved', '天空联动已保存并广播'));
-    } catch (e) {
-      showToast('❌ ' + t('adminSky.skyLinkFailed', '天空联动保存失败') + '：' + e.message, 'error');
     }
   }
 
-  async function upload(input) {
-    const file = input.files && input.files[0];
+  function upload(input) {
+    const file = input.files[0];
     if (!file) return;
-    const fd = new FormData();
-    fd.append('file', file);
-    try {
-      const r = await fetch(API_UPLOAD, {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + token() },
-        body: fd
-      });
-      const data = await r.json();
-      if (!data.success) throw new Error(data.error || 'upload failed');
-      await load();
-      await select(data.sky.id, true); // 上传即用：自动选中并广播
-      if (data.warning) showToast('⚠️ ' + data.warning, 'error');
-      else showToast('✅ ' + t('adminSky.uploadOk', '天空已添加并应用'));
-    } catch (e) {
-      showToast('❌ ' + t('adminSky.uploadFailed', '天空上传失败') + '：' + e.message, 'error');
-    } finally {
-      input.value = '';
-    }
+    input.value = '';
+    app.run(adminText('正在上传…', 'Uploading…'), async () => {
+      const body = new FormData();
+      body.append('file', file);
+      const data = await request('upload', { method: 'POST', body });
+      setLibrary([...skies, data.sky]);
+      const c = app.current();
+      if (c.sky_link) setSlot(c.type, data.sky.id);
+      else c.sky_id = String(data.sky.id);
+      app.render();
+      showToast(data.warning || adminText('天空已上传并选中，应用后生效', 'Sky uploaded and selected. Apply to use it.'));
+    });
   }
 
-  /** 选中并保存广播；silent=true 时由调用方自行提示 */
-  async function select(id, silent) {
-    _activeId = id;
-    render();
-    try {
-      const r = await fetch(API_WEATHER, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token() },
-        body: JSON.stringify(collectWeatherBody())
-      });
-      const data = await r.json();
-      if (!data.success) throw new Error(data.error || 'save failed');
-      if (!silent) showToast('✅ ' + t('adminSky.selected', '天空已切换并广播'));
-    } catch (e) {
-      showToast('❌ ' + t('adminSky.selectFailed', '天空切换失败') + '：' + e.message, 'error');
+  function remove(s) {
+    const used = c => String(c.sky_id) === String(s.id) || types.some(k => slotId(c, k) === String(s.id));
+    // 删除接口不会清理 sky_map。先解除引用，避免后续广播因已删除的天空失败。
+    if (used(app.saved()) || used(app.current())) {
+      showToast(adminText('该天空仍被固定天空或联动设置使用，请先更换并应用。', 'Replace this fixed or linked sky and apply before deleting it.'), 'error');
+      return;
     }
-  }
-
-  async function remove(id) {
-    const item = _skies.filter(function (s) { return String(s.id) === String(id); })[0];
-    const name = item ? item.name : ('#' + id);
-    const bytes = (item && typeof item.size === 'number' && item.size > 0) ? fmtSize(item.size) : '';
-    const msg = t('adminSky.deleteConfirm', '确定删除这个天空吗？删除后世界会回退到默认天空。') +
-      '\n\n「' + name + '」' + (bytes ? '（' + bytes + '）' : '') +
-      '\n会同时删除服务器上的文件，不可恢复。';
-    if (!confirm(msg)) return;
-    try {
-      const r = await fetch('/api/sky/' + id, {
-        method: 'DELETE',
-        headers: { Authorization: 'Bearer ' + token() }
-      });
-      const data = await r.json();
-      if (!data.success) throw new Error(data.error || 'delete failed');
-      if (String(_activeId) === String(id)) _activeId = 'default';
-      await load();
-      if (String(_activeId) === 'default') await select('default', true);
-      showToast('✅ ' + t('adminSky.deleteOk', '天空已删除'));
-    } catch (e) {
-      showToast('❌ ' + t('adminSky.deleteFailed', '删除失败') + '：' + e.message, 'error');
-    }
-  }
-
-  async function toggleEnv(id, checked) {
-    try {
-      const r = await fetch('/api/sky/' + id, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token() },
-        body: JSON.stringify({ use_env: !!checked })
-      });
-      const data = await r.json();
-      if (!data.success) throw new Error(data.error || 'update failed');
-      await load();
-      // 若该项正在使用，重新广播让客户端重建环境光照
-      if (String(_activeId) === String(id)) await select(id, true);
-    } catch (e) {
-      showToast('❌ ' + e.message, 'error');
-    }
+    if (!confirm(adminText('确定永久删除天空文件「' + s.name + '」？', 'Permanently delete the sky file “' + s.name + '”?'))) return;
+    app.run(adminText('正在删除…', 'Deleting…'), async () => {
+      await request(s.id, { method: 'DELETE' });
+      setLibrary(skies.filter(item => item !== s));
+      app.render();
+      showToast(adminText('天空已删除', 'Sky deleted'));
+    });
   }
 
   window.adminSky = {
-    load: load,
-    upload: upload,
-    select: select,
-    remove: remove,
-    toggleEnv: toggleEnv,
-    currentSkyId: function () { return _activeId; },
-    /** 天气配置加载完成后由 admin.html 回调，同步当前选中的天空 / 联动配置 */
-    onWeatherLoaded: function (cfg) {
-      _activeId = (cfg && cfg.sky && cfg.sky.id) ? cfg.sky.id : 'default';
-      _link = !!(cfg && cfg.sky_link === true);
-      _skyMap = (cfg && cfg.sky_map && typeof cfg.sky_map === 'object' && !Array.isArray(cfg.sky_map))
-        ? JSON.parse(JSON.stringify(cfg.sky_map))   // 拷贝一份，避免直接改到全局 cfg
-        : {};
-      load();
-    }
+    init(controller) {
+      app = controller;
+      $('sky-add').onclick = () => $('sky-file-input').click();
+      $('sky-file-input').onchange = e => upload(e.target);
+      $('sky-link-on').onchange = e => { app.current().sky_link = e.target.checked; app.render(); };
+    },
+    fetchLibrary: async () => (await request('list')).skies,
+    setLibrary, translate: () => setLibrary(skies), selected, name, render
   };
-
-  // 供 HTML 内联 onclick 使用
-  window.adminSkyUpload = upload;
-  window.adminSkySelect = select;
-  window.adminSkyDelete = remove;
-  window.adminSkyToggleEnv = toggleEnv;
 })();

@@ -32,6 +32,7 @@
   function readState(manager) {
     var obj = manager && manager.selectedObject;
     if (!obj) return null;
+    if (obj.actorEdit) return obj.actorEdit.collision;
     var id = obj.userData && obj.userData.worldObjectId;
     if (!id) return null;
     var world = manager.world;
@@ -51,8 +52,8 @@
     block.style.cssText = 'margin-top:10px; padding:8px; background: rgba(0,0,0,0.5); border:1px solid #444; border-radius:4px;';
     block.innerHTML = ''
       + '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">'
-      + '  <span style="color:#aaa; font-size:11px;">🧱 模型碰撞</span>'
-      + '  <label id="collision-switch-label" title="开启后玩家会被该模型挡住，并可站上其表面" '
+      + '  <span style="color:#aaa; font-size:11px;" data-pt="🧱 模型碰撞">' + PlayerText.t("🧱 模型碰撞") + '</span>'
+      + '  <label id="collision-switch-label" data-pt-title="开启后玩家会被该模型挡住，并可站上其表面" title="' + PlayerText.t("开启后玩家会被该模型挡住，并可站上其表面") + '" '
       + '         style="position:relative; display:inline-block; width:42px; height:20px; cursor:pointer; flex:0 0 auto;">'
       + '    <input type="checkbox" id="object-collision-toggle" style="position:absolute; opacity:0; width:0; height:0;">'
       + '    <span id="collision-switch-track" style="position:absolute; inset:0; background:#555; border-radius:20px; transition:background .2s;"></span>'
@@ -86,7 +87,7 @@
       els.track.style.background = '#444';
       els.knob.style.transform = 'translateX(0)';
       els.text.style.color = '#888';
-      els.text.textContent = '该对象不支持碰撞设置';
+      PlayerText.bind(els.text, '该对象不支持碰撞设置');
       return;
     }
     els.label.style.opacity = '1';
@@ -96,9 +97,9 @@
     els.track.style.background = state ? '#4CAF50' : '#555';
     els.knob.style.transform = state ? 'translateX(22px)' : 'translateX(0)';
     els.text.style.color = state ? '#4CAF50' : '#888';
-    els.text.textContent = state
+    PlayerText.bind(els.text, state
       ? '已开启：玩家无法穿过（可站上表面）'
-      : '已关闭：玩家可穿过该模型';
+      : '已关闭：玩家可穿过该模型');
   }
 
   // ---------------- 即时生效 ----------------
@@ -110,7 +111,7 @@
    */
   function applyCollisionNow(id, enabled) {
     var CC = window.CapsuleCollision;
-    if (!CC || !bm || !bm.world) return { ok: false, reason: '碰撞模块未加载' };
+    if (!CC || !bm || !bm.world) return { ok: false, reason: PlayerText.t("碰撞模块未加载") };
     try {
       if (enabled) {
         // ① 先补一个 AABB 兜底盒。胶囊的 BVH 是空闲分帧异步建的（实测 34 网格的楼要 5s+），
@@ -118,9 +119,9 @@
         //    盒会在胶囊 BVH 就绪后由 CapsuleCollision._reconcileAabbs 自动收掉。
         if (typeof CC.rebuildAabb === 'function') CC.rebuildAabb(bm.world, id);
         // ② 再注册胶囊（refresh 内部：先注销再按新 has_collision 注册）
-        if (typeof CC.refresh !== 'function') return { ok: false, reason: '碰撞模块未加载' };
+        if (typeof CC.refresh !== 'function') return { ok: false, reason: PlayerText.t("碰撞模块未加载") };
         var ok = CC.refresh(id);
-        return { ok: ok, reason: ok ? '' : '该模型不支持表面碰撞（已改用方块兜底）' };
+        return { ok: ok, reason: ok ? '' : PlayerText.t("该模型不支持表面碰撞（已改用方块兜底）") };
       }
       if (typeof CC.unregisterModel === 'function') CC.unregisterModel(id);
       // 清掉该对象的 AABB 兜底盒（rebuildAabb 在 has_collision!==true 时只做清理）
@@ -135,6 +136,13 @@
   async function applyToggle(enabled) {
     if (!bm || !bm.selectedObject || busy) return;
     var obj = bm.selectedObject;
+    if (obj.actorEdit) {
+      busy = true;
+      paint(enabled, false);
+      try { await bm.saveActor(obj, 'collision', enabled); }
+      finally { busy = false; lastKey = null; sync(bm); }
+      return;
+    }
     var id = obj.userData && obj.userData.worldObjectId;
     var entry = bm.world && bm.world.generatedBuildings ? bm.world.generatedBuildings.get(id) : null;
     if (!id || !entry || !entry.data) return;
@@ -153,7 +161,7 @@
         body: JSON.stringify({ has_collision: enabled })
       });
       var data = await resp.json();
-      if (!data || !data.success) throw new Error((data && data.error) || '保存失败');
+      if (!data || !data.success) throw new Error((data && data.error) || PlayerText.t("保存失败"));
 
       entry.data.has_collision = enabled;
       var res = applyCollisionNow(id, enabled);
@@ -161,9 +169,9 @@
       if (window.UI && UI.showNotification) {
         if (enabled && res && !res.ok) {
           // 胶囊没接上（面数超限/蒙皮等）→ 已退回方块兜底，仍然挡人，但要说清楚
-          UI.showNotification('🧱 碰撞已开启（方块兜底）', res.reason || '表面碰撞不可用', 3000);
+          UI.showNotification('🧱 ' + PlayerText.t("碰撞已开启（方块兜底）"), res.reason || PlayerText.t("表面碰撞不可用"), 3000);
         } else {
-          UI.showNotification('🧱 碰撞' + (enabled ? '已开启' : '已关闭'),
+          UI.showNotification('🧱 ' + PlayerText.t("碰撞") + (enabled ? PlayerText.t("已开启") : PlayerText.t("已关闭")),
             entry.data.name || '', 2000);
         }
       }
@@ -173,7 +181,7 @@
       lastKey = String(prev);
       paint(prev, false);
       if (window.UI && UI.showNotification) {
-        UI.showNotification('❌ 碰撞设置失败', e.message || '未知错误', 3000);
+        UI.showNotification('❌ ' + PlayerText.t("碰撞设置失败"), e.message || PlayerText.t("未知错误"), 3000);
       } else {
         console.error('[CollisionToggle]', e);
       }

@@ -9,7 +9,10 @@
  */
 class SoundManager {
   constructor() {
-    this._ctx = null;          // AudioContext（懒初始化，需要用户手势）
+    this._ctx = null;          // 收到真实用户手势后才接入音效总线
+    this._prepared = null;
+    this._bufferLoads = new Map();
+    this._loopRequests = new Map();
     this._buffers = {};        // url → AudioBuffer
     this._loopNodes = {};      // key → { source, gain }
     this._masterGain = null;
@@ -18,15 +21,15 @@ class SoundManager {
     this._pendingPreloads = []; // 解锁前积压的预加载任务
     this._currentAnimSounds = {};
     this._currentWeaponSounds = {};
-    this._synthWarmed = false;  // 合成器是否已预热（每个实例只预热一次）
+    this.foley = window.FoleyPlayback ? new window.FoleyPlayback(this) : null;
     // 走/跑的脚步循环当前处于哪个模式（null=没在播）。见 startMoveLoop
     this._moveLoopMode = null;
     // 脚步循环的启动序号：异步解码期间状态变了就靠它作废那次启动（防漏网循环）
     this._moveLoopToken = 0;
 
     // 音量设置（持久化，加 fallback 防止非法值）
-    this._masterVolume = parseFloat(localStorage.getItem('sm_master') ?? '') || 0.8;
-    this._sfxVolume    = parseFloat(localStorage.getItem('sm_sfx')    ?? '') || 0.7;
+    this._masterVolume = parseFloat(localStorage.getItem('sm_master') ?? '');
+    this._sfxVolume    = parseFloat(localStorage.getItem('sm_sfx')    ?? '');
     // 确保在 NaN 时回退到默认值
     if (isNaN(this._masterVolume)) this._masterVolume = 0.8;
     if (isNaN(this._sfxVolume))    this._sfxVolume    = 0.7;
@@ -38,35 +41,61 @@ class SoundManager {
   // ─── 初始化 / 解锁 ─────────────────────────────────────────────
 
   _setupAutoUnlock() {
-    const events = ['click', 'touchstart', 'keydown'];
-    const unlock = () => {
-      if (this._unlocked) return;
-      this._unlock();
-      // 解锁成功后移除监听器（无论成功与否都移除，避免重复调用）
-      events.forEach(ev => document.removeEventListener(ev, unlock));
+    const events = ['click', 'touchstart', 'touchend', 'keydown'];
+    const unlock = event => {
+      if (event.isTrusted && !this._unlocked) this._unlock();
     };
-    // 使用 once: true，触发一次后自动移除，防止内存泄漏
-    events.forEach(ev => document.addEventListener(ev, unlock, { once: true }));
+    // 捕获期先恢复上下文，同一次按键触发的动作就可以使用它。失败后仍可重试。
+    events.forEach(ev => document.addEventListener(ev, unlock, true));
+    this._unlisten = () => events.forEach(ev => document.removeEventListener(ev, unlock, true));
+
+    // Windows 上第一次打开设备可能需要数十毫秒。趁主世界尚未开始绘制，
+    // 仅准备空的暂停上下文，不接输出、不发送音频请求，也不向其它模块宣告解锁。
+    const prepare = () => {
+      const Audio = window.AudioContext || window.webkitAudioContext;
+      if (!Audio || document.hidden || this._ctx || this._prepared) return;
+      try {
+        const ctx = new Audio();
+        this._prepared = ctx;
+        if (ctx.state === 'running') ctx.suspend().catch(() => {});
+      } catch (_) { /* 不允许提前创建的设备，留给手势内创建 */ }
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', prepare, { once: true });
+    else prepare();
   }
 
   _unlock() {
     if (this._unlocked) return;
     try {
-      this._ctx = new (window.AudioContext || window.webkitAudioContext)();
-      this._masterGain = this._ctx.createGain();
-      this._sfxGain    = this._ctx.createGain();
-      this._masterGain.gain.value = this._masterVolume;
-      this._sfxGain.gain.value   = this._sfxVolume;
-      this._sfxGain.connect(this._masterGain);
-      this._masterGain.connect(this._ctx.destination);
-      this._unlocked = true;
-      console.log('[SoundManager] AudioContext 已解锁');
-      // 处理积压的预加载
-      if (this._pendingPreloads.length > 0) {
-        const pending = this._pendingPreloads.slice();
-        this._pendingPreloads = [];
-        this.preload(pending);
+      if (!this._ctx || this._ctx.state === 'closed') {
+        const prepared = this._prepared;
+        this._prepared = null;
+        const ctx = prepared && prepared.state !== 'closed' ? prepared :
+          new (window.AudioContext || window.webkitAudioContext)();
+        this._masterGain = ctx.createGain();
+        this._sfxGain = ctx.createGain();
+        this._masterGain.gain.value = this._masterVolume;
+        this._sfxGain.gain.value = this._sfxVolume;
+        this._sfxGain.connect(this._masterGain);
+        this._masterGain.connect(ctx.destination);
+        this._ctx = ctx;
       }
+      const ctx = this._ctx;
+      // resume 必须在手势回调栈中发起，包括预备阶段的 suspend 尚未完成时。
+      ctx.resume().then(() => {
+        if (ctx !== this._ctx || this._unlocked || ctx.state !== 'running') return;
+        this._unlocked = true;
+        this._unlisten();
+        console.log('[SoundManager] AudioContext 已解锁');
+        // 首击不承担模板队列的遍历和请求开销。已停止、替换的循环不再启动。
+        setTimeout(() => {
+          if (ctx !== this._ctx || ctx.state === 'closed') return;
+          for (const [key, req] of [...this._loopRequests]) {
+            if (req.waiting) this.startLoop(key, req.url, req.volume, req.opts);
+          }
+          if (this._pendingPreloads.length) this.preload(this._pendingPreloads.splice(0));
+        }, 0);
+      }).catch(() => { /* 浏览器暂未允许恢复，等待下一次手势 */ });
     } catch (e) {
       console.warn('[SoundManager] AudioContext 创建失败:', e.message);
     }
@@ -90,9 +119,17 @@ class SoundManager {
     await Promise.allSettled(tasks);
   }
 
-  async _loadBuffer(url) {
-    if (this._buffers[url]) return this._buffers[url];
-    if (!this._ctx) return null;
+  _loadBuffer(url) {
+    if (this._buffers[url]) return Promise.resolve(this._buffers[url]);
+    if (!this._ctx) return Promise.resolve(null);
+    if (!this._bufferLoads.has(url)) {
+      const load = this._decodeBuffer(url).finally(() => this._bufferLoads.delete(url));
+      this._bufferLoads.set(url, load);
+    }
+    return this._bufferLoads.get(url);
+  }
+
+  async _decodeBuffer(url) {
     try {
       const res = await fetch(url);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -115,7 +152,6 @@ class SoundManager {
    */
   async play(url, volume = null) {
     if (!url) return;
-    if (!this._unlocked) { this._unlock(); }
     if (!this._ctx) return;
 
     // 确保已加载
@@ -168,18 +204,15 @@ class SoundManager {
    */
   async startLoop(key, url, volume = 0.4, opts = {}) {
     if (!url) return;
-    if (!this._unlocked) { this._unlock(); }
-    if (!this._ctx) return;
-
-    // 先停止同名旧循环
     this.stopLoop(key);
+    const req = {url, volume, opts, waiting: !this._ctx};
+    this._loopRequests.set(key, req);
+    if (req.waiting) return;
 
-    let buf = this._buffers[url];
-    if (!buf) {
-      buf = await this._loadBuffer(url);
-      if (!buf) return;
-    }
-    this._startLoopWithBuffer(key, buf, volume, opts);
+    const buf = this._buffers[url] || await this._loadBuffer(url);
+    if (this._loopRequests.get(key) !== req) return;
+    this._loopRequests.delete(key);
+    if (buf) this._startLoopWithBuffer(key, buf, volume, opts);
   }
 
   /**
@@ -222,18 +255,7 @@ class SoundManager {
   /**
    * 启动「走 / 跑」的脚步循环（2026-11-14 新增）
    *
-   * 为什么需要：走和跑是**持续状态**，而音效只在 _switchPlayerAnim 真正切换动画时触发一次
-   * （prevMode === mode 会早退）。结果就是按下 W 只响一下脚步，之后一路静音。
-   *
-   * 三个刻意的决定：
-   *   1. **只对「用户配了自定义文件」的槽位循环**，不回落到 audioSynth。
-   *      合成器的 walk/run 配方是 0.25s/0.32s 的单次噪声，循环起来会变成持续电噪，
-   *      比没声音更糟。
-   *   2. **步频靠 playbackRate 校正**（实测：walk 素材 1.6 步/秒 = 正常走路，原速；
-   *      run 素材 1.8 步/秒偏慢，×1.3 拉到约 2.3 步/秒才像跑）。
-   *   3. 循环接缝安全：两段素材的首尾都是安静段（最后一步之后有 0.26~0.4s 余韵），
-   *      循环点落在安静处，听不出接缝，不需要额外做交叉淡化。
-   *
+   * 只给旧模板的整段脚步使用。默认包按接地距离触发单步。
    * @param {'walk'|'run'} mode
    */
   startMoveLoop(mode) {
@@ -246,7 +268,8 @@ class SoundManager {
     if (this._moveLoopMode === mode && this._loopNodes[SoundManager.MOVE_LOOP_KEY]) return;
 
     const url = slot.urls[0];
-    const vol = (mode === 'run' ? 0.62 : 0.52);
+    const vol = (mode === 'run' ? 0.62 : 0.52) * slot.volume;
+    if (!vol) return this.stopMoveLoop();
     const opts = { rate: mode === 'run' ? 1.3 : 1.0, fadeIn: 0.08 };
 
     // 竞态防护（真踩过的坑）：
@@ -258,13 +281,13 @@ class SoundManager {
     //   注意这里必须"不启动"而不是"启动后再 stop"——后者会误杀后继的新循环。
     const token = ++this._moveLoopToken;
     const start = (buf) => {
-      if (!buf || token !== this._moveLoopToken) return;
+      if (token !== this._moveLoopToken) return;
+      if (!buf) { this.foley?.failed.set(url, Date.now() + 60000); return; }
       this._moveLoopMode = mode;
       this._startLoopWithBuffer(SoundManager.MOVE_LOOP_KEY, buf, vol, opts);
     };
     const cached = this._buffers[url];
     if (cached) { start(cached); return; }
-    if (!this._unlocked) { this._unlock(); }
     this._loadBuffer(url).then(start).catch(() => {});
   }
 
@@ -282,6 +305,7 @@ class SoundManager {
    * @param {string} key
    */
   stopLoop(key) {
+    this._loopRequests.delete(key);
     const node = this._loopNodes[key];
     if (!node) return;
     // 先移除引用，防止资源泄漏
@@ -299,6 +323,8 @@ class SoundManager {
   stopAllLoops() {
     // 也要清状态：否则 _moveLoopMode 还停在 'walk'，下次 startMoveLoop 会误判"已在播"
     this._moveLoopMode = null;
+    this._moveLoopToken++;
+    this._loopRequests.clear();
     Object.keys(this._loopNodes).forEach(k => this.stopLoop(k));
   }
 
@@ -348,60 +374,16 @@ class SoundManager {
     const animSounds   = parseMaybe(template.anim_sounds);
     const weaponSounds = parseMaybe(template.weapon_sounds);
 
-    // 先预热合成音（常用 9 键）：与下面的网络预载并行，等玩家真正走动时早已渲染完
-    // 实测 20 键全量渲染仅 43ms（桌面），但低端机单键可能 30~50ms，故只热常用键，其余按需
-    // 未预热的键首次触发会静默一次（合成中），预热这些高频键可避免"第一次跳跃没声"
-    if (!this._synthWarmed && typeof window !== 'undefined' && window.audioSynth && window.audioSynth.prewarm) {
-      this._synthWarmed = true;
-      try {
-        window.audioSynth.prewarm([
-          // idle 已静音（2026-11-05），不再预热
-          { type: 'anim', key: 'walk' },
-          { type: 'anim', key: 'run' },
-          { type: 'anim', key: 'jump' },
-          { type: 'anim', key: 'land' },
-          { type: 'anim', key: 'attack1' },
-          { type: 'anim', key: 'attack2' },
-          { type: 'anim', key: 'hit' },
-          { type: 'weapon', key: 'swing' }
-        ]);
-      } catch (e) { /* 合成器异常绝不影响原有加载流程 */ }
-    }
-
-    const urls = [];
-    // 兼容两种值形态：字符串（老数据）与对象（{urls:[],synth:{},volume,loop}）
-    // 只把真正的字符串 URL 送进 preload，否则会去请求 "[object Object]"
-    if (animSounds) {
-      Object.values(animSounds).forEach(v => {
-        const slot = this._normalizeSlot(v);
-        if (slot && slot.urls) slot.urls.forEach(u => { if (u) urls.push(u); });
-      });
-    }
-    if (weaponSounds) {
-      Object.values(weaponSounds).forEach(v => {
-        const slot = this._normalizeSlot(v);
-        if (slot && slot.urls) slot.urls.forEach(u => { if (u) urls.push(u); });
-      });
-    }
-    if (urls.length > 0) {
-      console.log(`[SoundManager] 预加载模板音频 ${urls.length} 个`);
-      await this.preload(urls);
-    }
-    // 存储当前模板音效引用（供 playAnimSound 调用）
-    this._currentAnimSounds   = animSounds;
+    if (this.foley) return this.foley.load(animSounds, weaponSounds);
+    this._currentAnimSounds = animSounds;
     this._currentWeaponSounds = weaponSounds;
-
-    // 启动武器常态嗡嗡声（仅当配的是自定义文件时）
-    // 合成音的 equip_hum 刻意不做循环：低频持续嗡鸣用合成做出来会非常刺耳，宁可不出声
-    const humSlot = this._normalizeSlot(weaponSounds.equip_hum);
-    if (humSlot && humSlot.urls && humSlot.urls.length && !humSlot.muted) {
-      this.startLoop('weapon_hum', humSlot.urls[0], 0.35);
-    }
   }
 
-  // ─── 三层解析（自定义 → 合成兜底） ────────────────────────────
-  // 值形态兼容：老数据是 URL 字符串，新数据是 { urls:[], synth:{}, volume, loop, muted }
-  // 这一层保证「读不懂的值」也不会让播放链路抛错
+  usesStepSamples(mode) { return !!this.foley?.steps(mode); }
+  playPetSound(profile, cue, volume, pan) { return this.foley?.playPet(profile, cue, volume, pan); }
+  stopPetSound() { this.foley?.stopPet(); }
+  getPetVolume() { return this.foley?.petVolume ?? 0; }
+  setPetVolume(v) { this.foley?.setPetVolume(v); }
 
   _normalizeSlot(v) {
     if (v == null) return null;
@@ -428,7 +410,7 @@ class SoundManager {
 
   /**
    * 解析某个槽位实际该播什么
-   * @returns {{kind:'custom'|'synth'|'synth-pending'|'muted'|'none', url?, buffer?, volume?, loop?}}
+   * @returns {{kind:'files'|'custom'|'synth'|'synth-pending'|'muted'|'none', url?, buffer?, volume?, loop?}}
    *   synth-pending：合成音首次尚未渲染完，本次静默（已在后台渲染，下一次就有声），绝不阻塞主线程
    */
   _resolveSound(key, type) {
@@ -440,15 +422,16 @@ class SoundManager {
     const dict = (type === 'weapon') ? this._currentWeaponSounds : this._currentAnimSounds;
     const slot = dict ? this._normalizeSlot(dict[key]) : null;
 
-    if (slot && slot.muted) return { kind: 'muted' };
-
-    // 第一层：角色自定义文件（支持变体池随机）
-    if (slot && slot.urls && slot.urls.length) {
-      const url = slot.urls.length > 1
-        ? slot.urls[Math.floor(Math.random() * slot.urls.length)]
-        : slot.urls[0];
-      return { kind: 'custom', url: url, volume: slot.volume, loop: slot.loop };
+    if (slot?.muted || slot?.volume === 0) return { kind: 'muted' };
+    if (this.foley) {
+      const files = window.GenesisSounds.defaults(type, key, slot);
+      if (files.length || slot?.urls.length) return {
+        kind: 'files', files: files.length ? files : slot.urls,
+        volume: slot?.volume ?? 1, fallback: files.length ? null : window.GenesisSounds.urls(type, key)
+      };
     }
+    if (slot?.urls.length) return {kind: 'custom', url:slot.urls[0], volume:slot.volume};
+    if (type === 'weapon' && key === 'equip_hum') return { kind:'none' };
 
     // 第二层：程序化合成兜底（零素材也有声）
     if (typeof window !== 'undefined' && window.audioSynth && window.audioSynth.getCached) {
@@ -464,10 +447,12 @@ class SoundManager {
     return { kind: 'none' };
   }
 
-  _playResolved(key, type) {
+  _playResolved(key, type, gain = 1) {
     let r;
     try { r = this._resolveSound(key, type); } catch (e) { r = null; }
-    if (!r) return;
+    if (!r || !gain) return;
+    r.volume = (r.volume ?? 1) * gain;
+    if (r.kind === 'files') return this.foley.play(r.files, r.volume, {fallback:r.fallback});
     if (r.kind === 'custom') { this.play(r.url, r.volume); return; }
     if (r.kind === 'synth') { this._playBuffer(r.buffer, r.volume); return; }
     // muted / none / synth-pending 一律静默
@@ -476,8 +461,6 @@ class SoundManager {
   /** 播放一个已渲染好的 AudioBuffer（合成音专用；与 play() 走同一条 sfx 总线） */
   _playBuffer(buffer, volume) {
     if (!buffer || !this._ctx) return;
-    if (!this._unlocked) { this._unlock(); }
-    if (!this._ctx) return;
     try {
       const src = this._ctx.createBufferSource();
       src.buffer = buffer;
@@ -496,8 +479,8 @@ class SoundManager {
    * 播放指定动作的音效（由 world.js 或 player.js 调用）
    * @param {string} animKey  'walk'|'run'|'jump'|'attack1'|...
    */
-  playAnimSound(animKey) {
-    this._playResolved(animKey, 'anim');
+  playAnimSound(animKey, gain = 1) {
+    return this._playResolved(animKey, 'anim', gain);
   }
 
   /**
@@ -505,7 +488,7 @@ class SoundManager {
    * @param {string} soundKey  武器音效键名
    */
   playWeaponSound(soundKey) {
-    this._playResolved(soundKey, 'weapon');
+    return this._playResolved(soundKey, 'weapon');
   }
 }
 

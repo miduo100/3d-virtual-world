@@ -1,0 +1,177 @@
+/* The configuration views share a palette. Keep styles inside this page. */
+#page-config {
+  --cfg-bg: #171f28;
+  --cfg-surface: #1d2732;
+  --cfg-line: #30404e;
+  --cfg-text: #edf2f8;
+  --cfg-sub: #adbdcc;
+  --cfg-accent: #60e4b5;
+  --cfg-tint: #12352e;
+  --cfg-warn: #f5be70;
+  --cfg-edge: #44c497;
+  --cfg-error: #ff998e;
+  --green: var(--cfg-accent);
+  --border: var(--cfg-line);
+  --muted: var(--cfg-sub);
+  container: config / inline-size;
+  max-width: 1440px;
+  margin-inline: auto;
+  color: var(--cfg-text);
+  font: 14px/1.55 "Segoe UI", "Microsoft YaHei", sans-serif;
+  color-scheme: dark;
+  overflow-wrap: anywhere;
+}
+#page-config [hidden] { display: none !important; }
+#page-config :where(button, input, select, textarea) { font: inherit; color: inherit; }
+#page-config :focus-visible { outline: 2px solid var(--cfg-accent); outline-offset: 3px; }
+#page-config .cfg-tabs {
+  display: flex; align-items: stretch; flex-wrap: wrap; gap: 0 28px;
+  margin-bottom: 18px; border-bottom: 1px solid var(--cfg-line);
+}
+#page-config .sub-tab {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 9px 5px 13px; color: var(--cfg-sub); font-size: 15px;
+  font-weight: 500; border-bottom: 3px solid transparent;
+}
+#page-config .sub-tab svg {
+  width: 18px; height: 18px; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round; fill: none; flex-shrink: 0;
+}
+#page-config .sub-tab:hover { color: var(--cfg-text); }
+#page-config .sub-tab.active { color: var(--cfg-accent); border-bottom-color: var(--cfg-edge); font-weight: 600; }
+#page-config .cfg-panel {
+  min-width: 0; padding: 20px; border: 1px solid var(--cfg-line);
+  background: var(--cfg-bg); border-radius: 12px;
+}
+#page-config .cfg-heading { font-size: 16px; font-weight: 600; color: var(--cfg-text); }
+#page-config .cfg-hint { display: block; font-size: 13px; font-weight: 400; color: var(--cfg-sub); }
+#page-config .cfg-bar, #page-config .cfg-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+}
+#page-config .cfg-bar { justify-content: space-between; }
+#page-config .cfg-actions { border-top: 1px solid var(--cfg-line); padding-top: 16px; }
+#page-config .cfg-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  background: var(--cfg-surface); color: var(--cfg-text); border: 1px solid #405263;
+  border-radius: 7px; padding: 7px 13px; font: inherit; font-size: 13px;
+  line-height: 1.45; font-weight: 500; min-height: 36px; cursor: pointer;
+}
+#page-config .cfg-btn:hover:not(:disabled) { border-color: var(--cfg-edge); color: var(--cfg-accent); }
+#page-config .cfg-btn.cfg-primary { background: var(--cfg-accent); border-color: transparent; color: #07261b; font-weight: 600; }
+#page-config .cfg-btn.cfg-primary:hover:not(:disabled) { background: #86efc9; color: #07261b; }
+#page-config .cfg-btn.cfg-ghost { background: transparent; border-color: transparent; color: var(--cfg-accent); }
+#page-config .cfg-btn.cfg-ghost:hover:not(:disabled) { background: var(--cfg-tint); border-color: transparent; }
+#page-config .cfg-btn:disabled { opacity: .5; cursor: not-allowed; }
+#page-config :where(.cfg-panel) :is(input:not([type=checkbox],[type=radio]), select, textarea) {
+  width: 100%; min-width: 0; max-width: 100%; padding: 8px 11px;
+  background: var(--cfg-surface); border: 1px solid #384b5b; border-radius: 7px;
+  font-size: 14px; color: var(--cfg-text); line-height: 1.5;
+}
+#page-config :is(input, textarea)::placeholder { color: #91a3b5; }
+#page-config :is(input, select, textarea):focus {
+  outline: 2px solid #60e4b535; outline-offset: 1px; border-color: var(--cfg-edge);
+}
+#page-config :is(input, select, textarea):disabled { cursor: not-allowed; }
+#page-config :is(input[type=checkbox], input[type=radio]) { accent-color: var(--cfg-accent); }
+#page-config .cfg-world { padding-block: 0; margin-bottom: 14px; }
+#page-config .cfg-world summary {
+  display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; cursor: pointer;
+  list-style: none; padding: 14px 0;
+}
+#page-config .cfg-world summary::-webkit-details-marker { display: none; }
+#page-config .cfg-world summary::before {
+  content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0;
+  transform: rotate(-45deg); color: var(--cfg-sub); transition: transform .15s;
+}
+#page-config .cfg-world[open] summary::before { transform: rotate(45deg); }
+#page-config .cfg-world summary:hover .cfg-heading { color: var(--cfg-accent); }
+#page-config .cfg-world[open] summary { border-bottom: 1px solid var(--cfg-line); }
+#page-config .cfg-world .cfg-form { padding-bottom: 18px; }
+#page-config .cfg-form, #page-config .cfg-form fieldset {
+  display: grid; gap: 16px; border: 0; min-width: 0;
+}
+#page-config .cfg-form { margin-top: 18px; }
+#page-config .cfg-field { display: grid; align-content: start; gap: 6px; min-width: 0; font-weight: 500; }
+#page-config .cfg-field :is(input,textarea) { font-weight: 400; }
+#page-config .cfg-field textarea { resize: vertical; min-height: 64px; }
+#page-config .cfg-pair, #page-config .cfg-seo-layout { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 20px; }
+#page-config .cfg-guest { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+#page-config .cfg-guest input { width: 16px; height: 16px; margin-top: 3px; flex: none; }
+#page-config .cfg-guest strong { font-weight: 500; }
+#page-config .cfg-mark { font-size: 12px; color: var(--cfg-warn); margin-left: auto; }
+#page-config .cfg-feedback { font-size: 13px; color: var(--cfg-sub); }
+#page-config .cfg-feedback.is-saved { color: var(--cfg-accent); }
+#page-config .cfg-feedback.is-error { color: var(--cfg-error); }
+#page-config .cfg-feedback.is-warning { color: var(--cfg-warn); }
+#page-config .cfg-preview { align-self: start; padding: 18px; border-radius: 10px; background: var(--cfg-surface); }
+#page-config .cfg-preview h3 { font-size: 14px; font-weight: 600; }
+#page-config .cfg-filing-url { display: flex; align-items: stretch; gap: 8px; }
+#page-config .cfg-filing-url button { flex: none; }
+#filing-preview { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 8px; color: var(--cfg-sub); }
+#filing-preview a { color: var(--cfg-accent); text-underline-offset: 3px; }
+#page-config .cfg-result { padding: 18px; background: #111921; border: 1px solid var(--cfg-line); border-radius: 9px; margin: 14px 0; }
+#page-config .cfg-site { display: flex; gap: 9px; align-items: center; font-size: 13px; }
+#page-config .cfg-favicon { width: 24px; height: 24px; border-radius: 50%; background: var(--cfg-tint); color: var(--cfg-accent); text-align: center; font-size: 16px; }
+#cfg-result-title { font-size: 20px; line-height: 1.35; color: #98bfff; margin: 8px 0 5px; }
+#cfg-result-desc { font-size: 14px; color: #c9d4e2; white-space: pre-line; }
+#page-config .cfg-bar small { font-variant-numeric: tabular-nums; }
+#config-sub-audit .search-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 18px 0 4px;
+  padding-bottom: 16px; border-bottom: 1px solid var(--cfg-line);
+}
+#config-sub-audit .search-bar :is(input, select) { flex: 1 1 132px; width: auto; min-height: 38px; font-size: 13px; }
+#config-sub-audit .search-bar input[name=q] { flex: 2 1 220px; }
+#config-sub-audit .search-bar .cfg-advanced {
+  display: flex; flex-wrap: wrap; gap: 10px; flex: 1 0 100%; min-width: 0; align-items: center; order: 1;
+}
+#config-sub-audit .cfg-advanced label { display: flex; align-items: center; gap: 8px; flex: 1 1 225px; color: var(--cfg-sub); font-size: 13px; }
+#config-sub-audit .cfg-advanced input[name=operator] { flex-basis: 200px; }
+#config-sub-audit .cfg-advanced input:disabled { opacity: .5; }
+#config-sub-audit [aria-expanded=true], #config-sub-audit .is-filtered { color: var(--cfg-accent); background: var(--cfg-tint); }
+#config-sub-audit .is-filtered::after { content: "●"; color: var(--cfg-accent); }
+#config-sub-audit .ap-bar :is(input, select) { width: auto; min-width: 0; padding: 4px 8px; font: inherit; }
+#config-sub-audit .ap-bar .ap-jump input { width: 58px; }
+#config-sub-audit .ap-scroll { border: 1px solid var(--cfg-line); border-radius: 8px; scrollbar-gutter: auto; }
+#config-sub-audit table { min-width: 660px; }
+#config-sub-audit th { background: var(--cfg-surface); color: var(--cfg-sub); font-size: 13px; text-transform: none; font-weight: 500; }
+#config-sub-audit :is(th,td) { padding: 11px 14px; line-height: 1.5; border-color: var(--cfg-line); letter-spacing: normal; }
+#config-sub-audit td:first-child { font-variant-numeric: tabular-nums; color: var(--cfg-sub); }
+#config-sub-audit td:nth-child(3) { width: 36%; }
+#config-sub-audit .cfg-change { font-size: 14px; }
+#config-sub-audit .cfg-change small { font-size: 12px; }
+#config-sub-audit tbody tr:hover { background: var(--cfg-surface); }
+#config-sub-audit tbody tr:last-child td { border-bottom: 0; }
+@container config (max-width: 720px) {
+  #config-sub-audit .ap-scroll { border: none; border-radius: 0; }
+  #config-sub-audit table, #config-sub-audit tbody { display: block; min-width: 0; }
+  #config-sub-audit thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  #config-sub-audit tbody tr {
+    display: grid; gap: 6px; padding: 12px; border: 1px solid var(--cfg-line);
+    margin-bottom: 10px; border-radius: 9px;
+  }
+  #config-sub-audit tbody tr td {
+    display: grid; grid-template-columns: minmax(68px, 24%) 1fr; gap: 8px; max-width: none;
+    width: 100%; padding: 0; border: none; color: var(--cfg-text);
+  }
+  #config-sub-audit tbody tr td::before { content: attr(data-label); font-size: 12px; color: var(--cfg-sub); }
+  #config-sub-audit tbody tr td:nth-child(3) { width: 100%; order: -1; }
+  #config-sub-audit .cfg-advanced label { flex-wrap: wrap; }
+}
+@container config (max-width: 810px) {
+  #page-config .cfg-tabs { gap: 0 15px; }
+  #page-config .cfg-pair, #page-config .cfg-seo-layout { grid-template-columns: minmax(0,1fr); gap: 14px; }
+  #page-config .cfg-panel { padding-inline: 15px; }
+  #page-config .cfg-world summary .cfg-hint { display: none; }
+}
+@container config (max-width: 630px) {
+  #page-config .cfg-filing-url { flex-direction: column; align-items: flex-start; }
+  #page-config .cfg-tabs { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0; margin-bottom: 12px; }
+  #page-config .sub-tab { font-size: 14px; gap: 5px; padding: 10px 3px; }
+  #page-config .sub-tab.active { background: var(--cfg-tint); }
+  #page-config .cfg-panel { padding-inline: 12px; }
+  #page-config .cfg-result, #page-config .cfg-preview { padding: 12px; }
+}
+@media (pointer: coarse) {
+  #page-config .cfg-btn, #page-config .sub-tab { min-height: 44px; }
+  #page-config .cfg-panel :is(input,textarea,select) { font-size: 16px; }
+}

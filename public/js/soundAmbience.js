@@ -298,17 +298,36 @@
     return { start: leadSec, end: (tail + 1) / buf.sampleRate };
   }
 
+  // Weather is polled every 300ms. Keep at most one pending load or retry
+  // deadline for each lane. Replacing the URL invalidates the previous result.
+  var laneRequests = new Map();
   function ensureLane(name, url, opts) {
     var lane = S.lanes[name];
     if (lane && lane.url === url) return lane;
     if (lane) { try { lane.src.stop(); } catch (e) {} delete S.lanes[name]; }
     if (!url || !S.ctx) return null;
 
-    fetch(url).then(function (r) { return r.ok ? r.arrayBuffer() : null; }).then(function (ab) {
-      if (!ab) return;
+    var pending = laneRequests.get(name);
+    if (pending && pending.url === url && performance.now() < pending.retryAt) return null;
+    var request = { url: url, retryAt: Infinity };
+    laneRequests.set(name, request);
+    var retryMs = 15000;
+    fetch(url).then(function (r) {
+      if (!r.ok) {
+        if (r.status === 404 || r.status === 410) retryMs = 300000;
+        throw new Error('HTTP ' + r.status);
+      }
+      return r.arrayBuffer();
+    }).then(function (ab) {
+      if (laneRequests.get(name) !== request) return;
       return S.ctx.decodeAudioData(ab);
     }).then(function (buf) {
-      if (!buf || S.lanes[name]) return;
+      if (laneRequests.get(name) !== request) return;
+      var cfg = S.weatherCfg && S.weatherCfg[name];
+      if (!buf || !cfg || cfg.url !== url || (name !== 'fog' && !cfg.enabled) || S.lanes[name]) {
+        laneRequests.delete(name);
+        return;
+      }
       var src = S.ctx.createBufferSource();
       src.buffer = buf; src.loop = true;
       // 跳过 MP3 编码延迟，否则每圈接缝都会"断一下"（见 audibleRange 注释）
@@ -327,7 +346,12 @@
       }
       src.start();
       S.lanes[name] = { src: src, gain: g, filter: f, url: url };
-    }).catch(function (e) { log(name + ' 加载失败:', e.message); });
+      laneRequests.delete(name);
+    }).catch(function (e) {
+      if (laneRequests.get(name) !== request) return;
+      request.retryAt = performance.now() + retryMs;
+      log(name + ' 加载失败:', e.message);
+    });
     return null;
   }
 

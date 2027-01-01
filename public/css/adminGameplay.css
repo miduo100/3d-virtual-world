@@ -1,0 +1,154 @@
+/* 地点任务列表与编辑器。原生 dialog 保留焦点和键盘导航。 */
+#page-gameplay, .gp-dialog {
+  --gp-base:#161e28; --gp-field:#0e151e; --gp-raised:#1e2a37;
+  --gp-border:#314150; --gp-muted:#a6b7ca; --gp-accent:#79e6c2;
+  color:#edf3f9; color-scheme:dark;
+  font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;
+  font-variant-numeric:tabular-nums;
+  overflow-wrap:anywhere;
+}
+#page-gameplay { container: gameplay / inline-size; }
+:is(#page-gameplay,.gp-dialog) :is(button,input,select,textarea) {
+  padding:8px 11px; min-width:0; border-radius:7px; margin:0;
+  color:inherit; background:var(--gp-field); border:1px solid #3c4e60; font:inherit; font-size:13px;
+}
+:is(#page-gameplay,.gp-dialog) button {
+  display:inline-flex; justify-content:center; align-items:center; gap:6px;
+  font-weight:550; padding:7px 12px; background:var(--gp-raised); cursor:pointer;
+}
+:is(#page-gameplay,.gp-dialog) :is(button,select):enabled:hover { border-color:#71869b; background:#283848; }
+:is(#page-gameplay,.gp-dialog) :focus-visible { outline:2px solid var(--gp-accent); outline-offset:2px; }
+:is(#page-gameplay,.gp-dialog) button:disabled { cursor:default; opacity:.46; }
+:is(#page-gameplay,.gp-dialog) button.gp-primary {
+  background:var(--gp-accent); color:#092b23; border-color:transparent; font-weight:650; padding-inline:16px;
+}
+:is(#page-gameplay,.gp-dialog) button.gp-primary:enabled:hover { background:#a0f3d8; }
+:is(#page-gameplay,.gp-dialog) button.gp-danger, .gp-dialog [role=alert], #page-gameplay [role=alert] { color:#ff9ea7; }
+:is(#page-gameplay,.gp-dialog)[aria-busy=true] { opacity:.7; cursor:wait; }
+:is(#page-gameplay,.gp-dialog) h2 { font-size:17px; }
+:is(#page-gameplay,.gp-dialog) h3 { font-size:15px; }
+:is(#page-gameplay,.gp-dialog) :is(p,small) { font-size:13px; color:var(--gp-muted); }
+.gp-panel, .gp-dialog { background:var(--gp-base); border:1px solid var(--gp-border); border-radius:12px; }
+.gp-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.gp-panel > header, .gp-toolbar, .gp-dialog > header { justify-content:space-between; }
+.gp-panel > header { padding:18px 20px 8px; }
+.gp-panel > p { padding:0 20px 18px; }
+.gp-control { padding:0 20px 16px; gap:12px; }
+#page-gameplay .gp-control button { display:flex; gap:9px; padding:4px 0; border:0; background:none; }
+.gp-control button span { width:34px; border-radius:20px; padding:3px; background:#586d80; }
+.gp-control button span::before { content:""; display:block; width:14px; height:14px; border-radius:50%; background:white; }
+.gp-control [aria-checked=true] span { background:var(--gp-accent); }
+.gp-control [aria-checked=true] span::before { transform:translateX(14px); background:#092b23; }
+.gp-toolbar { padding:14px 20px; border-top:1px solid var(--gp-border); }
+#page-gameplay .gp-toolbar button { background:transparent; border-color:transparent; color:var(--gp-muted); }
+#page-gameplay .gp-toolbar button[aria-pressed=true] { color:var(--gp-accent); border-color:#345c54; background:#193b35; }
+.gp-toolbar input { width:240px; max-width:100%; }
+.gp-task {
+  display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:14px 28px;
+  align-items:center; padding:18px 20px; border-top:1px solid var(--gp-border);
+}
+.gp-task p { margin-top:6px; }
+:is(#page-gameplay,.gp-dialog) p.gp-prize { color:var(--gp-accent); }
+.gp-task > .gp-row { justify-content:flex-end; }
+.gp-state {
+  white-space:nowrap; background:#2a3746; color:#c4d1dd; padding:2px 9px; border-radius:20px; font-size:12px;
+}
+.gp-state.gp-live { color:var(--gp-accent); background:#193b35; }
+.gp-counts { display:flex; gap:20px; color:var(--gp-muted); font-size:12px; }
+.gp-counts b { display:block; font-size:16px; color:#edf3f9; }
+.gp-note { margin:14px 2px; }
+.gp-empty { padding:58px 18px; text-align:center; border-top:1px solid var(--gp-border); color:var(--gp-muted); }
+.gp-empty svg { color:var(--gp-accent); }
+.gp-empty h3 { color:#edf3f9; margin:10px 0 6px; }
+@container gameplay (max-width:950px) {
+  .gp-task { grid-template-columns:minmax(0,1fr) auto; }
+  .gp-task > .gp-row { grid-column:1/-1; justify-content:flex-start; }
+}
+@container gameplay (max-width:600px) {
+  .gp-task { grid-template-columns:minmax(0,1fr); gap:10px; }
+  .gp-task, .gp-panel > header, .gp-panel > p, .gp-toolbar { padding-inline:12px; }
+  .gp-toolbar input { width:100%; }
+  .gp-counts b { display:inline; margin-left:4px; font-size:14px; }
+  #page-gameplay .gp-row { gap:5px; }
+  #page-gameplay .gp-row button { padding-inline:8px; }
+}
+
+/* 焦点在表单内。编辑五个步骤时保留预览和底部操作。 */
+body:has(.gp-dialog[open]) { overflow:hidden; }
+.gp-dialog {
+  margin:auto; padding:0; width:min(490px,96vw); max-width:none;
+  max-height:94dvh; box-shadow:0 20px 80px #0008;
+}
+.gp-dialog:has(form) { width:min(1000px,96vw); }
+.gp-dialog::backdrop { background:rgba(4,9,14,.76); }
+.gp-dialog > header { padding:14px 20px; border-bottom:1px solid var(--gp-border); }
+.gp-dialog[open], .gp-dialog form { display:flex; flex-direction:column; min-height:0; }
+.gp-dialog > header, .gp-dialog footer { flex:none; }
+.gp-dialog .gp-body {
+  display:grid; grid-template-columns:minmax(0,1.8fr) minmax(250px,1fr); gap:24px;
+  align-items:start; min-height:0; overflow-y:auto; padding:20px; overscroll-behavior:contain;
+}
+.gp-dialog aside { position:sticky; top:0; min-width:0; }
+.gp-dialog aside > h3 { color:var(--gp-accent); font-size:14px; margin-bottom:10px; }
+.gp-dialog footer {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:10px;
+  border-top:1px solid var(--gp-border); padding:14px 20px;
+}
+.gp-dialog footer [role=alert] { flex:1 1 180px; font-size:13px; }
+.gp-dialog [role=alert]:empty, .gp-dialog [hidden] { display:none; }
+.gp-dialog :is(input,textarea) { width:100%; display:block; }
+.gp-dialog :is(input,textarea):disabled { color:#b9cadb; }
+.gp-dialog textarea { resize:vertical; min-height:60px; }
+.gp-dialog label { display:block; color:#d7e2ec; font-size:13px; }
+.gp-dialog label :is(input,textarea) { margin-top:5px; }
+.gp-fields > label { margin-bottom:16px; }
+.gp-fields > h3 { margin-bottom:4px; }
+.gp-reward {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px 12px;
+  margin-bottom:16px;
+}
+.gp-reward label:first-child:has(+ [hidden]), .gp-reward small { grid-column:1/-1; }
+.gp-dialog .gp-reward select { display:block; width:100%; margin-top:5px; }
+.gp-dialog .gp-reward select:disabled { cursor:default; color:#b9cadb; }
+.gp-dialog .gp-stock { color:#f0c585; }
+.gp-stock:empty { display:none; }
+.gp-step {
+  display:grid; gap:12px; min-width:0; padding:15px; margin:12px 0;
+  border:1px solid var(--gp-border); border-radius:10px; background:#192430;
+}
+.gp-dialog select { cursor:pointer; flex:1 1 168px; }
+.gp-step .gp-row .gp-row { gap:5px; }
+.gp-dialog .gp-step .gp-row button { padding:6px 9px; font-size:12px; }
+.gp-coords { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+.gp-number {
+  width:25px; height:25px; display:inline-grid; place-items:center; border-radius:50%;
+  background:#213f39; color:var(--gp-accent); border:1px solid #386256; font-weight:650; font-size:13px;
+}
+.gp-search { display:flex; gap:7px; }
+.gp-dialog .gp-search button { flex:none; }
+.gp-results { max-height:165px; overflow:auto; font-size:13px; color:var(--gp-muted); }
+.gp-results:empty { display:none; }
+.gp-dialog .gp-results button { width:100%; justify-content:flex-start; text-align:left; margin-bottom:4px; }
+.gp-dialog [data-action=add] { width:100%; border-style:dashed; color:var(--gp-accent); }
+.gp-preview { overflow:auto; padding:18px; background:var(--gp-field); }
+.gp-sample .gp-preview { border:1px solid var(--gp-border); border-radius:10px; max-height:53dvh; }
+.gp-preview :is(p,blockquote) { white-space:pre-wrap; margin-top:5px; }
+.gp-preview ol { list-style:none; margin-top:16px; }
+.gp-preview li {
+  display:grid; grid-template-columns:auto minmax(0,1fr); gap:11px; padding:14px 0;
+  border-top:1px solid var(--gp-border);
+}
+.gp-preview li:last-child { padding-bottom:0; }
+.gp-preview li p { color:var(--gp-accent); }
+.gp-preview blockquote { font-size:13px; padding:8px 12px; background:var(--gp-raised); border-radius:6px; }
+@media (max-width:780px) {
+  .gp-reward { grid-template-columns:minmax(0,1fr); }
+  .gp-dialog .gp-body { grid-template-columns:minmax(0,1fr); padding:12px; gap:16px; }
+  .gp-dialog aside { position:static; }
+  .gp-dialog > header, .gp-dialog footer { padding:10px 12px; }
+  .gp-step { padding:10px; }
+  .gp-dialog .gp-coords { gap:6px; }
+  .gp-dialog .gp-coords input { padding:8px 5px; }
+  .gp-dialog footer .gp-row { gap:6px; }
+  .gp-dialog footer .gp-row button { padding:7px 9px; }
+}

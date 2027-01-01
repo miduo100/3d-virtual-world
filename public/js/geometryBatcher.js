@@ -43,8 +43,6 @@
     this._culledCount = 0;      // 当前被视距裁剪隐藏的对象数（调试用）
     this._cullFrame = 0;
     this._cullRaf = null;
-    this._prewarmSet = new Set();   // 待预热编译的 InstancedMesh（按批次去重）
-    this._prewarmTimer = null;
   }
 
   GeometryBatcher.prototype._ensureInit = function () {
@@ -61,6 +59,7 @@
     this._cq = new T.Quaternion();
     this._cs = new T.Vector3();
     this._cm = new T.Matrix4();
+    this._slotSphere = new T.Sphere();
     // 自愈对账：每 2 秒收掉「真实模型已加载却仍摆着」的占位方块残留
     // （覆盖各路径竞态：加载完成早于摆盒、增量摆盒重扫等）
     if (!this._sweepTimer) {
@@ -85,38 +84,6 @@
     return true;
   };
 
-  /** 取主渲染器（预热编译用） */
-  GeometryBatcher.prototype._getRenderer = function () {
-    return (window.gameWorld && window.gameWorld.renderer) || window.renderer || null;
-  };
-
-  /**
-   * 【2026-09-06 首载卡顿治理】新批次材质预热。
-   * 实测根因（用户 dumpSlow 数据）：首见材质在第一次 draw call 内被 D3D 驱动
-   * 同步编译，renderCPU 单帧高达 2161ms。新批次创建后改走 compileAsync
-   * （WebGL2 KHR_parallel_shader_compile），把编译成本从 draw call 挪到空闲期。
-   * 同一 batchKey 的 InstancedMesh 只预热一次；无 compileAsync 的旧渲染器静默跳过。
-   */
-  GeometryBatcher.prototype._queuePrewarm = function (im) {
-    if (!im || this._prewarmSet.has(im)) return;
-    this._prewarmSet.add(im);
-    if (this._prewarmTimer) return;
-    const self = this;
-    const run = function () {
-      self._prewarmTimer = null;
-      const r = self._getRenderer();
-      const list = Array.from(self._prewarmSet);
-      self._prewarmSet.clear();
-      if (!r || typeof r.compileAsync !== 'function' || list.length === 0) return;
-      for (let i = 0; i < list.length; i++) {
-        try { Promise.resolve(r.compileAsync(list[i])).catch(function () {}); } catch (e) {}
-      }
-    };
-    this._prewarmTimer = (typeof requestIdleCallback === 'function')
-      ? requestIdleCallback(run, { timeout: 1000 })
-      : setTimeout(run, 300);
-  };
-
   /** 把某槽位的实例矩阵同步到 InstancedMesh（隐藏态=清零旋转/缩放块、保留平移） */
   GeometryBatcher.prototype._applySlot = function (batch, slot) {
     this._cm.copy(batch.slotMat[slot]);
@@ -139,6 +106,14 @@
       const e = entry.entries[i];
       e.batch.slotHidden[e.slot] = hidden;
       this._applySlot(e.batch, e.slot);
+      // 隐藏期间增删槽位会按零缩放重算整批包围球。恢复时只并入当前实例，
+      // 避免边缘被误剔，也避免成批走近时反复扫描同一批的全部实例。
+      const im = e.batch.im;
+      if (!hidden && im.boundingSphere) {
+        if (!im.geometry.boundingSphere) im.geometry.computeBoundingSphere();
+        im.getMatrixAt(e.slot, this._cm);
+        im.boundingSphere.union(this._slotSphere.copy(im.geometry.boundingSphere).applyMatrix4(this._cm));
+      }
     }
     this._culledCount += hidden ? 1 : -1;
     const PF = window.PlaceholderField;
@@ -183,7 +158,7 @@
       // 【方案二】合批实例被视距裁剪隐藏时，占位方块就是它的替身，不能收
       if (this.isCulled(id)) return;
       const entry = w.generatedBuildings.get(id);
-      if (entry && !entry.isPlaceholder && entry.model) {
+      if (entry && !entry.isPlaceholder && entry.model && !entry.model.userData?.__pendingReveal) {
         PF.fadeOutAndHide(id);
       }
     });
@@ -240,9 +215,12 @@
       this._applySlot(batch, i);
     }
     im.count = batch.count;
+    im.name = old.name;
+    window.PreloadSweeper?.cancel(old);
     this._root.remove(old);
     if (old.dispose) old.dispose();
     this._root.add(im);
+    window.PreloadSweeper?.enqueue(im);
     batch.cap = newCap;
   };
 
@@ -253,6 +231,29 @@
     batch.slotMat[slot] = new window.THREE.Matrix4();
     batch.slotHidden[slot] = false;
     return slot;
+  };
+
+  // 模板克隆、活跃实例和合批网格会共享同一组 GPU 资源。
+  const resourceRefs = new WeakMap();
+  function retainParts(parts) {
+    for (const part of parts) resourceRefs.set(part, (resourceRefs.get(part) || 0) + 1);
+    return function release() {
+      for (const part of parts) {
+        const left = resourceRefs.get(part) - 1;
+        if (left) resourceRefs.set(part, left);
+        else { resourceRefs.delete(part); part.dispose(); }
+      }
+      parts.clear();
+    };
+  }
+  GeometryBatcher.prototype.retainModel = function (root) {
+    const parts = new Set();
+    root.traverse(node => {
+      if (!node.isMesh) return;
+      if (node.geometry) parts.add(node.geometry);
+      for (const mat of [].concat(node.material || [])) if (mat) parts.add(mat);
+    });
+    return retainParts(parts);
   };
 
   /** 释放槽位（swap-remove 压缩），并把末尾槽位的规范矩阵/隐藏态/归属同步搬移 */
@@ -277,7 +278,6 @@
     batch.slotOwner.length = batch.count;
     batch.slotMat.length = batch.count;
     batch.slotHidden.length = batch.count;
-    if (batch.im.computeBoundingSphere) batch.im.computeBoundingSphere();
   };
 
   /**
@@ -326,17 +326,20 @@
           im.name = 'batch_' + batchKey.slice(0, 12);
           this._root.add(im);
           batch = { im: im, count: 0, cap: INIT_CAP, slotOwner: [], slotMat: [], slotHidden: [] };
+          batch.key = batchKey;
+          batch.release = retainParts(new Set([im.geometry, im.material]));
           this._batches.set(batchKey, batch);
-          this._queuePrewarm(im);   // 新批次材质预热，消除首帧 draw call 内的驱动同步编译
+          window.PreloadSweeper?.enqueue(im);
         }
         const slot = this._allocSlot(batch);
         batch.slotMat[slot].copy(mesh.matrixWorld);   // 规范矩阵（隐藏态由 _applySlot 派生）
         this._applySlot(batch, slot);
         batch.im.count = batch.count;
-        if (batch.im.computeBoundingSphere) batch.im.computeBoundingSphere();
         batch.slotOwner[slot] = { id: worldObject.id };
         entries.push({ batch: batch, slot: slot });
       }
+      // A facade can add hundreds of windows to the same batch in one operation.
+      for (const b of new Set(entries.map(e => e.batch))) b.im.computeBoundingSphere?.();
 
       const entry = { model: model, worldObject: worldObject, entries: entries,
         anchor: { x: anchorX, y: anchorY, z: anchorZ }, hidden: false };
@@ -367,7 +370,15 @@
     entry.entries.sort((a, b) => b.slot - a.slot);
     for (const e of entry.entries) {
       this._freeSlot(e.batch, e.slot);
+      if (e.batch.count === 0) {
+        this._batches.delete(e.batch.key);
+        window.PreloadSweeper?.cancel(e.batch.im);
+        this._root.remove(e.batch.im);
+        e.batch.im.dispose?.();
+        e.batch.release();
+      }
     }
+    for (const b of new Set(entry.entries.map(e => e.batch))) if (b.count) b.im.computeBoundingSphere?.();
     if (entry.model) entry.model.userData.__geometryBatched = false;
     if (entry.hidden) this._culledCount--;
     this._byId.delete(id);
@@ -399,8 +410,10 @@
     this._byId.clear();
     // 清空批次
     this._batches.forEach((batch) => {
+      window.PreloadSweeper?.cancel(batch.im);
       this._root.remove(batch.im);
       if (batch.im.dispose) batch.im.dispose();
+      batch.release();
     });
     this._batches.clear();
     if (n > 0) console.log('[GeometryBatcher] 编辑模式：已还原 ' + n + ' 个合批对象为真实网格');

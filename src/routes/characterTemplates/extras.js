@@ -221,7 +221,7 @@ router.get('/anim-library', async (req, res) => {
       sql += ' AND platform = $1';
       params.push(platform);
     }
-    sql += ' ORDER BY anim_key, sort_order, created_at DESC';
+    sql += ' ORDER BY anim_key, sort_order, created_at DESC, id';
     const result = await query(sql, params);
     res.json({ animations: result.rows, anim_key_labels: ANIM_KEY_LABELS });
   } catch (e) {
@@ -374,14 +374,24 @@ router.get('/:id/anim-resolved', async (req, res) => {
 // PUT /api/character-templates/:id/weapon  为角色模板绑定/解绑武器
 router.put('/:id/weapon', async (req, res) => {
   try {
-    const { weapon_id } = req.body; // null = 解绑
+    const { weapon_id, weapon_socket_config } = req.body;
+    // 传 null 解绑，不传则仅保存挂点。两项同时修改时用同一个 UPDATE 提交。
+    if (weapon_id === undefined && !weapon_socket_config) {
+      return res.status(400).json({ error: '缺少武器或挂点配置' });
+    }
     if (weapon_id) {
       const w = await query('SELECT id FROM weapons WHERE id=$1 AND is_active=TRUE', [weapon_id]);
       if (!w.rows.length) return res.status(404).json({ error: '武器不存在' });
     }
+    const socket = weapon_socket_config && (typeof weapon_socket_config === 'string'
+      ? weapon_socket_config : JSON.stringify(weapon_socket_config));
     const result = await query(
-      'UPDATE character_templates SET weapon_id=$1, updated_at=CURRENT_TIMESTAMP WHERE id=$2 RETURNING id,name,weapon_id',
-      [weapon_id || null, req.params.id]
+      `UPDATE character_templates
+       SET weapon_id = CASE WHEN $1 THEN $2 ELSE weapon_id END,
+           weapon_socket_config = COALESCE($3, weapon_socket_config),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $4 RETURNING id, name, weapon_id, weapon_socket_config`,
+      [weapon_id !== undefined, weapon_id || null, socket || null, req.params.id]
     );
     if (!result.rows.length) return res.status(404).json({ error: '模板不存在' });
     res.json({ success: true, template: result.rows[0] });

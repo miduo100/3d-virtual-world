@@ -1,219 +1,198 @@
 /**
- * 空闲期多角度预绘制扫掠器（PreloadSweeper）—— 2026-09-08 转向卡顿治理
- *
- * 根因（2026-09-08 五角度实测诊断）：
- *   着色器程序在加载期只经 compileAsync "链接"，但驱动层原生编译推迟到该程序
- *   第一次真实 draw call（D3D/ANGLE 惰性行为），每个首用程序卡 120~460ms。
- *   视野外对象 visible=false 永不渲染 → 玩家一转向，一批"从未画过的程序"
- *   在转向帧集中首用 → 冻结数秒（实测单帧 3800ms）。
- *
- * 方案：自初始化扫掠器，用【独立相机 + 离屏 RT】绕玩家 8 方位分批瞬渲场景，
- *   把"程序首用"全部消化在加载尾段/空闲期，转向时显存与程序全部是热的。
- *   单次扫掠渲染耗时 >100ms 自动退避；document.hidden 暂停；连续 2 轮无新程序
- *   且加载队列空 → 停止；有新对象到货自动重启。
- *
- * 边界：
- *   - 不复用玩家相机（防状态互扰），不进 world.js（黑名单大文件），零钩子自启动；
- *   - updateFrustumCulling 隐藏的组在扫掠帧临时置可见、渲染后立即还原；
- *   - 编辑模式（buildingManager 管理态）暂停，避免干扰合批/还原流程。
- *
- * 2026-10-26 走路顿挫治理（v3）：卡顿探针实测本扫掠在玩家走动期每 500ms 侵占
- *   一帧 84~341ms（iV 标签），是走路顿挫主因。三项调整：
- *   ① STEP_MS 500→1500、RENDER_SLOW_MS 100→50（84~99ms 扫掠也退避）；
- *   ② 玩家移动（1500ms 内位移 >0.5m）时跳过扫掠步，只在真正站定时扫；
- *   ③ stats() 新增 moveSkips 供诊断验证。代价：边走边加载时部分程序首绘
- *   编译回落到首次真实绘制（与无扫掠时的行为一致），静止后扫掠会补齐。
+ * Warm the exact scene/instancing shader variant, without rendering the whole
+ * scene from a second camera. Late code-block materials and nearby diffuse maps
+ * share the same idle budget as the batches.
  */
-(function () {
+(function (win) {
   'use strict';
-  if (window.PreloadSweeper) return;
-
-  var DIRS = 8;                 // 水平方位数
-  var VIS_CHUNK = 2;            // 每次扫掠只强制显示 2 个隐藏对象（ANGLE 下每程序反射 ~160ms，必须摊薄）
-  var STEP_MS = 1500;           // 每个方位的间隔（2026-10-26 走路顿挫治理：500→1500，降低扫掠对交互帧的侵占）
-  var ROUND_GAP_MS = 2000;      // 两个整轮之间的间隔
-  var SUPERVISOR_MS = 3000;     // 状态巡检间隔
-  var BACKOFF_MS = 1500;        // 单次渲染过慢时的退避
-  var RENDER_SLOW_MS = 50;      // 单次扫掠渲染耗时阈值（2026-10-26：100→50，84~99ms 的扫掠同样会卡手，也要退避）
-  var MOVE_EPS = 0.5;           // 玩家移动判定阈值（米）：距上次扫掠位移超该值 = 在移动，本步跳过
-  var RT_SIZE = 256;            // 离屏渲染目标尺寸（程序编译与尺寸无关）
-
-  var st = {
-    supervisor: null,
-    active: false,
-    busy: false,
-    dir: 0,
-    cleanRounds: 0,
-    roundPrograms: 0,          // 本轮累计的新程序数
-    lastLoadedCount: -1,
-    lastX: null,               // 上次扫掠时的玩家位置（移动检测：玩家走路时暂停扫掠）
-    lastZ: null,
-    cam: null,
-    rt: null,
-    stepTimer: null,
-    lastRenderMs: 0
-  };
-
-  function gw() { return window.gameWorld; }
-  function ready() {
-    var g = gw();
-    return !!(g && g.renderer && g.scene && g.camera && window.player && window.player.position && window.THREE);
-  }
-  function editing() {
-    var bm = gw() && gw().buildingManager;
-    return !!(bm && (bm.adminMode || bm.isAdminMode));
-  }
-  function loadBusy() {
-    var g = gw();
-    if (!g) return false;
-    return (g.loadingQueue && g.loadingQueue.length > 0) || (g.loadingBatch && g.loadingBatch.length > 0);
-  }
-
-  function ensureAssets() {
-    var g = gw();
-    var T = window.THREE;
-    if (st.cam && st.rt) return true;
+  if (win.PreloadSweeper || !win.WorldFrameBudget) return;
+  const budget = win.WorldFrameBudget;
+  const batches = new Set(), programs = new Set(), done = new WeakSet();
+  const nearby = new Map(), checked = new WeakMap();
+  let extraBytes = 0;
+  const extraLimit = 96 * 1024 * 1024;
+  const stats = { prepared: 0, reflected: 0, errors: 0, backoffs: 0, maxMs: 0, lastRenderMs: 0 };
+  let raf = 0, wake = 0, until = 0, cooldown = 150, common = null;
+  // Streamed village roofs use unlit maps, paths use double-sided PBR.
+  // Prepare both instanced variants with the actual world lights.
+  // The proxy never joins the world or allocates a GPU texture.
+  function prepareCommon(world) {
+    const T = win.THREE, r = world.renderer;
+    if (common || !(budget.loading() || budget.fastWarm?.()) || !T || !r.compile) return;
+    const mats = [new T.MeshStandardMaterial({ map: new T.Texture(), side: T.DoubleSide }),
+      new T.MeshBasicMaterial({ map: new T.Texture() })];
+    const geometry = new T.BoxGeometry();
+    const im = new T.InstancedMesh(geometry, mats, 1);
     try {
-      var c = g.camera;
-      st.cam = new T.PerspectiveCamera(c.fov, c.aspect, c.near, c.far);
-      st.cam.rotation.order = 'YXZ';
-      st.cam.layers.mask = c.layers.mask;
-      st.rt = new T.WebGLRenderTarget(RT_SIZE, RT_SIZE);
-      return true;
-    } catch (e) { return false; }
-  }
-
-  /**
-   * 收集"被视锥剔除隐藏"的可渲染组（扫掠前临时置可见，渲染后还原）
-   * 只处理 updateFrustumCulling 控制的三类：建筑/怪物/传送门
-   */
-  function collectHidden() {
-    var g = gw();
-    var hidden = [];
-    try {
-      g.generatedBuildings.forEach(function (b) {
-        if (b && b.model && !b.model.visible && !(b.model.userData && b.model.userData.__pendingReveal)) {
-          hidden.push(b.model);
-        }
-      });
-      g.monsters.forEach(function (m) { if (m && m.group && !m.group.visible) hidden.push(m.group); });
-      g.portals.forEach(function (p) { if (p && p.group && !p.group.visible) hidden.push(p.group); });
-    } catch (e) { /* 集合缺失时忽略 */ }
-    return hidden;
-  }
-
-  var chunkOffset = 0; // 隐藏对象分块轮转游标（防止每次都取同一批）
-
-  /** 执行一步扫掠：只强制显示 CH 个隐藏对象并渲染一帧；返回本步新增程序数 */
-  function sweepOne() {
-    var g = gw();
-    if (!ensureAssets()) return 0;
-    var before = g.renderer.info.programs ? g.renderer.info.programs.length : 0;
-
-    // 1) 只取 CH 个隐藏对象置可见（一次全量会把这些对象的程序创建挤进同一帧 → Bo 爆发）
-    var hidden = collectHidden();
-    var chunk = [];
-    if (hidden.length > 0) {
-      for (var i = 0; i < VIS_CHUNK && i < hidden.length; i++) {
-        var o = hidden[(chunkOffset + i) % hidden.length];
-        o.visible = true;
-        chunk.push(o);
-      }
-      chunkOffset = (chunkOffset + VIS_CHUNK) % hidden.length;
+      r.compile(im, world.camera, world.scene);
+      for (const mat of mats) collectMaterial(r, mat);
+      common = mats;
+    } finally {
+      im.dispose();
+      geometry.dispose();
+      if (!common) for (const mat of mats) { mat.map.dispose(); mat.dispose(); }
     }
-
-    // 2) 独立相机摆到玩家头顶，朝当前方位（yaw=θ+π 使 forward=(sinθ,cosθ)，与玩家视线同向约定）
-    var p = window.player.position;
-    var yaw = (st.dir * Math.PI * 2) / DIRS;
-    st.cam.position.set(p.x, p.y + 1.6, p.z);
-    st.cam.rotation.set(-0.25, yaw + Math.PI, 0);
-    st.cam.aspect = g.camera.aspect;
-    st.cam.updateProjectionMatrix();
-
-    // 3) 离屏渲染一帧（触发首用程序的驱动编译 + 几何/纹理首用上传）
-    var t0 = performance.now();
-    try {
-      g.renderer.setRenderTarget(st.rt);
-      g.renderer.render(g.scene, st.cam);
-      g.renderer.setRenderTarget(null);
-    } catch (e) { /* 渲染态异常时静默跳过本步 */ }
-    st.lastRenderMs = performance.now() - t0;
-
-    // 4) 还原可见性（updateFrustumCulling 每 4 帧重算，还原可防状态漂移）
-    for (var j = 0; j < chunk.length; j++) chunk[j].visible = false;
-
-    var after = g.renderer.info.programs ? g.renderer.info.programs.length : 0;
-    st.dir = (st.dir + 1) % DIRS;
-    if (st.dir === 0) st.roundPrograms = 0; // 新一轮开始（计数已在轮内累计）
-    return Math.max(0, after - before);
   }
-
-  function startStepping() {
-    if (st.stepTimer || st.active) return;
-    st.active = true;
-    st.cleanRounds = 0;
-    st.stepTimer = setInterval(function () {
-      if (st.busy || !ready() || document.hidden || editing()) return;
-      // 2026-10-26 玩家移动暂停：走路时每半秒一次的离屏编译渲染正是顿挫元凶，
-      // 扫掠只在玩家真正站定时进行（v4 卡顿探针实证：iV 标签单次 84~341ms）。
-      try {
-        var pp = window.player.position;
-        if (st.lastX !== null && (Math.abs(pp.x - st.lastX) > MOVE_EPS || Math.abs(pp.z - st.lastZ) > MOVE_EPS)) {
-          st.lastX = pp.x; st.lastZ = pp.z;
-          st.moveSkips = (st.moveSkips || 0) + 1; // 诊断口：因玩家移动跳过的步数
-          return; // 玩家在移动：本步跳过（步进计时器继续跑，静止后自动恢复扫掠）
-        }
-        st.lastX = pp.x; st.lastZ = pp.z;
-      } catch (e) { /* 位置读取失败按静止处理 */ }
-      st.busy = true;
-      var added = 0;
-      try { added = sweepOne(); } catch (e) { /* 不让扫掠杀死主循环 */ }
-      st.busy = false;
-      st.roundPrograms += added;
-
-      // 一轮结束：判收敛
-      if (st.dir === 0) {
-        if (st.roundPrograms === 0 && !loadBusy()) {
-          st.cleanRounds++;
-          if (st.cleanRounds >= 2) { stopStepping('converged'); return; }
-        } else {
-          st.cleanRounds = 0;
-        }
+  function request() {
+    if (!raf && !wake && (batches.size || programs.size || nearby.size)) raf = requestAnimationFrame(step);
+  }
+  function sleep(ms) {
+    if (wake) return;
+    wake = setTimeout(() => { wake = 0; request(); }, ms);
+  }
+  function time(fn, cost) {
+    const t = performance.now();
+    try { fn(); } catch (_) { stats.errors++; }
+    const dt = performance.now() - t;
+    stats.lastRenderMs = Math.round(dt);
+    stats.maxMs = Math.max(stats.maxMs, stats.lastRenderMs);
+    budget?.spent(dt, cost);
+    if (dt > 12 && !budget?.loading()) {
+      cooldown = Math.min(6000, Math.max(cooldown * 2, dt * 2));
+      until = performance.now() + cooldown;
+      stats.backoffs++;
+    } else cooldown = Math.max(150, cooldown * .75);
+  }
+  function collectMaterial(r, material, target = programs) {
+    // r185 compiles both faces of transparent double-sided surfaces, but
+    // currentProgram only points to the last one. Include shared variants.
+    const props = r.properties.get(material);
+    const variants = props.programs?.values?.() || [props.currentProgram];
+    for (const pr of variants) if (pr?.getUniforms && !done.has(pr)) target.add(pr);
+  }
+  function warmOne(program) {
+    if (!program || done.has(program)) return true;
+    if (program.isReady && !program.isReady()) return false;
+    programs.delete(program);
+    program.getUniforms();
+    done.add(program);
+    stats.reflected++;
+    return true;
+  }
+  function consider(entry, player) {
+    const root = entry.model;
+    if (!root?.parent || root.userData?.__pendingReveal || !player || nearby.has(root) || nearby.size >= 96) return;
+    const block = entry.isThreejsGenerated;
+    if (!block && (extraBytes >= extraLimit || !/\.gltf(?:$|\?)/i.test(entry.data?.model_path || ''))) return;
+    const p = root.position;
+    const d2 = (p.x-player.x)**2 + (p.z-player.z)**2;
+    if (d2 > (block ? 200*200 : 125*125) || checked.get(root) === root.children.length) return;
+    // Let code blocks finish their initial asynchronous material setup.
+    if (block && performance.now() - (root.userData?.__addedAt || 0) < 1200) return;
+    nearby.set(root, { block, stack:[root], maps: new Set() });
+    request();
+  }
+  function prepareNearby(world, r) {
+    const player = win.player?.position;
+    const [root, job] = nearby.entries().next().value;
+    const p = root.position;
+    if (!player || !root.parent || (p.x-player.x)**2 + (p.z-player.z)**2 > (job.block ? 200*200 : 125*125)) {
+      nearby.delete(root); return;
+    }
+    const holder = new win.THREE.Group();
+    // Retain a cursor for wide groups instead of copying their child lists.
+    for (let i=0; i<32 && job.stack.length; i++) {
+      const node = job.stack.pop();
+      if (node.list && !node.isObject3D) {
+        const child = node.list[node.next++];
+        if (node.next < node.list.length) job.stack.push(node);
+        if (child?.parent) job.stack.push(child);
+        continue;
       }
-    }, st.lastRenderMs > RENDER_SLOW_MS ? BACKOFF_MS : STEP_MS);
+      if (node.children.length) job.stack.push({list:node.children,next:0});
+      if (!node.isMesh) continue;
+      if (job.block) holder.children.push(node.children.length ? Object.assign(Object.create(node), {children:[]}) : node);
+      const mats = Array.isArray(node.material) ? node.material : [node.material];
+      for (const mat of mats) {
+        if (!mat) continue;
+        if (mat.map) job.maps.add(mat.map);
+        if (job.block && mat.normalMap) job.maps.add(mat.normalMap);
+        if (job.block && mat.roughnessMap) job.maps.add(mat.roughnessMap);
+      }
+    }
+    if (holder.children.length) {
+      for (const mat of r.compile(holder,world.camera,world.scene)) collectMaterial(r,mat);
+      return;
+    }
+    for (const tex of job.maps) {
+      job.maps.delete(tex);
+      if (!tex?.isTexture || tex.isVideoTexture || tex.isRenderTargetTexture || !tex.version ||
+          !tex.image?.width || !tex.image.height || r.properties.get(tex).__version === tex.version) continue;
+      const bytes = Math.ceil(tex.image.width * tex.image.height * 4 * 4 / 3);
+      if (bytes > (job.block ? 24 : 6)*1024*1024 || extraBytes + bytes > extraLimit) continue;
+      if (budget.admitTexture && !budget.admitTexture(tex)) { job.maps.add(tex); return; }
+      r.initTexture(tex);
+      extraBytes += bytes;
+      return;
+    }
+    if (!job.stack.length) { nearby.delete(root); checked.set(root, root.children.length); }
   }
-
-  function stopStepping(reason) {
-    if (st.stepTimer) { clearInterval(st.stepTimer); st.stepTimer = null; }
-    st.active = false;
-    try { console.log('[PreloadSweeper] 扫掠暂停（' + reason + '），有新对象到货将自动重启'); } catch (e) {}
+  function step() {
+    raf = 0;
+    if (!batches.size && !programs.size && !nearby.size) return;
+    const world = win.gameWorld;
+    if (!world || document.hidden || world._paused || world.buildingManager?.adminMode ||
+        world.buildingManager?.isAdminMode || (!budget.loading() && !budget.idle() && !budget.fastWarm?.())) return sleep(125);
+    const delay = until - performance.now();
+    if (delay > 0) return sleep(delay);
+    const r = world.renderer;
+    if (!r || !world.scene || !world.camera) return sleep(200);
+    if (!budget.take('batch', 1)) return sleep(50);
+    time(() => {
+      if (!common && (budget.loading() || budget.fastWarm?.())) { prepareCommon(world); return; }
+      // Dropped by Three.js on material disposal or context restore.
+      for (const program of programs) {
+        if (!r.info.programs.includes(program)) { programs.delete(program); continue; }
+        try { if (warmOne(program)) return; }
+        catch (err) { programs.delete(program); throw err; }
+      }
+      if (!batches.size) {
+        if (nearby.size) {
+          const root = nearby.keys().next().value;
+          try { prepareNearby(world, r); } catch (e) { nearby.delete(root); checked.set(root,root.children.length); throw e; }
+        }
+        return;
+      }
+      const holder = new win.THREE.Group();
+      for (const im of batches) {
+        batches.delete(im);
+        if (im.parent && im.count) holder.children.push(im);
+        if (holder.children.length >= 16) break;
+      }
+      if (!holder.children.length) return;
+      // compileAsync polls the same currentProgram. Poll it ourselves so that
+      // disposing a material while it is compiling cannot leave a poll behind.
+      const mats = r.compile(holder, world.camera, world.scene);
+      for (const mat of mats) collectMaterial(r, mat);
+      stats.prepared += holder.children.length;
+    }, 1);
+    request();
   }
-
-  // 巡检：需要时启动扫掠
-  st.supervisor = setInterval(function () {
-    if (!ready() || document.hidden) return;
-    var g = gw();
-    var loaded = g.loadedObjects ? g.loadedObjects.size : 0;
-    var grew = st.lastLoadedCount >= 0 && loaded > st.lastLoadedCount;
-    st.lastLoadedCount = loaded;
-    if (editing()) { if (st.active) stopStepping('editing'); return; }
-    // reveal 逐模型预热进行中时不启动（reveal 自己会把程序创建摊到每帧，
-    // 扫掠此时并行反而会在单帧里集中创建大量程序 → Bo 爆发）
-    var revealBusy = window.PlaceholderField && window.PlaceholderField.pendingCount ? window.PlaceholderField.pendingCount() > 0 : false;
-    if (st.active && revealBusy) { stopStepping('reveal-busy'); return; }
-    if (!st.active && !revealBusy && (loadBusy() || grew)) startStepping();
-  }, SUPERVISOR_MS);
-
-  window.PreloadSweeper = {
-    /** 手动触发一次完整 8 方位扫掠（诊断用） */
-    sweepAll: function () {
-      if (!ready()) return 'not-ready';
-      var before = gw().renderer.info.programs.length;
-      for (var i = 0; i < DIRS; i++) sweepOne();
-      return { newPrograms: gw().renderer.info.programs.length - before, lastRenderMs: Math.round(st.lastRenderMs) };
+  function cancel(mesh) {
+    nearby.delete(mesh);
+    batches.delete(mesh);
+    if (mesh.material && !Array.isArray(mesh.material)) {
+      const props = win.gameWorld?.renderer?.properties;
+      if (props?.has?.(mesh.material)) programs.delete(props.get(mesh.material).currentProgram);
+    }
+  }
+  function clear() {
+    if (wake) clearTimeout(wake);
+    if (raf) cancelAnimationFrame(raf);
+    wake = raf = 0;
+    programs.clear(); batches.clear(); nearby.clear(); extraBytes = 0;
+    if (common) for (const mat of common) { mat.map.dispose(); mat.dispose(); }
+    common = null;
+  }
+  win.PreloadSweeper = {
+    enqueue(im) { if (im) { batches.add(im); request(); } },
+    cancel, clear, warmOne, collectMaterial, consider,
+    sweepAll() {
+      const group = win.gameWorld?.scene?.getObjectByName('__geometryBatchRoot__');
+      for (const m of group?.children || []) batches.add(m);
+      request();
+      return { queued: batches.size };
     },
-    stats: function () {
-      return { active: st.active, dir: st.dir, cleanRounds: st.cleanRounds, lastRenderMs: Math.round(st.lastRenderMs), moveSkips: st.moveSkips || 0 };
-    },
+    stats: () => ({ ...stats, active: !!(raf || wake), batches: batches.size, programs: programs.size, nearby: nearby.size, extraBytes })
   };
-})();
+})(window);

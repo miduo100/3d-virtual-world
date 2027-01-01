@@ -116,7 +116,11 @@
   window.addEventListener('message', function (ev) {
     var d = ev.data;
     if (!d || typeof d !== 'object' || d.__genesis !== 1) return;
-    if (d.kind === 'rpc-result') {
+    if (d.kind === 'locale') {
+      if (!embedded || ev.source !== window.parent || !['en-US','zh-CN'].includes(d.locale)) return;
+      context.locale = d.locale;
+      emit('locale', d.locale);
+    } else if (d.kind === 'rpc-result') {
       var p = _pending[d.id];
       if (!p) return;
       delete _pending[d.id];
@@ -178,6 +182,7 @@
   // ==================== 状态 ====================
 
   var context = {
+    locale: /^en\b/i.test(window.navigator?.language || '') ? 'en-US' : 'zh-CN',
     scene: null, world: null, authMode: 'none', isGuest: false,
     user: null, character: null, arrival: null, standalone: true
   };
@@ -192,6 +197,7 @@
   function applyContext(ctx) {
     if (!ctx || typeof ctx !== 'object') return context;
     context = {
+      locale: ['en-US','zh-CN'].includes(ctx.locale) ? ctx.locale : context.locale,
       scene: ctx.scene || null,
       world: ctx.world || null,
       authMode: ctx.authMode || (ctx.scene && ctx.scene.authMode) || 'none',
