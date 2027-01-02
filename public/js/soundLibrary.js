@@ -210,7 +210,8 @@
       if (sel) {
         sel.innerHTML = state.templates.length
           ? state.templates.map(function (t) {
-              return '<option value="' + esc(t.id) + '">' + esc(t.name || tr('adminSound.unnamedTpl', '(未命名)')) + '</option>';
+              return '<option value="' + esc(t.id) + '" data-pt-kind="character" data-pt-source="' + esc(t.name) + '">' +
+                esc(PlayerText.content('character',t.name) || tr('adminSound.unnamedTpl', '(未命名)')) + '</option>';
             }).join('')
           : '<option value="">' + esc(tr('adminSound.noTemplates', '（没有角色模板）')) + '</option>';
         if (state.templates.length) {

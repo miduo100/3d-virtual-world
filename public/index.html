@@ -6,11 +6,14 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
+  <script src="/js/federationTravel.js?v=20270102-home13" referrerpolicy="no-referrer"></script>
+  <!-- 首屏就读取玩家偏好与浏览器语言。语言包加载与世界启动并行。 -->
+  <script src="i18n/i18n.js?v=20270101-l10n1"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="css/worldCustomNpcs.css?v=2">
   <link rel="stylesheet" href="css/worldInteractions.css?v=20261231d">
   <link rel="stylesheet" href="css/ui-button-theme.css?v=20261231b">
-  <link rel="stylesheet" href="css/controlsGuide.css?v=20270101">
+  <link rel="stylesheet" href="css/controlsGuide.css?v=20270101-locale">
   <link rel="alternate" type="text/plain" href="/llms.txt" title="Genesis AI · MCP">
   <link rel="alternate" type="application/json" href="/.well-known/virtual-world-agent.json" title="Agent discovery">
   <!-- 实验开关（都不带参数时零开销）：?stall=1 卡顿探针 / ?prewarm=1 预热闸门原型 -->
@@ -1254,16 +1257,32 @@
       .pm-scroll { max-height: 56vh; }
       #portals-list, #scenes-portal-list { grid-template-columns: minmax(0, 1fr) !important; }
     }
+
+    #pet-upload-overlay .pet-profile { display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px 14px; align-items:center; margin:12px 0; padding:12px; background:rgba(61,220,151,.045); border:1px solid rgba(61,220,151,.16); border-radius:10px; font-size:12px; color:#c8ddd4; }
+    .pet-profile input[type=checkbox] { accent-color:#34e39b; vertical-align:middle; }
+    .pet-profile input:not([type=checkbox]), .pet-profile textarea { width:100%; min-width:0; border:1px solid #30483c; border-radius:7px; background:#0a110e; padding:8px 10px; font:inherit; line-height:1.4; color:#eaf7f0; resize:vertical; outline-color:#34e39b; }
+    .pet-profile textarea:disabled { opacity:.45; }
+    .pet-profile p, #pet-up-auto-row { grid-column:1/-1; line-height:1.55; }
+    .pet-profile p { color:#97b4a7; font-size:11.5px; }
+    #pet-up-auto-row { cursor:pointer; }
+    #pet-up-submit:disabled { opacity:.55; cursor:default; }
+    #pet-upload-overlay h3, #pet-up-back { flex-shrink:0; }
+    .pet-name-message { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px; }
+    .pet-name-message label { display:block; margin-bottom:4px; color:#a8c2b6 !important; }
+    @media (max-width:560px) {
+      #pet-upload-overlay .pet-profile, .pet-name-message { grid-template-columns:1fr; }
+      #pet-up-review { line-height:1.5; }
+    }
 </style>
 </head>
 <body class="ui-config-pending">
   <canvas id="canvas"></canvas>
   <!-- 首屏加载遮罩「光之门户」：CSS/DOM 全部由该模块自注入（本文件已超 500 行，不在此加代码）。
        位置必须在旧 #loadingScreen 之前解析，首帧才直接是门户、不闪黑屏。 -->
-  <script src="js/loadingMask.js?v=7"></script>
+  <script src="js/loadingMask.js?v=8"></script>
   <!-- 操作指南延后显示闸门：解析期先把 #controls-hint 藏起来，等世界真有内容再显示
        （免遮档刷新时指南会压在一片空背景上，观感像"卡死"）。零侵入，只注入一条 CSS。 -->
-  <script src="js/controlsHintGate.js?v=20270101"></script>
+  <script src="js/controlsHintGate.js?v=20270101-locale"></script>
   <!-- 指南独立于 HUD，窄屏下方向键和世界按钮不会挡住滚动区。 -->
   <div id="controls-hint" role="dialog" aria-labelledby="guide-title">
     <header class="guide-header">
@@ -1316,7 +1335,10 @@
       </nav>
     </div>
     <footer class="guide-footer">
-      <button type="button" id="close-controls-hint" data-i18n="world.startGame">知道了</button>
+      <div class="guide-actions">
+        <button type="button" id="guide-language"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span lang="en-US">English</span></button>
+        <button type="button" id="close-controls-hint" data-i18n="world.startGame">知道了</button>
+      </div>
       <a href="/agents/" target="_blank" rel="noopener" data-pt="让你的 AI 走进这个世界">让你的 AI 走进这个世界</a>
       <!-- SITE_FILINGS -->
     </footer>
@@ -1567,13 +1589,13 @@
               <h2 class="pf-t0" data-i18n="world.characterTemplate">角色模板</h2>
               <p class="pf-t0" data-i18n="world.pfTplSub">点击后会提示刷新页面以应用</p>
               <h2 class="pf-t1" data-i18n="world.basicInfo">基本资料</h2>
-              <p class="pf-t1" data-i18n="world.pfBasicSub">这些信息会展示给同一个世界的其他玩家</p>
+              <p class="pf-t1" data-i18n="world.pfBasicSub">跨世界展示昵称和简介，真实姓名留在家园</p>
               <h2 class="pf-t2" data-i18n="world.pfNavAccount">账号信息</h2>
-              <p class="pf-t2" data-i18n="world.pfAccountSub">邮箱与账号标识，仅自己可见</p>
+              <p class="pf-t2" data-i18n="world.pfAccountSub">请在家园管理账号信息</p>
               <h2 class="pf-t3" data-i18n="world.pfMyPets">我的宠物</h2>
               <p class="pf-t3" data-i18n="world.pfMyPetsSub">审核通过后会出现在世界里（照片先上线，模型建好后升级成 3D）</p>
             </div>
-            <button type="button" id="save-profile-btn" class="pf-save is-hidden">
+            <button type="button" id="save-profile-btn" class="pf-save is-hidden" disabled>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
               <i class="pf-spin"></i>
               <span id="pf-save-label" data-i18n="world.pfSave">保存</span>
@@ -1599,6 +1621,7 @@
 
               <!-- 页 1 · 基本资料 -->
               <section class="pf-page" data-page="1">
+                <div id="pf-home-policy" aria-live="polite" hidden></div>
                 <div class="pf-fld">
                   <label for="profile-nickname" data-i18n="world.nickname">昵称</label>
                   <input type="text" id="profile-nickname" maxlength="20" data-i18n-placeholder="world.nicknamePlaceholder" placeholder="请输入您的昵称">
@@ -1619,7 +1642,7 @@
                 <div class="pf-fld">
                   <label for="profile-email" class="pf-inline" data-i18n="world.email">邮箱</label>
                   <input type="email" id="profile-email" data-i18n-placeholder="world.emailPlaceholder" placeholder="your@email.com">
-                  <div class="pf-hint" data-i18n="world.pfEmailHint">用于找回账号，仅自己可见</div>
+                  <div class="pf-hint" data-i18n="world.pfEmailHint">用于找回账号和跨世界匹配账号</div>
                 </div>
                 <dl class="pf-kv">
                   <div>
@@ -1908,11 +1931,10 @@
     </div>
   </div>
 
-  <!-- Three.js 核心库 - 本地加载 -->
-  <script src="i18n/i18n.js?v=3"></script>
   <script src="i18n/adminLocale.js?v=1"></script>
-  <script src="i18n/content.js?v=2"></script>
-  <script src="i18n/player.js?v=20270101guide2"></script>
+  <script src="i18n/content.js?v=20270101-entry"></script>
+  <script src="i18n/player.js?v=20270101-l10n1"></script>
+  <script src="i18n/worldLocale.js?v=2"></script>
   <script src="js/portalLocale.js?v=2"></script>
   <!-- WebGL2 能力检测与友好降级（r163 起不再支持 WebGL1，旧设备全屏提示；须先于 three 加载以便 window.stop 省流量） -->
   <script src="js/webgl2Guard.js?v=186"></script>
@@ -1932,8 +1954,8 @@
   <!-- 资产地址协议修正（只做 http:// → https:// 的前缀替换，规避 Mixed Content） -->
   <script src="js/assetProtocolFix.js?v=1"></script>
   <!-- 登录过期弹窗（token 失效时页面内重登，api.js 自动重试原请求） -->
-  <script src="js/authPrompt.js?v=5"></script>
-  <script src="js/api.js?v=3"></script>
+  <script src="js/authPrompt.js?v=20270101-travel1"></script>
+  <script src="js/api.js?v=20270101-travel1"></script>
   <script src="js/geometryTemplates.js"></script>
   <script src="js/geometryRenderer.js?v=4"></script>
   <script src="js/modelCacheDB.js"></script>
@@ -1983,7 +2005,7 @@
   <script src="js/worldPrecipitation.js?v=1"></script>
   <script src="js/saberVisual.js?v=1"></script>
   <script src="js/saberFX.js?v=1"></script>
-  <script src="js/world.js?v=59"></script>
+  <script src="js/world.js?v=20270101-travel3"></script>
   <!-- 【2026-11-13】世界 NPC 动作：从外部接管 _bakeSkinsToStatic，角色不再被去蒙皮并播 Idle。
        不改 world.js；删本行 + js/npcAnimator.js 即可完全回退。 -->
   <script src="js/npcAnimator.js?v=8"></script>
@@ -2023,13 +2045,13 @@
   <script src="js/galleryRenderer.js?v=1"></script>
   <script src="js/debug_controls.js"></script>
   
-  <script src="js/player.js?v=40"></script><!-- v32：游客放行加后台总开关 allow_guest_teleport 门闩；v31：游客放行所有传送门（local 前端瞬移 / remote 直跳目标主页 / scene·广告位放行）；v29：前进键上拉加速（dpad.sprint ×3）；v28：修复第一人称视角拽回+双指滑屏吸收；v27：十字方向键按钮语义 -->
+  <script src="js/player.js?v=20270101-travel3"></script><!-- v32：游客放行加后台总开关 allow_guest_teleport 门闩；v31：游客放行所有传送门（local 前端瞬移 / remote 直跳目标主页 / scene·广告位放行）；v29：前进键上拉加速（dpad.sprint ×3）；v28：修复第一人称视角拽回+双指滑屏吸收；v27：十字方向键按钮语义 -->
   <script src="js/voice.js?v=3"></script>
   <script src="js/websocket.js?v=16"></script>
   <script src="js/wsPresenceGuard.js?v=1"></script>
   <script src="js/agentPositionSmoother.js?v=4"></script>
   <script src="js/ui.js?v=2"></script>
-  <script src="js/portalManager.js?v=10"></script><!-- v9：面板「传送/坐标传送」按后台 allow_guest_teleport 开关放行游客 -->
+  <script src="js/portalManager.js?v=20270101-travel3"></script><!-- v9：面板「传送/坐标传送」按后台 allow_guest_teleport 开关放行游客 -->
   <script src="js/mobileDpad.js?v=20261231b"></script>
   <script src="js/mobileControls.js?v=20261231b"></script>
   <script src="js/buildingCopyLoader.js?v=1"></script>
@@ -2048,7 +2070,7 @@
   <script src="js/adminModelLightingPanel.js?v=15"></script>
   <script src="js/soundFederation.js?v=2"></script>
   <script src="js/fedTemplateArrival.js?v=2"></script>
-  <script src="js/federationUI.js?v=20261231b"></script><!-- v7：修复联邦面板传送落地原点（playerPosition 改读 window.player；无门传送 position 传 null 走出生点模式） -->
+  <script src="js/federationUI.js?v=20270101-travel3"></script><!-- v7：修复联邦面板传送落地原点（playerPosition 改读 window.player；无门传送 position 传 null 走出生点模式） -->
 
   <script src="js/audioSynth.js?v=2"></script>
   <script src="js/genesisSounds.js?v=1"></script>
@@ -2060,11 +2082,11 @@
   <script src="js/soundAmbience.js?v=7"></script>
   <script src="js/soundMusicRuntime.js?v=1"></script><!-- 进世界自动播放的背景音 -->
   <script src="js/skillManager.js"></script>
-  <script src="js/skillHUD.js?v=20261231b"></script>
+  <script src="js/skillHUD.js?v=20270101-l10n1"></script>
   <script src="js/chatBubbles.js?v=5"></script>
   <script src="js/nearbyChat.js?v=7"></script>
   <script src="js/worldFeedPanel.js?v=2"></script><!-- 左侧半隐藏「世界动态」字幕：静止 6 行无框，悬停显形可滚 20 条 -->
-  <script src="js/worldInteractions.js?v=20261231d"></script><!-- 玩法面板、任务追踪和 F 键交互 -->
+  <script src="js/worldInteractions.js?v=20270102-home12"></script><!-- 玩法面板、任务追踪和 F 键交互 -->
   <script src="js/worldDoors.js?v=4"></script><!-- 🚪 门的开关（按 E 开门/关门，状态持久化 + 附近玩家同步） -->
   <script src="js/npcStudio/people.js?v=1"></script>
   <script src="js/npcStudio/bot.js?v=1"></script>
@@ -2081,77 +2103,19 @@
       if (document.body) document.body.classList.remove('ui-config-pending');
     }, 3000);
   </script>
-  <script src="js/main.js?v=22"></script><!-- v13：启动读取后台 allow_guest_teleport 开关存入 GAME_STATE； v10：federatedInventoryApiUrl 语义注释（上一跳签发世界，非家园世界）；v9：联邦角色「引用式」到达（templateRef → 回源拉取）＋联邦到达时跳过本地模板 API 覆盖；v8：force-refresh（落地坐标逻辑此前因 main.js 未部署而未生效）；v7：跨世界落地坐标（读 sessionStorage.teleportArrival 覆盖出生点）；v6：addPortal 透传目标世界；v5：触摸转向移交 mobileControls；v4：初始化改在 DOMContentLoaded -->
+  <script src="js/homeProfile.js?v=20270102-profile10"></script>
+  <script src="js/main.js?v=20270102-bag11"></script>
   <script src="js/sceneHostOverlay.js?v=2"></script><!-- AI 场景门：主世界点门 页内覆盖进场景（退出回原位） -->
   <script src="js/worldGroundSync.js"></script>
   <script src="js/worldRealtimeObjects.js?v=3"></script><!-- 🔨 MCP 搭建：WS WORLD_OBJECTS_CHANGED 防抖重拉（旁路，不改 world.js） -->
-  <script src="js/worldPickups.js?v=2"></script><!-- 📍 主世界定时发放拾取物（光柱渲染 + 走近自动拾取；旁路，不改 world.js） -->
+  <script src="js/worldPickups.js?v=20270102-home12"></script><!-- 📍 主世界定时发放拾取物（光柱渲染 + 走近自动拾取；旁路，不改 world.js） -->
   <!-- MCP 搭建工具只对当前世界页已验证的管理员开放 -->
   <script src="js/editorTakePoint.js?v=4"></script>
   <script src="js/worldViewBeacon.js?v=4"></script>
   <script src="js/worldViewShot.js?v=5"></script>
-  <script src="js/petCenter.js?v=9"></script><!-- 🐾 公共宠物空间：个人中心「我的宠物」+ 上传表单 + 后台微信二维码弹层（v6） -->
-  <script src="js/worldPets.js?v=20"></script><!-- 🐾 公共宠物空间：主世界宠物渲染 + 行为阶段轮播（旁路，不改 world.js；v13 模型多段动画：快走 Run / 慢走 Walk / 待机 Idle / 停下随机变体 Lounge·Lie down·Arch） -->
+  <script src="js/petMotion.js?v=1"></script>
+  <script src="js/petCenter.js?v=20270101-l10n1"></script><!-- 🐾 公共宠物空间：个人中心「我的宠物」+ 上传表单 + 后台微信二维码弹层（v6） -->
+  <script src="js/worldPets.js?v=20270101-l10n1"></script><!-- 🐾 公共宠物空间：主世界宠物渲染 + 行为阶段轮播（旁路，不改 world.js；v13 模型多段动画：快走 Run / 慢走 Walk / 待机 Idle / 停下随机变体 Lounge·Lie down·Arch） -->
   
-  <!-- 国际化语言初始化 -->
-  <script>
-    (async function() {
-      await window.i18n.init();
-      translatePage();
-      
-      // 注册语言切换回调
-      window.i18n.onLocaleChange(function() {
-        translatePage();
-      });
-
-      // 用户语言独立于站点默认值，切换成功后由 onLocaleChange 更新已打开的界面。
-      document.getElementById('btn-language').onclick = async function() {
-        const newLocale = window.i18n.getCurrentLocale() === 'zh-CN' ? 'en-US' : 'zh-CN';
-        if (!await window.i18n.setLocaleLocal(newLocale)) {
-          window.UI?.showNotification?.('🌐', newLocale === 'en-US' ? '英文语言包暂时不可用' : 'Chinese language pack unavailable');
-        }
-      };
-
-      /**
-       * 通用翻译函数 - 基于 data-i18n 属性自动翻译页面内容
-       * 同时处理一些特殊元素（如退出对话框的HTML消息、动态生成的内容等）
-       */
-      function translatePage() {
-        var i18n = window.i18n;
-        if (!i18n.initialized) return;
-        
-        // 1. 翻译 textContent（data-i18n）
-        document.querySelectorAll('[data-i18n]').forEach(function(el) {
-          var key = el.getAttribute('data-i18n');
-          var paramsStr = el.getAttribute('data-i18n-params');
-          if (paramsStr) {
-            try {
-              el.textContent = i18n.tp(key, JSON.parse(paramsStr));
-            } catch(e) {
-              el.textContent = i18n.t(key);
-            }
-          } else {
-            el.textContent = i18n.t(key);
-          }
-        });
-        
-        // 2. 翻译 placeholder（data-i18n-placeholder）
-        document.querySelectorAll('[data-i18n-placeholder]').forEach(function(el) {
-          el.placeholder = i18n.t(el.getAttribute('data-i18n-placeholder'));
-        });
-        
-        // 3. 翻译 title 属性（data-i18n-title）
-        document.querySelectorAll('[data-i18n-title]').forEach(function(el) {
-          el.title = i18n.t(el.getAttribute('data-i18n-title'));
-        });
-        
-        // 4. 语言切换按钮 title（不含在 data-i18n 中的特殊元素）
-        var langBtn = document.getElementById('btn-language');
-        if (langBtn) langBtn.title = i18n.getSwitchText();
-        
-        console.log('[i18n] 前端翻译已应用:', i18n.getCurrentLocale());
-      }
-    })();
-  </script>
 </body>
 </html>

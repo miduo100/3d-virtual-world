@@ -4,6 +4,9 @@ window.TranslationPanel = (() => {
   const kinds = {
     scene:['作品名','Works'], reward:['奖励','Rewards'], task:['任务','Tasks'],
     region:['区域','Regions'], interaction:['交互牌与广告牌','Interactions and signs'], character:['角色模板','Character templates'],
+    action:['动作','Actions'], weapon:['武器','Weapons'], pet:['宠物','Pets'],
+    rewardPool:['奖池与发放规则（后台）','Pools and distribution (admin)'],
+    rewardDetail:['兑换说明（持有者）','Redemption details (holders)'],
     intro:['世界介绍','World introduction']
   };
   const t = (cn,en) => window.i18n.getCurrentLocale() === 'en-US' ? en : cn;
@@ -185,7 +188,7 @@ window.TranslationPanel = (() => {
     cost:['默认关闭。开启后生成译文会将公开原文发送至所选模型，可能产生费用。按服务器日期限制每天的尝试次数，失败也计入。手工录入和玩家切换语言不调用模型。','Off by default. Generating a draft sends public text to the selected model and may incur charges. The daily cap includes failed attempts and resets at server midnight. Manual entry and language switches never call AI.'],
     provider:['已启用的对话服务','Enabled chat provider'],model:['模型名称（留空用服务默认值）','Model name (optional)'],limit:['每日请求上限','Daily request limit'],
     saveSettings:['保存翻译设置','Save settings'],library:['世界译名表','World glossary'],
-    libraryHelp:['同类内容按原文精确匹配，发布后公开显示。请勿填写私密信息。用“联邦与传送”编辑单扇门的译名和说明。','Each entry matches the exact text in one category and is public. Never include private data. Edit individual portal names and descriptions under Federation & Teleport.'],
+    libraryHelp:['同类内容按原文精确匹配。奖池和发放规则仅后台可见，兑换说明随背包物品显示，其余译文用于公开展示。请勿填入券码或隐私信息。批量补译请打开「MCP 管理中心 → 批量翻译」。单扇门的译名和说明在「联邦与传送」编辑。','Entries match exact text within a category. Pools and rules are admin-only. Redemption details appear with the inventory item. Other translations are public. Never include codes or private information. Use MCP center → Batch translation for missing entries and Federation & Teleport for individual portals.'],
     kind:['类别','Category'],source:['原文语言','Source language'],original:['原文','Original'],output:['另一种语言','Translation'],publish:['发布译文','Publish translation'],
     draft:['生成 AI 草稿','Generate AI draft'],reset:['新建条目','New entry'],search:['搜索原文或译文','Search originals or translations'],actions:['操作','Actions']
   };

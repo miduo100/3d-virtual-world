@@ -69,6 +69,8 @@ app.use(cors({
 }));
 // AI 作品接入：云存档上限 256KB，超过全局 100kb 的 JSON 上限 —— 仅对存档路由放宽（必须挂在全局 express.json 之前）
 app.use('/api/scene/saves', express.json({ limit: '512kb' }));
+// 传送证明上限 99 KB，封装后还包含 base64 和一次性密钥。
+app.use('/api/federation/v2/teleport/stage', express.json({ limit: '144kb' }));
 // 动作快照和双语 NPC 问答表单可能较大。由对应路由先鉴权，再按独立上限解析。
 const parseJson = express.json();
 app.use((req, res, next) => {

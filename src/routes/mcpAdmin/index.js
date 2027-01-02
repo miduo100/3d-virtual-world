@@ -3,10 +3,11 @@
 const express=require('express');
 const {randomBytes}=require('node:crypto');
 const {pool}=require('../../database/db');
-const {scopes,object,guard,hmac,identity,fault,reject,audit,schema}=require('./shared');
+const {scopes,object,guard,hmac,identity,fault,reject,audit,schema,canReviewPetsDirectly,moduleScopes}=require('./shared');
 const {invoke,statusTool,confirmTool,publicTool,available}=require('./approvals');
+const {petNotes,translationNotes}=require('./handoff');
 const build=require('./build');
-const version='1.3.0';
+const version='1.6.0';
 const tools=new Map();
 const common={
   name:'admin_connection',description:'检查所连接的创世站点、世界、服务版本及当前客户端的真实权限。',inputSchema:schema(),
@@ -14,12 +15,13 @@ const common={
     const visible=[...tools.values()].filter(t=>available(t,ctx));
     const buildTools=visible.filter(t=>t.building);
     return {worldId:ctx.worldId,worldName:ctx.worldName,port:ctx.port,version,client:ctx.tokenName,
-      scopes:ctx.scopes,canProposeChanges:available(confirmTool,ctx),canConfirmInChat:ctx.allowWrite,expiresAt:ctx.expiresAt,
+      scopes:moduleScopes(ctx.scopes),canReviewPetsDirectly:canReviewPetsDirectly(ctx),
+      canProposeChanges:available(confirmTool,ctx),canConfirmInChat:ctx.allowWrite,expiresAt:ctx.expiresAt,
       canBuild:buildTools.some(t=>t.write),buildToolCount:buildTools.length,toolCount:visible.length};
   }
 };
-for (const t of [common,statusTool,confirmTool,...require('./operations'),...require('./gameplay'),...require('./library'),
-  ...require('./catalog'),...require('./maintenance'),...require('./report'),...require('./studio'),...build.tools]) {
+for (const t of [common,statusTool,confirmTool,...require('./operations'),...require('./gameplay'),...require('./library'),...require('./pets'),
+  ...require('./catalog'),...require('./translations').tools,...require('./maintenance'),...require('./report'),...require('./studio'),...build.tools]) {
   if (tools.has(t.name) || (!t.scope && ![common,statusTool,confirmTool].includes(t)) ||
       (t.scope && !scopes.some(s=>s.id===t.scope)) || !t.run || (t.write && !t.preview && !t.building))
     throw new Error('Invalid MCP tool definition '+t.name);
@@ -86,8 +88,10 @@ const adminInstructions=[
   '不得替用户作决定。收到答复后，用原 id 和 confirmationCode 调用 admin_confirm_change，decision 选择 confirm 或 cancel。只有 approved 表示已执行。用 admin_request_status 查询并复查结果。'
 ].join('\n');
 function instructionsFor(auth) {
-  if (!auth.allowWrite) return intro+'\n当前授权仅限查询，不能提交或确认任何修改。';
-  return [intro,available(confirmTool,auth) && adminInstructions,
+  const pets=auth.scopes.includes('library') && petNotes(auth.allowWrite,canReviewPetsDirectly(auth));
+  const translation=auth.scopes.includes('system') && translationNotes(auth.allowWrite);
+  if (!auth.allowWrite) return [intro,'当前授权仅限查询，不能提交或确认任何修改。',pets,translation].filter(Boolean).join('\n');
+  return [intro,available(confirmTool,auth) && adminInstructions,pets,translation,
     auth.scopes.includes('world') && '玩家「玩法 (T)」任务用 admin_gameplay_places 查地点、admin_save_gameplay_task 保存、admin_list_gameplay_tasks 核对。默认草稿。有奖任务还需经济与发放权限。',
     auth.scopes.includes('economy') && '用 admin_list_reward_pools 查可用库存，admin_create_reward_pool 只创建空池。请管理员在后台导入兑换码，不在对话中收集券码。',
     auth.scopes.includes('build') && build.instructions]
@@ -115,6 +119,12 @@ async function call(params,auth) {
     }
     const value=await invoke(tool,args,auth,tools);
     if ((!tool.write && !tool.chatOnly) || value.status==='preview') await audit(pool,auth,tool.name,tool.write?'preview':'read');
+    if (tool.returnsImages) {
+      const {images,...metadata}=value;
+      const result=content(metadata);
+      result.content.push(...images);
+      return result;
+    }
     return content(value,value.status==='failed');
   } catch(e) {
     const issue=fault(e);
@@ -138,7 +148,7 @@ async function dispatch(msg,auth) {
       instructions:instructionsFor(auth)});
   }
   if (method==='ping') return ok({});
-  if (method==='tools/list') return ok({tools:[...tools.values()].filter(t=>available(t,auth)).map(publicTool)});
+  if (method==='tools/list') return ok({tools:[...tools.values()].filter(t=>available(t,auth)).map(t=>publicTool(t,auth))});
   if (method==='tools/call') return ok(await call(params,auth));
   if (method==='resources/list') return ok({resources:[]});
   if (method==='prompts/list') return ok({prompts:[]});

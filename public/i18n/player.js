@@ -210,6 +210,7 @@
     "请先注册/登录以使用个人资料功能": "Sign in or register to view your profile.",
     "加载个人资料失败": "Could not load your profile",
     "已选择:": "Selected:",
+    "武器": "Weapon",
     "请先注册/登录以使用物品栏功能": "Sign in or register to open your inventory.",
     "家园世界": "Home world",
     "源世界": "Origin",
@@ -259,6 +260,7 @@
     "已静音附近语音": "Nearby voice chat muted",
     "已开启附近语音": "Nearby voice chat on",
     "登录已过期": "Session expired",
+    "请重新登录": "Please sign in again.",
     "为了继续本次操作，请重新登录。登录后当前进度和位置不会丢失。": "Sign in again to continue. Your progress and position will be kept.",
     "账号": "Account",
     "密码": "Password",
@@ -358,6 +360,12 @@
     "请先粘贴兑换码": "Paste a code first.",
     "兑换失败": "Redemption failed",
     "兑换成功": "Code redeemed",
+    "缺少兑换码": "Enter a redemption code.",
+    "兑换码格式不正确": "Invalid redemption code format.",
+    "兑换码不存在": "Redemption code not found.",
+    "兑换码已过期": "This redemption code has expired.",
+    "兑换码已被领取": "This code has already been redeemed.",
+    "该兑换码已在你的背包中": "This code is already in your inventory.",
     "奖励": "Reward",
     "登录后可以拾取奖励": "Sign in to collect rewards.",
     "获得奖励": "Reward received",
@@ -410,6 +418,22 @@
     "二维码尚未上传": "QR code unavailable",
     "提交后等后台审核，通过就会出现在世界里": "Your pet will appear in the world after review.",
     "宠物名字": "Pet name",
+    "主人": "Owner",
+    "主人公开称呼": "Public owner nickname",
+    "留空则不公开主人": "Leave blank to keep the owner private",
+    "外貌": "Appearance",
+    "例如，橘白相间的小猫，尾巴有条纹（选填，最多 120 字）": "e.g. An orange and white kitten with a striped tail (optional, up to 120 characters)",
+    "宠物公开后，玩家和 AI 可以看到照片、名字、寄语、外貌和你填写的称呼。": "Once public, your pet’s photos, name, message, appearance and any owner nickname are visible to players and AI.",
+    "将正面缩略图发送给本站配置的 AI 服务生成外貌描述，生成后可编辑。": "Send the front thumbnail to this site’s AI service to generate an editable appearance description.",
+    "编辑资料": "Edit profile",
+    "保存资料": "Save profile",
+    "保存中…": "Saving…",
+    "资料已保存": "Profile saved",
+    "正在识别外貌…": "Describing appearance…",
+    "已生成外貌描述": "Appearance description generated",
+    "未能生成外貌描述，可稍后编辑。": "Could not generate a description. You can edit it later.",
+    "外貌最多 120 字": "Appearance must be 120 characters or fewer.",
+    "主人称呼最多 20 字": "Owner nickname must be 20 characters or fewer.",
     "最多 20 字，比如：豆豆": "Up to 20 characters, e.g. Coco",
     "寄语": "Message",
     "一句话，别人点开宠物时能看到（选填）": "Visible on your pet’s profile (optional)",
@@ -612,10 +636,19 @@
     "宠物名字必填": "Pet name is required.",
     "名字最多 20 字": "Use up to 20 characters for the name.",
     "寄语最多 60 字": "Use up to 60 characters for the message.",
+    "只允许 JPG/PNG/WebP 图片": "Choose a JPG, PNG or WebP image.",
+    "正图（front）必填": "A front photo is required.",
+    "至少需要 2 张照片（正图 + 任意其它角度 1 张）": "Upload a front photo and at least one other angle.",
+    "最多只能上传 5 只宠物": "You can add up to 5 pets.",
+    "最多同时有 2 只待审宠物，请等审核后再传": "You already have 2 pets awaiting review. Wait for a decision before uploading another.",
     "今天上传次数已达上限，请明天再来": "Daily upload limit reached. Try again tomorrow.",
     "宠物不存在": "Pet not found",
     "无权操作该宠物": "You cannot edit this pet.",
     "来自其它世界的宠物副本不能修改": "Edit this pet in its home world.",
+    "来自其它世界的宠物副本只能在个人中心「收起」": "Hide visiting pets in your profile.",
+    "本地宠物不能收起": "Local pets cannot be hidden.",
+    "收起失败": "Could not hide this pet.",
+    "互动失败": "Could not interact with this pet.",
     "名字必填且最多 20 字": "Enter a pet name of up to 20 characters.",
     "获取我的宠物失败": "Could not load pets.",
     "上传失败": "Upload failed",
@@ -679,6 +712,21 @@
     return '<span data-pt-kind="' + escape(kind) + '" data-pt-source="' + escape(value) + '">' +
       escape(content(kind, value)) + '</span>';
   }
+  // Keep the raw values on the spans so a language switch refreshes an open profile.
+  function templateInfoHtml(template) {
+    if (!template) return '';
+    const weapon = template.weapon_config?.weapon_name;
+    return labelHtml('已选择:') + ' ' + contentHtml('character', template.name, '未命名') +
+      (weapon ? ' · ' + labelHtml('武器') + ' ' + contentHtml('weapon', weapon) : '') +
+      (template.description ? '<br>' + contentHtml('character', template.description) : '');
+  }
+  function rewardDescHtml(item) {
+    const pair = item.reward_desc_i18n;
+    if (!pair?.translation || !item.reward_desc) return contentHtml('reward', item.reward_desc, '暂无描述');
+    const value = locale() === pair.sourceLocale ? item.reward_desc : pair.translation;
+    return '<span data-pt-source="' + escape(item.reward_desc) + '" data-pt-locale="' +
+      escape(pair.sourceLocale) + '" data-pt-translation="' + escape(pair.translation) + '">' + escape(value) + '</span>';
+  }
   function bind(el, key, attr = 'textContent') {
     if (!el) return;
     el.setAttribute(attr === 'textContent' ? 'data-pt' : 'data-pt-' + attr, key);
@@ -694,9 +742,11 @@
       }
     }
     for (const el of document.querySelectorAll('[data-pt-source]')) {
-      el.textContent = content(el.dataset.ptKind, el.dataset.ptSource);
+      const data = el.dataset;
+      el.textContent = data.ptTranslation ? (data.ptLocale === locale() ? data.ptSource : data.ptTranslation)
+        : content(data.ptKind, data.ptSource);
     }
   }
-  w.PlayerText = { t, locale, content, contentHtml, labelHtml, message, bind, refresh };
+  w.PlayerText = { t, locale, content, contentHtml, templateInfoHtml, rewardDescHtml, labelHtml, message, bind, refresh };
   w.addEventListener('genesis:locale', refresh);
 })(window);

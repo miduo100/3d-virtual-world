@@ -36,6 +36,8 @@ const transientSessionManager = require('../agentTransientSessionManager');
 const agentSessionManager = require('../agentSessionManager');
 const agentConfigService = require('../agentConfigService');
 const agentActionService = require('../agentActionService');
+const agentPets = require('../agentPetService');
+const permissionService = require('../agentPermissionService');
 const observationService = require('../agentObservationService');
 const presenceBridge = require('../agentPresenceBridge');
 const chatLogService = require('../chatLogService');
@@ -115,8 +117,8 @@ async function createSession(ip, opts = {}) {
 
   // presence 注入：**必须在任何 say / 移动之前**，否则 say 会被判 no_position
   const connectionId = uuidv4();
-  const prevPos = await agentSessionManager.getLatestPosition(agent.id, issued.jti);
-  const spawn = prevPos || (await agentSessionManager.getInitialSpawn());
+  // 每次新建远程 MCP 连接都会签发新的临时游客身份，不存在可继承的注册 Agent 位置。
+  const spawn = await agentSessionManager.getInitialSpawn();
   presenceBridge.onConnect(connectionId, agent, sessionRow, {}, spawn);
 
   const tier = tierService.resolveTier({ tier: agentSchema.AGENT_TIER_GUEST }, sessionRow);
@@ -200,7 +202,7 @@ function stats() {
   return { open: sessions.size, max: MAX_SESSIONS, idleTimeoutMs: IDLE_TIMEOUT_MS };
 }
 
-// ==================== 8 个工具对应的本地动作 ====================
+// ==================== MCP 工具对应的本地动作 ====================
 
 /** 服务端允许的 8 个动作（与 agentActionService 的分发表同口径；红线：不含 teleport / set_position） */
 const AGENT_ACTIONS = ['move', 'walk_to', 'follow', 'rotate', 'jump', 'say', 'interact', 'stop'];
@@ -230,6 +232,9 @@ async function discover(ctx) {
 
 /** 3. world_observe（灵魂工具） */
 async function observe(ctx, opts = {}) {
+  if (!permissionService.isScopeAllowed(ctx.agent, 'observe')) {
+    throw new BridgeError('scope_denied', '没有观察权限');
+  }
   const rate = tierService.checkActionRate(ctx.tier, ctx.agent.id, 'observe');
   if (!rate.ok) {
     throw new BridgeError('RATE_LIMITED', `观察过于频繁（${rate.limit}），请 ${rate.retryAfterMs} 毫秒后再试`);
@@ -243,14 +248,28 @@ async function observe(ctx, opts = {}) {
   return res;
 }
 
-/** 4~6. 动作类（say / walk_to / follow / stop），统一走 dispatch */
-async function action(ctx, payload) {
+async function petDetail(ctx, petId, includePhoto) {
+  if (!permissionService.isScopeAllowed(ctx.agent, 'observe')) {
+    throw new BridgeError('scope_denied', '没有观察权限');
+  }
+  const rate = tierService.checkActionRate(ctx.tier, ctx.agent.id, 'pet_detail');
+  if (!rate.ok) throw new BridgeError('rate_limited', `请 ${rate.retryAfterMs} 毫秒后再查看宠物详情`);
+  try {
+    return await agentPets.detail(ctx, petId, includePhoto === true);
+  } catch (err) {
+    const e = agentPets.toPublicError(err);
+    throw new BridgeError(e.code, e.message);
+  }
+}
+
+/** 动作类（say / walk_to / follow / stop / interact），统一走 dispatch */
+async function action(ctx, payload, reply = ctx.onReply) {
   const out = await agentActionService.dispatch({
     connectionId: ctx.connectionId,
     agent: ctx.agent,
     session: ctx.session,
     tier: ctx.tier,
-    reply: ctx.onReply
+    reply
   }, payload);
   if (out && out.rejected) {
     throw new BridgeError(out.code || 'ACTION_REJECTED', out.reason || '动作被拒绝', out);
@@ -258,12 +277,35 @@ async function action(ctx, payload) {
   return out;
 }
 
+// 移动目标不能用首次观察坐标判断到达。跟随服务接近后自动停止并发本次专属回执。
+async function walkToPet(ctx, petId, timeoutSeconds) {
+  const requestId = uuidv4();
+  const maxDurationMs = Number.isFinite(timeoutSeconds) ? Math.min(120, Math.max(1, timeoutSeconds)) * 1000 : 60000;
+  let timer;
+  try {
+    return await new Promise((resolve, reject) => {
+      // 同时覆盖目标查询卡住和任务回执丢失，允许跟随服务最后一次 100ms 采样。
+      timer = setTimeout(() => {
+        resolve({ reason: 'timeout' });
+        agentActionService.expirePetApproach(ctx.connectionId, requestId);
+      }, maxDurationMs + 500);
+      action(ctx, { action: 'walk_to', petId, maxDurationMs, requestId }, (type, data) => {
+        if (type === 'ACTION_COMPLETED' && data.requestId === requestId) resolve(data);
+      }).then(out => {
+        if (!out?.accepted) resolve({ reason: 'interrupted' });
+      }, reject);
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * 轮询等待"到达"：HTTP 模式没有 WS 的 ACTION_COMPLETED 推送，所以查 presence 里的实时位置。
  * 命中条件：水平距离 ≤ 1.5m（与服务端到达判定同量级）。
  */
-async function waitArrival(ctx, target, estMs) {
-  const budget = Math.min(estMs && estMs > 0 ? estMs + 8000 : 15000, MAX_WAIT_MS);
+async function waitArrival(ctx, target, budgetMs, requestId) {
+  const budget = Math.min(budgetMs > 0 ? budgetMs : 15000, MAX_WAIT_MS);
   const deadline = Date.now() + budget;
   while (Date.now() < deadline) {
     await sleep(POLL_INTERVAL_MS);
@@ -276,9 +318,9 @@ async function waitArrival(ctx, target, estMs) {
         return { arrived: true, position: p, waitedMs: budget - (deadline - Date.now()) };
       }
     }
-    // 服务端异步回执里若已出现完成信号，也提前返回
-    const hit = ctx.replies.find((r) => r.type === 'ACTION_COMPLETED');
-    if (hit) return { arrived: false, receipt: hit.payload, position: (presenceBridge.getEntry(ctx.connectionId) || {}).position };
+    // 连续走向不同地标时，上一段行程的回执不能提前终止本次等待。
+    const hit = ctx.replies.find(r => r.type === 'ACTION_COMPLETED' && r.payload?.requestId === requestId);
+    if (hit) return { arrived: hit.payload.reason === 'arrived', receipt: hit.payload, position: hit.payload.position || p };
   }
   const entry = presenceBridge.getEntry(ctx.connectionId);
   return { arrived: false, position: entry && entry.position, timedOut: true };
@@ -418,6 +460,8 @@ module.exports = {
   stats,
   discover,
   observe,
+  petDetail,
+  walkToPet,
   action,
   waitArrival,
   chatHistory,

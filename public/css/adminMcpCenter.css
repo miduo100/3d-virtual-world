@@ -112,6 +112,7 @@ html:has(#amc-panel[open]) { overflow:hidden }
 #amc-panel label, #amc-panel legend { font-size:13px; font-weight:500 }
 #amc-panel fieldset { border:none }
 #amc-panel .amc-fields { display:grid; grid-template-columns:2fr 1fr; gap:10px }
+#amc-panel .amc-area-position { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px }
 #amc-panel .amc-scopes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px 12px; margin-top:6px }
 #amc-panel .amc-scopes label, #amc-panel .amc-readonly { display:flex; align-items:center; gap:8px; cursor:pointer; min-height:28px }
 #amc-panel input[type=checkbox] { width:16px; height:16px; flex:none }
@@ -129,8 +130,9 @@ html:has(#amc-panel[open]) { overflow:hidden }
   #amc-panel, #amc-panel.amc-studio { width:100vw; height:100vh; height:100dvh; border:0; border-radius:0 }
   #amc-panel :is(header,nav) { padding-inline:14px }
   #amc-panel header { gap:4px; padding-block:14px 5px }
-  #amc-panel nav { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:0 5px; padding-inline:8px }
-  #amc-panel nav button { font-size:13px; padding:7px 0 }
+  #amc-panel nav { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:0 2px; padding-inline:8px }
+  #amc-panel nav button { grid-column:span 3; font-size:13px; padding:7px 0 }
+  #amc-panel nav button:nth-child(-n+3) { grid-column:span 4 }
   #amc-panel .amc-filter { gap:6px }
   #amc-panel .amc-filter button { padding-inline:8px }
   #amc-panel .amc-content { padding:14px 12px calc(16px + env(safe-area-inset-bottom)); gap:12px }

@@ -233,7 +233,14 @@
     return size + ' · ' + Number(p.model_anim_count || 0) + adminText(' 段动画映射', ' mapped clips');
   }
 
+  // 待审、驳回和隐藏的资料保留提交原文，避免同名的公开译文影响审核。
+  function publicProfile(p) {
+    return !p.hidden && (p.status === 'building' || p.status === 'ready');
+  }
+
   function petRow(p) {
+    const display = value => esc(publicProfile(p) ? PlayerText.content('pet', value) : value);
+    const message = display(p.message);
     const front = p.photos?.find(photo => photo.slot === 'front') || p.photos?.[0];
     const thumb = front?.thumb ? `<img src="${esc(front.thumb)}" alt="" loading="lazy">` : icon('paw');
     const origin = p.origin_world_name ? esc(p.origin_world_name) : adminLabel('本地', 'Local');
@@ -259,7 +266,7 @@
     return `<tr data-id="${esc(p.id)}">
       <td><button class="pet-cell" data-op="detail" title="${adminText('查看详情', 'View details')}">
         <span class="pet-thumb">${thumb}</span>
-        <span class="pet-bio"><strong>${esc(p.name)}</strong><small title="${esc(p.message)}">${esc(p.message) || adminLabel('暂无寄语', 'No message')}</small></span>
+        <span class="pet-bio"><strong>${display(p.name)}</strong><small title="${message}">${message || adminLabel('暂无寄语', 'No message')}</small></span>
       </button></td>
       <td><span class="pet-mobile-label">${adminLabel('上传者 / 来源', 'Uploader / origin')}</span>${esc(p.uploader_nickname || p.uploader_username || '—')}<small>${origin}</small></td>
       <td><span class="pet-mobile-label">${adminLabel('照片 / 模型', 'Photos / model')}</span>${Number(p.photo_count)}${adminText(' 张照片', ' photos')}<small>${modelSummary(p)}</small></td>
@@ -312,6 +319,7 @@
 
   function renderDetail(mask) {
     const p = state.detail;
+    const display = value => publicProfile(p) ? PlayerText.contentHtml('pet', value) : esc(value);
     const photos = p.photos || [];
     const big = photos[0];
     const isCopy = !!(p.origin_pet_id || p.origin_world_name);
@@ -355,18 +363,19 @@
       `<label>${axis.toUpperCase()}<input id="pt-pos-${axis}" value="${esc(p['pos_' + axis])}" inputmode="decimal"></label>`).join('');
     mask.innerHTML = `
       <div class="pt-head">
-        <h2 id="pt-title">${esc(p.name)}</h2>${statusBadge(p.status)}
+        <h2 id="pt-title">${display(p.name)}</h2>${statusBadge(p.status)}
         <button data-op="close" aria-label="${adminText('关闭', 'Close')}" autofocus>${icon('close')}</button>
       </div>
       <div class="pt-body">
         <section class="pt-media">
-          <div id="pt-big">${big ? `<img src="${esc(big.full)}" alt="${esc(p.name)}">` : icon('paw')}</div>
+          <div id="pt-big">${big ? `<img src="${esc(big.full)}" alt="" aria-labelledby="pt-title">` : icon('paw')}</div>
           <div id="pt-thumbs">${thumbs}</div>
           <div class="pt-stats">
             <button data-op="dlAll" ${photos.length ? '' : 'disabled'}>${adminLabel('下载全部照片', 'Download all photos')}</button>
             <small>${adminLabel('点赞', 'Likes')} ${esc(p.like_count)} · ${adminLabel('抚摸', 'Pats')} ${esc(p.pet_count)}</small>
           </div>
-          <p>${esc(p.message) || adminLabel('暂无寄语', 'No message')}</p>
+          <p>${p.message ? display(p.message) : adminLabel('暂无寄语', 'No message')}</p>
+          ${p.appearance ? `<p>${adminLabel('外貌', 'Appearance')} · ${display(p.appearance)}</p>` : ''}
           <small>${esc(p.uploader_nickname || p.uploader_username || '—')} · ${isCopy ? esc(p.origin_world_name) || adminLabel('外来副本', 'Remote copy') : adminLabel('本地', 'Local')} · ${esc(fmtTime(p.created_at))}</small>
         </section>
         <section class="pt-controls">

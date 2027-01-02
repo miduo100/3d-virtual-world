@@ -3,9 +3,12 @@
 const {randomUUID,randomBytes}=require('node:crypto');
 const express=require('express');
 const {pool}=require('../../database/db');
-const {scopes,audit,guard,object,hmac,identity,fault,transaction,reject,validate,uuid,schema}=require('./shared');
+const {scopes,audit,guard,object,hmac,identity,fault,transaction,reject,validate,uuid,schema,
+  petDirectScope,canReviewPetsDirectly,moduleScopes}=require('./shared');
 const {available}=require('./approvals');
 const {buildHandoff}=require('./handoff');
+const areaService=require('../../agent/agentAreaService');
+const translations=require('./translations');
 
 const catalog=t=>({name:t.name,description:t.description,scope:t.scope||'common',write:!!(t.write||t.chatOnly),building:!!t.building});
 function endpointFor(req) {
@@ -20,7 +23,7 @@ function endpointFor(req) {
 const issuance=schema({
   name:{type:'string',minLength:1,maxLength:80},
   scopes:{type:'array',minItems:1,maxItems:scopes.length,uniqueItems:true,items:{type:'string',enum:scopes.map(s=>s.id)}},
-  allowWrite:{type:'boolean'},expiresInDays:{type:'integer',minimum:1,maximum:365}
+  allowWrite:{type:'boolean'},allowPetReviewDirect:{type:'boolean'},expiresInDays:{type:'integer',minimum:1,maximum:365}
 },['name','scopes','allowWrite','expiresInDays']);
 
 function center(tools) {
@@ -50,7 +53,23 @@ function center(tools) {
         WHERE l.site=$1 AND l.admin_id=$2 ORDER BY l.id DESC LIMIT 80`,owner)
     ]);
     return {enabled:!!state.rows[0]?.enabled,worldId,worldName,port,endpoint:'/mcp/admin',scopes,
-      tools:Array.from(tools.values(),catalog),tokens:tokens.rows,logs:logs.rows};
+      tools:Array.from(tools.values(),catalog),tokens:tokens.rows.map(t=>({...t,
+        scopes:moduleScopes(t.scopes),allowPetReviewDirect:canReviewPetsDirectly(t)})),logs:logs.rows};
+  }));
+  router.get('/translation-coverage',api(async(req,auth)=>transaction(db=>
+    translations.scan({summaryOnly:true},{...auth,query:db.query.bind(db),scopes:['federation','library','economy']}),true)));
+  router.get('/areas',api(async()=>({...await areaService.readAreas(),maxAreas:areaService.MAX_AREAS})));
+  router.post('/areas',api(async({body},auth)=>{
+    const areas=areaService.normalizeAreas(body?.areas);
+    if (!areas || typeof body.revision!=='string' || !/^\d{1,10}$/.test(body.revision))
+      reject('请检查区域名称、介绍、坐标和半径');
+    await transaction(async db=>{
+      if (!await areaService.writeAreas(db,areas,body.revision))
+        reject('区域介绍已被修改，请刷新后重试','CONFLICT',409);
+      await audit(db,auth,'agent_area_descriptions','executed');
+    });
+    areaService.invalidate();
+    return {success:true};
   }));
   router.post('/settings',api(async({body},auth)=>{
     validate(schema({enabled:{type:'boolean'}},['enabled']),body);
@@ -64,7 +83,10 @@ function center(tools) {
     if (!object(req.body)) reject('请提供有效的授权参数');
     const input=quick ? {name:'我的 AI',scopes:scopes.map(s=>s.id),allowWrite:true,expiresInDays:30,...req.body} : req.body;
     validate(issuance,input);
-    const {name,scopes:granted,allowWrite,expiresInDays}=input;
+    const {name,scopes:granted,allowWrite,expiresInDays,allowPetReviewDirect=false}=input;
+    if (allowPetReviewDirect && (!allowWrite || !granted.includes('library')))
+      reject('直接审核宠物需要「资产、声音与角色」模块的修改权限');
+    const tokenScopes=allowPetReviewDirect ? [...granted,petDirectScope] : granted;
     if (!name.trim() || /[<>\x00-\x1f]/.test(name)) reject('请填写有效的客户端名称');
     return transaction(async db=>{
       if (quick) {
@@ -83,13 +105,13 @@ function center(tools) {
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now()+make_interval(days=>$9),'chat',
           CASE WHEN $10 THEN now()+interval '10 minutes' END)
         RETURNING expires_at AS "expiresAt",pair_until AS "pairUntil"`,
-      [tokenId,auth.site,auth.adminId,name.trim(),quick?'ai_'+tokenId.slice(0,8):token.slice(0,12),hmac(token),granted,allowWrite,expiresInDays,quick]);
+      [tokenId,auth.site,auth.adminId,name.trim(),quick?'ai_'+tokenId.slice(0,8):token.slice(0,12),hmac(token),tokenScopes,allowWrite,expiresInDays,quick]);
       await audit(db,{...auth,tokenId},'token',quick?'pairing':'created');
       if (!quick) return {token,id:tokenId};
       const endpoint=endpointFor(req);
       const ctx={mode:'chat',scopes:granted,allowWrite};
       const text=buildHandoff({endpoint:endpoint+'?pair='+secret,worldId:auth.worldId,worldName:auth.worldName,
-        ...times,scopes:granted,allowWrite,tools:[...tools.values()].filter(t=>available(t,ctx)).map(catalog)});
+        ...times,scopes:granted,allowWrite,allowPetReviewDirect,tools:[...tools.values()].filter(t=>available(t,ctx)).map(catalog)});
       return {text,id:tokenId,endpoint,...times};
     });
   }

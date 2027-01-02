@@ -16,6 +16,7 @@ const multer = require('multer');
 const sharp = require('sharp');
 const { query } = require('../database/db');
 const petVisits = require('../services/petVisitService');
+const { reviewPet } = require('../services/petReviewService');
 const petSound = require('../services/petSoundProfile');
 const { getBehaviorState, ensureConfig, saveConfig, normalize } = require('../services/petBehaviorCycleService');
 
@@ -108,6 +109,7 @@ async function rowToJson(p) {
     id: p.id,
     name: p.name,
     message: p.message || null,
+    appearance: p.appearance || null,
     status: p.status,
     reject_reason: p.reject_reason || null,
     photos: mapPhotos(photos),
@@ -276,66 +278,23 @@ router.get('/:id', async (req, res) => {
 });
 
 // =====================================================================
-// POST /:id/approve —— 通过 → building（分配坐标，立刻照片态进世界）
+// POST /:id/approve → 照片态进世界；/:id/reject → 驳回（原因必填）
 // =====================================================================
-router.post('/:id/approve', async (req, res) => {
-  try {
-    const pet = await getPet(req.params.id);
-    if (!pet) return res.status(404).json({ success: false, error: '宠物不存在' });
-    let { pos_x, pos_y, pos_z } = pet;
-    if (pos_x == null || pos_z == null) {
-      const alloc = await allocPos();
-      pos_x = alloc.x; pos_z = alloc.z; pos_y = alloc.y;
+function reviewHandler(decision) {
+  return async (req, res) => {
+    try {
+      const pet = await reviewPet({
+        query, petId: req.params.id, decision, reason: req.body?.reason, adminId: req.adminUser?.id ?? null
+      });
+      if (!pet) return res.status(404).json({ success: false, error: '宠物不存在或已变更，请刷新列表' });
+      res.json(decision === 'approve' ? { success: true, pet } : { success: true });
+    } catch (e) {
+      res.status(e.status === 400 ? 400 : 500).json({ success: false, error: e.message });
     }
-    if (pos_y == null) pos_y = 0; // 坐标统一 XYZ；y=0 由客户端贴地逻辑覆盖
-    await query(
-      `UPDATE pet_profiles SET status='building', pos_x=$1, pos_z=$2, pos_y=$3, reject_reason=NULL,
-              reviewed_by=$4, reviewed_at=NOW(), updated_at=NOW() WHERE id=$5`,
-      [pos_x, pos_z, pos_y, req.adminUser ? req.adminUser.id : null, pet.id]
-    );
-    res.json({ success: true, pet: { id: pet.id, status: 'building', pos_x, pos_y, pos_z } });
-  } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
-  }
-});
-
-// 落点分配（世界出生点周边）
-async function allocPos() {
-  const sp = await require('../services/petBehaviorCycleService').getSpawnPoint();
-  const cx = sp.x, cz = sp.z;
-  const taken = await query('SELECT pos_x, pos_z FROM pet_profiles WHERE pos_x IS NOT NULL AND pos_z IS NOT NULL AND (origin_pet_id IS NULL OR id = ANY($1::uuid[]))', [petVisits.activeIds()]);
-  const pts = taken.rows.map(r => ({ x: r.pos_x, z: r.pos_z }));
-  for (let i = 0; i < 30; i++) {
-    const angle = Math.random() * Math.PI * 2;
-    const radius = 4 + Math.random() * 18;
-    const x = cx + Math.cos(angle) * radius;
-    const z = cz + Math.sin(angle) * radius;
-    if (!pts.some(p => Math.hypot(p.x - x, p.z - z) < 1.5)) {
-      return { x: Number(x.toFixed(2)), y: 0, z: Number(z.toFixed(2)) };
-    }
-  }
-  return { x: Number((cx + Math.random() * 4 - 2).toFixed(2)), y: 0, z: Number((cz + Math.random() * 4 - 2).toFixed(2)) };
+  };
 }
-
-// =====================================================================
-// POST /:id/reject —— 驳回（原因必填）
-// =====================================================================
-router.post('/:id/reject', async (req, res) => {
-  try {
-    const pet = await getPet(req.params.id);
-    if (!pet) return res.status(404).json({ success: false, error: '宠物不存在' });
-    const reason = String(req.body.reason || '').trim();
-    if (!reason) return res.status(400).json({ success: false, error: '驳回原因必填' });
-    if (reason.length > 200) return res.status(400).json({ success: false, error: '驳回原因最多 200 字' });
-    await query(
-      `UPDATE pet_profiles SET status='rejected', reject_reason=$1, reviewed_by=$2, reviewed_at=NOW(), updated_at=NOW() WHERE id=$3`,
-      [reason, req.adminUser ? req.adminUser.id : null, pet.id]
-    );
-    res.json({ success: true });
-  } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
-  }
-});
+router.post('/:id/approve', reviewHandler('approve'));
+router.post('/:id/reject', reviewHandler('reject'));
 
 // =====================================================================
 // POST /:id/model —— 上传/替换 GLB（检动画；无动画 400 不改状态）

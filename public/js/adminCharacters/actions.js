@@ -231,10 +231,11 @@ const RoleActions = (() => {
       host.append(sync);
     }
     host.append(node('p', 'rcm-hint', tr('可用 ' + list.length + ' 项。', list.length + ' available. ') + tip));
-    for (const { def, url, versions, sound } of list) {
+    for (const { def, name, url, versions, sound } of list) {
       const diff = direct(def.key) !== url;
       const suffix = versions > 1 ? tr(' · ' + versions + ' 个版本', ' · ' + versions + ' versions') : '';
-      const desc = (diff ? tr('未应用','Not applied') : tr('已应用','Applied')) + suffix + (sound ? ' 🔊' : '');
+      const status = (diff ? tr('未应用','Not applied') : tr('已应用','Applied')) + suffix + (sound ? ' 🔊' : '');
+      const desc = name ? PlayerText.content('action', name) + ' · ' + status : status;
       const { container, buttons } = row(label(def), desc, diff && lib.changed());
       if (url) buttons.append(playButton(url, def));
       if (!diff && url) buttons.append(fixButton(def.key, url));

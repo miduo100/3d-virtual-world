@@ -4,6 +4,8 @@
  */
 const express = require('express');
 const router = express.Router();
+const homeProfile = require('../services/homeProfile');
+const { safeError } = require('../services/federationTravel');
 const { v4: uuidv4 } = require('uuid');
 const jwt = require('jsonwebtoken');
 const { query } = require('../database/db');
@@ -75,11 +77,8 @@ router.get('/character/:characterId', optionalAuth, async (req, res) => {
 
     const character = charResult.rows[0];
 
-    // 隐私保护（审计 S2-08）：账号邮箱仅对角色属主返回
-    const viewerId = (req.user && req.user.userId) || null;
-    if (!viewerId || String(character.user_id) !== String(viewerId)) {
-      delete character.user_email;
-    }
+    res.set('Cache-Control', 'private, no-store');
+    const profilePolicy = await homeProfile.present(req, character);
 
     // Get appearance
     const appearanceResult = await query(
@@ -100,7 +99,7 @@ router.get('/character/:characterId', optionalAuth, async (req, res) => {
     );
 
     res.json({
-      character,
+      character, profilePolicy,
       appearance: appearanceResult.rows[0] || {},
       equipment: equipmentResult.rows,
       skills: skillsResult.rows,
@@ -182,45 +181,12 @@ router.post('/character/:characterId/position', async (req, res) => {
 router.put('/character/:characterId/profile', authenticateToken, async (req, res) => {
   try {
     const { characterId } = req.params;
-    const { name, realname, bio, email } = req.body;
-
-    if (!name || name.trim() === '') {
-      return res.status(400).json({ error: '昵称不能为空' });
-    }
-
-    // 安全修复：属主校验（此前 IDOR 可改任意角色资料）
     const owner = await checkCharacterOwner(req, res, characterId);
     if (!owner.ok) return;
-
-    // 先获取 character 关联的 user_id
-    const charResult = await query(
-      'SELECT user_id FROM characters WHERE id = $1',
-      [characterId]
-    );
-
-    if (charResult.rows.length === 0) {
-      return res.status(404).json({ error: 'Character not found' });
-    }
-
-    const userId = charResult.rows[0].user_id;
-
-    // 更新 characters 表
-    const updateResult = await query(
-      `UPDATE characters SET name = $1, realname = $2, bio = $3, updated_at = CURRENT_TIMESTAMP 
-       WHERE id = $4 RETURNING *`,
-      [name.trim(), realname || null, bio || null, characterId]
-    );
-
-    // 同时更新 users 表的 email
-    if (email !== undefined && email !== null) {
-      await query(
-        'UPDATE users SET email = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
-        [email.trim() || null, userId]
-      );
-    }
-
-    res.json({ success: true, character: updateResult.rows[0] });
+    res.set('Cache-Control', 'private, no-store');
+    res.json(await homeProfile.save(req, characterId));
   } catch (error) {
+    if (error.status) return safeError(res, error);
     console.error('[API] 更新个人资料失败:', error);
     res.status(500).json({ error: 'Failed to update profile' });
   }

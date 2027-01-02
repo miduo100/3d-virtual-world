@@ -34,6 +34,76 @@ function page({path = '/', storage = {}, languages = ['zh-Hans'], api = () => ({
 const player = {token: 'tokA', userId: 'A'};
 const saved = 'genesis.locale.player.A';
 
+// Run the synchronous part of loadingMask only. The test pack deliberately omits
+// world.load* so first paint and missing-key fallback use the same language.
+function mountMask({i, storage}) {
+  let click;
+  const picker = {addEventListener(name, handler) { if (name === 'click') click = handler; }};
+  const mask = {
+    style: {},
+    set innerHTML(html) {
+      this.labels = [...html.matchAll(/data-lm="(\w+)"/g)].map(([,lm]) => ({dataset: {lm}}));
+      this.buttons = [...html.matchAll(/<button [^>]*lang="([^"]+)"/g)].map(([,lang]) => ({
+        lang, closest() { return this; }, setAttribute(k, v) { this[k] = v; }
+      }));
+    },
+    querySelector(selector) { if (selector === '.lm-languages') return picker; },
+    querySelectorAll(selector) { return selector === '[data-lm]' ? this.labels : this.buttons; }
+  };
+  const document = {
+    readyState:'loading', documentElement:{}, head:{appendChild(){}}, body:{appendChild(){}},
+    getElementById() {}, addEventListener() {}, createElement(tag) { return tag === 'div' ? mask : {}; }
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../public/js/loadingMask.js'), 'utf8'), {
+    window:{i18n:i}, document, localStorage:{getItem:key => storage[key] ?? null}
+  });
+  const title = () => mask.labels.slice(0,2).map(node => node.textContent).join('');
+  const select = lang => click({target:mask.buttons.find(b => b.lang === lang)});
+  return {mask, document, title, select};
+}
+
+test('first paint follows the player before any pack loads, including missing labels and repeat visits', async () => {
+  const html = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+  assert.ok(html.indexOf('i18n/i18n.js') >= 0 && html.indexOf('i18n/i18n.js') < html.indexOf('js/loadingMask.js'));
+  assert.ok(html.indexOf('i18n/worldLocale.js') > 0 && html.indexOf('i18n/worldLocale.js') < html.indexOf('js/lib/three.min.js'));
+  const storage = {'genesis.locale.admin':'zh-CN'};
+  const guest = page({storage,languages:['en-GB','zh-CN']});
+  const {mask,document,title,select} = mountMask(guest);
+  assert.equal(guest.i.initialized, false);
+  assert.equal(document.documentElement.lang, 'en-US');
+  assert.equal(mask.labels.length, 4);
+  assert.equal(title(), 'Opening your world');
+  assert.equal(storage['genesis.locale.player'], undefined);
+  await select('zh-CN');
+  assert.equal(title(), '正在开启你的世界');
+  assert.equal(storage['genesis.locale.player'], 'zh-CN');
+  assert.equal(guest.calls.length, 0);
+  storage.genesis_entered_world = '1';
+  const again = mountMask(page({storage,languages:['en-US']}));
+  assert.equal(again.mask.style.display, 'none');
+  assert.equal(again.title(), '正在开启你的世界');
+});
+
+test('an early click survives a late account preference and leaves the admin language alone', async () => {
+  let reply;
+  const storage = {...player,'genesis.locale.admin':'zh-CN',[saved]:'zh-CN'};
+  const loggedIn = page({storage,languages:['en-US'],api:(_,opts) => opts.method ? {} : new Promise(r => {reply = r;})});
+  const {title,select,mask} = mountMask(loggedIn);
+  assert.equal(title(), '正在开启你的世界');
+  const pending = select('en-US');
+  const startup = loggedIn.i.init();
+  assert.equal(title(), 'Opening your world');
+  await pending;
+  reply({language:'zh-CN'});
+  await startup;
+  await loggedIn.i._save;
+  assert.equal(title(), 'Opening your world');
+  assert.equal(mask.buttons.find(b => b['aria-pressed'] === 'true').lang, 'en-US');
+  assert.equal(storage['genesis.locale.admin'], 'zh-CN');
+  assert.equal(storage[saved], 'en-US');
+  assert.ok(loggedIn.calls.every(c => c.url === '/api/language-preferences/player'));
+});
+
 test('guest choice survives refresh, stays separate from admin and replaces repeated parameters', async () => {
   const {i, calls, storage} = page();
   await i.init();

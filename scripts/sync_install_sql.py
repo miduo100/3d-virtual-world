@@ -11,8 +11,9 @@ EXPORT = 'db_export.sql'
 HEADER = '-- Genesis install template / fresh databases only'
 BEGIN = '-- BEGIN GENERATED INSTALL MIGRATIONS'
 END = '-- END GENERATED INSTALL MIGRATIONS'
-ORDER = ('add_world_pickups', 'add_scene_reward_total_cap', '20261226_pets',
-         '20261230_pet_sound_profile', 'add_localization', 'add_mcp_admin',
+ORDER = ('add_federation_travel', 'add_federation_delivery',
+         'add_world_pickups', 'add_scene_reward_total_cap', '20261226_pets',
+         '20261230_pet_sound_profile', '20270101_pet_profiles', 'add_localization', 'add_mcp_admin',
          'add_monster_management', 'add_custom_npc_studio')
 PORTAL = 'add_portal_localization'
 RELEASE_MIGRATIONS = {n+'.sql' for n in (*ORDER, PORTAL)}
@@ -56,7 +57,13 @@ def migration_sql(root):
         require(not re.search(r'(?im)^\s*(BEGIN|COMMIT|ROLLBACK)\s*;',sql), path.name+' 含独立事务')
         sections.append('-- database/migrations/'+path.name+'\n'+sql)
     sections.append(SEQUENCES)
-    return '\n\n'.join(sections)
+    delta = '\n\n'.join(sections)
+    # 新装和升级共用这些迁移。漏掉任一张表都不能发布家园奖励功能。
+    for table in ('federation_arrivals', 'federation_home_sessions', 'federation_reward_outbox',
+                  'federation_reward_receipts', 'federation_legacy_bag_items', 'federation_activity_homes'):
+        require(re.search(r'(?im)^\s*CREATE TABLE IF NOT EXISTS\s+' + table + r'\s*\(', delta),
+                '家园奖励迁移缺少数据表 ' + table)
+    return delta
 
 def validate(sql):
     require(sql.startswith(HEADER+'\n'), '只允许从受维护的全新安装模板生成，禁止导出业务库')

@@ -8,10 +8,7 @@
  *
  * 本模块把「端点」提升为唯一维度：
  *   endpoint_key = host[:port][/path]   （忽略 http/https 协议；80/443 视为默认端口）
- * 写入一律走 upsertTrustedWorld：同一端点已有旧身份时**原地改绑**（world_id 换成新的），
- * 因此不会再产生第二条；同一 world_id 换了地址时清掉它原来的端点行。
- *
- * 注意：同端点「旧身份」不做归档（按产品决策：世界少、人工可随时删）。
+ * 管理员明确重新绑定时允许原地换身份。回拨和中心注册不能覆盖已有协议选择或公钥。
  */
 
 const { pool } = require('../database/db');
@@ -51,148 +48,119 @@ function stripTrailingSlash(url) {
   return String(url || '').trim().replace(/\/+$/, '');
 }
 
-/**
- * 同端点两种协议二选一：https 优先（避免把已升级的安全协议降级成 http）
- */
-function pickSecureUrl(a, b) {
-  const ua = stripTrailingSlash(a);
-  const ub = stripTrailingSlash(b);
-  if (!ua) return ub;
-  if (!ub) return ua;
-  if (/^https:/i.test(ua)) return ua;
-  if (/^https:/i.test(ub)) return ub;
-  return ua;
+// 双入口以本地握手的选择为准。自动握手、旧记录和反向登记沿用本站保存的地址。
+function entryProtocol(base, policy) {
+  if (policy === 'http' || policy === 'https') return policy;
+  return /^(https?):\/\//i.exec(String(base || '').trim())?.[1].toLowerCase() || 'auto';
+}
+
+// 入口由本地探测和管理策略决定，拒绝对方自报的额外域名、凭据或路径。
+function normalizeEntrypoints(base, raw) {
+  const policy = ['http', 'https'].includes(raw?.policy) ? raw.policy : 'auto';
+  const result = { http: null, https: null, policy };
+  const httpsOnly = entryProtocol(base, policy) === 'https';
+  for (const scheme of ['http', 'https']) {
+    if (!raw?.[scheme] || (scheme === 'http' && httpsOnly)) continue;
+    try {
+      const u = new URL(raw[scheme]);
+      if (u.protocol === scheme + ':' && !u.username && !u.password && !u.search && !u.hash &&
+          endpointKey(base) === endpointKey(u.href)) result[scheme] = stripTrailingSlash(u.href);
+    } catch { /* 旧库脏数据等待心跳重新验证 */ }
+  }
+  return result;
+}
+
+function sameIdentity(a, b) {
+  const key = s => String(s || '').trim().replace(/\r\n/g, '\n');
+  return !!a?.worldId && a.worldId === b?.worldId && !!key(a.publicKey) && key(a.publicKey) === key(b.publicKey);
 }
 
 /**
- * 写入一条受信任世界（幂等）。同一端点原地改绑。
- *
- * @param {object} data { worldId, worldName, worldUrl, publicKey, isCentral }
- * @param {object} [federationSystem] 传入则同步内存表（trustedWorlds）
- * @returns {Promise<{success:boolean, worldId?:string, endpointKey?:string, reboundFrom?:string|null, error?:string}>}
+ * 单一持久化入口。只有出站握手/重新绑定会传本地探测的 entrypoints。
+ * 自动注册和被动握手只更新对端名称等公开信息，不能覆盖本机策略。
  */
 async function upsertTrustedWorld(data, federationSystem) {
-  const worldId = String((data && data.worldId) || '').trim();
-  const worldUrl = stripTrailingSlash(data && data.worldUrl);
-  const publicKey = data && data.publicKey;
-  const worldName = String((data && data.worldName) || '').trim() || worldId;
-  const isCentral = data && data.isCentral === true;
-
-  if (!worldId || !worldUrl || !publicKey) {
+  const worldId = String(data?.worldId || '').trim();
+  const worldName = String(data?.worldName || '').trim() || worldId;
+  let worldUrl = stripTrailingSlash(data?.worldUrl);
+  const publicKey = data?.publicKey;
+  const key = endpointKey(worldUrl);
+  if (!worldId || !worldUrl || !publicKey || !key) {
     return { success: false, error: '世界信息不完整（worldId / worldUrl / publicKey 必填）' };
   }
-
-  const key = endpointKey(worldUrl);
-  if (!key) {
-    return { success: false, error: `无法解析世界URL: ${worldUrl}` };
+  try {
+    const base = new URL(worldUrl);
+    if (!/^https?:$/.test(base.protocol) || base.username || base.password || base.search || base.hash) throw new Error();
+  } catch {
+    return { success: false, error: '世界地址必须是有效的 HTTP 或 HTTPS 根地址' };
   }
 
   const client = await pool.connect();
   let reboundFrom = null;
+  let entrypoints = data.entrypoints || null;
   try {
     await client.query('BEGIN');
-
-    // A. 同一 world_id 换了地址：先清掉它挂在旧端点上的行
-    //    （否则下面 B 改写 world_id 时会撞 world_id 唯一约束）
-    await client.query(
-      `DELETE FROM trusted_worlds
-        WHERE world_id = $1
-          AND (endpoint_key IS DISTINCT FROM $2)`,
-      [worldId, key]
+    // 锁定端点与世界 ID，任何冲突均需重新检查身份，不能在并发插入失败后无条件覆盖。
+    const { rows } = await client.query(
+      `SELECT world_id, world_url, endpoint_key, public_key, is_central, entrypoints
+         FROM trusted_worlds WHERE endpoint_key=$1 OR world_id=$2 FOR UPDATE`,
+      [key, worldId]
     );
-
-    // B. 同一端点已有旧身份：原地改绑（只取最近一条，防止历史重复行被批量 UPDATE 撞唯一键）
-    const existing = await client.query(
-      `SELECT world_id, world_url FROM trusted_worlds
-        WHERE endpoint_key = $1
-        ORDER BY created_at DESC NULLS LAST
-        LIMIT 1`,
-      [key]
-    );
-
-    if (existing.rows.length > 0) {
-      const boundId = existing.rows[0].world_id;
-      const boundUrl = existing.rows[0].world_url;
-      const finalUrl = pickSecureUrl(worldUrl, boundUrl);
-
-      await client.query(
-        `UPDATE trusted_worlds
-            SET world_id = $1,
-                world_name = $2,
-                world_url = $3,
-                public_key = $4,
-                endpoint_key = $5,
-                is_central = $6,
-                enabled = true,
-                updated_at = NOW()
-          WHERE world_id = $7`,
-        [worldId, worldName, finalUrl, publicKey, key, isCentral, boundId]
-      );
-
-      if (boundId !== worldId) reboundFrom = boundId;
-    } else {
-      // C. 新端点：直接插入（并发下若撞 endpoint_key 唯一索引则回退到 B 的语义）
-      try {
-        await client.query(
-          `INSERT INTO trusted_worlds
-             (world_id, world_name, world_url, public_key, endpoint_key, is_central, created_at, enabled)
-           VALUES ($1, $2, $3, $4, $5, $6, NOW(), true)
-           ON CONFLICT (world_id) DO UPDATE
-             SET world_name = $2,
-                 world_url = $3,
-                 public_key = $4,
-                 endpoint_key = $5,
-                 is_central = $6,
-                 enabled = true,
-                 updated_at = NOW()`,
-          [worldId, worldName, worldUrl, publicKey, key, isCentral]
-        );
-      } catch (insertErr) {
-        if (insertErr && insertErr.code === '23505') {
-          // 并发写入同一端点：改为按端点改绑
-          const again = await client.query(
-            `SELECT world_id, world_url FROM trusted_worlds
-              WHERE endpoint_key = $1 ORDER BY created_at DESC NULLS LAST LIMIT 1`,
-            [key]
-          );
-          if (again.rows.length > 0) {
-            const boundId = again.rows[0].world_id;
-            await client.query(
-              `UPDATE trusted_worlds
-                  SET world_id = $1, world_name = $2, world_url = $3, public_key = $4,
-                      endpoint_key = $5, is_central = $6, enabled = true, updated_at = NOW()
-                WHERE world_id = $7`,
-              [worldId, worldName, pickSecureUrl(worldUrl, again.rows[0].world_url), publicKey, key, isCentral, boundId]
-            );
-            if (boundId !== worldId) reboundFrom = boundId;
-          }
-        } else {
-          throw insertErr;
-        }
+    if (rows.length > 1) throw new Error('目标端点存在重复信任记录，请先核对已有绑定');
+    const existing = rows[0];
+    if (existing) {
+      const same = sameIdentity({ worldId, publicKey }, { worldId: existing.world_id, publicKey: existing.public_key });
+      if (!same && (data.rebindFrom !== existing.world_id || existing.endpoint_key !== key)) {
+        throw new Error('受信任世界身份或公钥已变化，请核实并在后台重新绑定');
+      }
+      if (endpointKey(existing.world_url) !== key && data.manual !== true) {
+        throw new Error('受信任世界地址已变更，请管理员核实后用新地址重新握手');
+      }
+      if (existing.world_id !== worldId) reboundFrom = existing.world_id;
+      if (same && !entrypoints && endpointKey(existing.world_url) === key) {
+        worldUrl = existing.world_url;
+        entrypoints = existing.entrypoints;
       }
     }
-
+    if (entrypoints) entrypoints = normalizeEntrypoints(worldUrl, entrypoints);
+    const params = [worldId, worldName, worldUrl, publicKey, key,
+      data.isCentral === true || existing?.is_central === true, entrypoints];
+    if (existing) {
+      await client.query(
+        `UPDATE trusted_worlds SET world_id=$1, world_name=$2, world_url=$3, public_key=$4,
+             endpoint_key=$5, is_central=$6, entrypoints=$7, enabled=true, updated_at=NOW()
+           WHERE world_id=$8`,
+        [...params, existing.world_id]
+      );
+    } else {
+      await client.query(
+        `INSERT INTO trusted_worlds
+           (world_id, world_name, world_url, public_key, endpoint_key, is_central, entrypoints, enabled)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,true)`,
+        params
+      );
+    }
     await client.query('COMMIT');
   } catch (error) {
-    try { await client.query('ROLLBACK'); } catch (e) { /* ignore */ }
-    console.error('❌ [trustedWorldStore] 写入受信任世界失败:', error.message);
+    await client.query('ROLLBACK').catch(() => {});
     return { success: false, error: error.message };
   } finally {
     client.release();
   }
 
-  // 同步内存（不重启即可生效；旧身份从内存摘掉）
-  if (federationSystem && federationSystem.trustedWorlds) {
-    if (reboundFrom && reboundFrom !== worldId) {
+  if (federationSystem?.trustedWorlds) {
+    if (reboundFrom) {
       federationSystem.trustedWorlds.delete(reboundFrom);
+      federationSystem.worldStatus?.delete(reboundFrom);
     }
-    federationSystem.trustWorld(worldId, worldName, worldUrl, publicKey);
+    const current = federationSystem.trustedWorlds.get(worldId);
+    if (!data.entrypoints && current?.worldUrl === worldUrl && sameIdentity(current, { worldId, publicKey })) {
+      // 反向握手或中心重复注册只刷新名称，不能清空离线、身份冲突或正在核验的状态。
+      current.worldName = worldName;
+    } else {
+      federationSystem.trustWorld(worldId, worldName, worldUrl, publicKey, entrypoints);
+    }
   }
-
-  if (reboundFrom) {
-    console.log(`🔄 [联邦] 端点 ${key} 身份改绑: ${reboundFrom} → ${worldId}`);
-  }
-
   return { success: true, worldId, endpointKey: key, reboundFrom };
 }
 
@@ -229,8 +197,10 @@ async function backfillEndpointKeys() {
 
 module.exports = {
   endpointKey,
+  entryProtocol,
   stripTrailingSlash,
-  pickSecureUrl,
+  normalizeEntrypoints,
+  sameIdentity,
   upsertTrustedWorld,
   backfillEndpointKeys
 };

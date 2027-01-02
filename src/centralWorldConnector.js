@@ -7,7 +7,8 @@ const axios = require('axios');
 const { query } = require('./database/db');
 const { classifyUrlHost } = require('./services/worldReachabilityChecker');
 // 【2026-10-31】统一走端点存储层：同一地址（忽略 http/https）换身份时原地改绑
-const { upsertTrustedWorld } = require('./services/trustedWorldStore');
+const { upsertTrustedWorld, endpointKey, sameIdentity } = require('./services/trustedWorldStore');
+const { selectEntry } = require('./services/worldEntry');
 
 // 【2026-09-25】中心世界默认地址。原来这里是 `|| null`，而 routes/federation.js 的
 // /central-status 与 .env.production.example 都写着"不配置则默认连接 https://miduo100.com"，
@@ -29,8 +30,18 @@ class CentralWorldConnector {
   constructor(federationSystem) {
     this.federationSystem = federationSystem;
     // 默认连接到中心世界（部署后自动生效）
-    this.centralWorldUrl = process.env.CENTRAL_WORLD_URL || DEFAULT_CENTRAL_WORLD_URL;
+    this.centralWorldUrl = stripTrailingSlash(process.env.CENTRAL_WORLD_URL || DEFAULT_CENTRAL_WORLD_URL);
     this.autoCentralConnect = process.env.AUTO_CONNECT_CENTRAL !== 'false';
+  }
+
+  // 同一端点已有手动握手时，不因中心默认地址的协议不同而重新建信。
+  // 中心注册只发送公开配置，仍应遵守显式 HTTPS 限制，并禁止跨站重定向。
+  centralBase() {
+    const key = endpointKey(this.centralWorldUrl);
+    const world = [...this.federationSystem.trustedWorlds.values()].find(w => endpointKey(w.worldUrl) === key);
+    if (!world) return this.centralWorldUrl;
+    const protocol = /^http:/i.test(this.centralWorldUrl) ? 'http' : 'https';
+    return selectEntry(this.federationSystem, world, protocol).targetUrl;
   }
 
   /**
@@ -65,11 +76,19 @@ class CentralWorldConnector {
     try {
       // 检查是否已经连接过
       const existingResult = await query(
-        'SELECT * FROM trusted_worlds WHERE world_url = $1',
-        [this.centralWorldUrl]
+        'SELECT * FROM trusted_worlds WHERE enabled=true AND (endpoint_key=$1 OR world_url=$2)',
+        [endpointKey(this.centralWorldUrl), this.centralWorldUrl]
       );
 
       if (existingResult.rows.length > 0) {
+        if (existingResult.rows.length > 1) return { success: false, reason: 'duplicate_endpoint' };
+        const world = this.federationSystem.trustedWorlds.get(existingResult.rows[0].world_id);
+        if (!world) return { success: false, reason: 'trust_not_loaded' };
+        if (!world.entrypoints?.http && !world.entrypoints?.https) {
+          // 复用老记录启动时的探测，不能在结果出来前就按自报地址注册。
+          const checked = await this.federationSystem.checkWorldStatus(world.worldId);
+          if (!checked.success) return { success: false, reason: 'unreachable' };
+        }
         console.log('✅ 已经连接到中心世界:', this.centralWorldUrl);
         return { success: true, reason: 'already_connected' };
       }
@@ -79,30 +98,14 @@ class CentralWorldConnector {
       // 建立信任连接
       const result = await this.federationSystem.establishTrust(this.centralWorldUrl);
 
-      if (result.success) {
-        console.log('✅ 成功连接到中心世界！');
-        
-        // 保存到数据库
-        const worldInfo = this.federationSystem.trustedWorlds.get(result.worldId);
-        if (worldInfo) {
-          // 【2026-10-31】统一走端点存储层：同一 URL（忽略 http/https）换身份时原地改绑
-          const saveResult = await upsertTrustedWorld({
-            worldId: worldInfo.worldId,
-            worldName: worldInfo.worldName,
-            worldUrl: worldInfo.worldUrl,
-            publicKey: worldInfo.publicKey,
-            isCentral: true
-          }, this.federationSystem);
-          if (!saveResult.success) {
-            console.error('❌ 保存中心世界失败:', saveResult.error);
-          }
-        }
-
-        return { success: true, worldInfo };
-      } else {
+      if (!result.success) {
         console.error('❌ 连接中心世界失败:', result.error);
         return { success: false, error: result.error };
       }
+      const saved = await upsertTrustedWorld({ ...result, isCentral: true }, this.federationSystem);
+      if (!saved.success) return saved;
+      const worldInfo = this.federationSystem.trustedWorlds.get(result.worldId);
+      return { success: true, worldInfo, requiresApproval: !!result.requiresApproval };
 
     } catch (error) {
       console.error('❌ 自动连接中心世界时出错:', error);
@@ -114,6 +117,7 @@ class CentralWorldConnector {
    * 向中心世界注册自己
    */
   async registerToCentral() {
+    if (!this.autoCentralConnect) return { success: false, reason: 'disabled' };
     if (!this.centralWorldUrl) {
       return { success: false, reason: 'no_central_url' };
     }
@@ -140,12 +144,14 @@ class CentralWorldConnector {
       // 向中心世界发送注册请求
       // 注意：中心世界的register-client端点应该允许无认证注册
       const response = await axios.post(
-        `${this.centralWorldUrl}/api/federation/register-client`,
+        `${this.centralBase()}/api/federation/register-client`,
         {
           worldConfig: myWorldConfig,
           timestamp: Date.now()
         },
         {
+          maxRedirects: 0,
+          timeout: 10000,
           headers: {
             'Content-Type': 'application/json'
           }
@@ -175,7 +181,7 @@ class CentralWorldConnector {
     }
 
     try {
-      const response = await axios.get(`${this.centralWorldUrl}/api/federation/info`);
+      const response = await axios.get(`${this.centralBase()}/api/federation/info`, { maxRedirects: 0, timeout: 5000 });
       
       if (response.data.success) {
         return response.data.world;
@@ -198,8 +204,8 @@ class CentralWorldConnector {
 
     try {
       const result = await query(
-        'SELECT * FROM trusted_worlds WHERE world_url = $1 AND is_central = true',
-        [this.centralWorldUrl]
+        'SELECT * FROM trusted_worlds WHERE enabled=true AND (endpoint_key=$1 OR world_url=$2)',
+        [endpointKey(this.centralWorldUrl), this.centralWorldUrl]
       );
 
       if (result.rows.length > 0) {
@@ -208,7 +214,7 @@ class CentralWorldConnector {
         
         return {
           connected: true,
-          online: !!info,
+          online: sameIdentity(info, { worldId: result.rows[0].world_id, publicKey: result.rows[0].public_key }),
           worldInfo: result.rows[0]
         };
       }

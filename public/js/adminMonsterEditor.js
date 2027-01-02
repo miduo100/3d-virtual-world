@@ -284,13 +284,13 @@
     const points=Array.isArray(m?.patrol_path)?m.patrol_path:[];
     setPoints(copy?points.map(q=>({...q,x:q.x+p.x-m.spawn_position.x,z:q.z+p.z-m.spawn_position.z})):points);
     const sel=input('drop-pool');sel.add(new Option(t('不绑定奖池','No reward pool'),''));
-    if(m?.drop_pool_id)sel.add(new Option(m.pool_name||t('原奖池','Current pool'),m.drop_pool_id,true,true));
+    if(m?.drop_pool_id)sel.add(new Option(window.i18n.content('rewardPool',m.pool_name)||t('原奖池','Current pool'),m.drop_pool_id,true,true));
     sel.disabled=true;
     loadingPools=request('/api/inventory/pools').then(res=>{
       if(!sel.isConnected)return;
       for(const pool of res.pools||[]){
         let opt=Array.from(sel.options).find(o=>o.value===pool.id);
-        if(!opt){opt=new Option(pool.pool_name,pool.id);sel.add(opt)}
+        if(!opt){opt=new Option(window.i18n.content('rewardPool',pool.pool_name),pool.id);sel.add(opt)}
         opt.dataset.remaining=pool.available_codes??0;
       }
       update();

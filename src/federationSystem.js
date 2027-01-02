@@ -7,10 +7,11 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const axios = require('axios');
 const { query } = require('./database/db');
-// 协议自适应握手：http/https 都可达时优先 https；状态检查失败自动换协议重试
+// 握手偏好与可用入口分别记录。
 const { establishTrustByProbe, recheckWorldStatus } = require('./services/federationHandshakeClient');
 // 端点键（忽略 http/https）：后台据此识别「同一地址多条信任记录」
-const { endpointKey } = require('./services/trustedWorldStore');
+const { endpointKey, normalizeEntrypoints } = require('./services/trustedWorldStore');
+const { selectEntry } = require('./services/worldEntry');
 
 // 骨骼识别和规范化模块
 class BoneNormalization {
@@ -352,14 +353,21 @@ class FederationSystem {
   /**
    * 注册信任的其他世界
    */
-  trustWorld(worldId, worldName, worldUrl, publicKey) {
+  trustWorld(worldId, worldName, worldUrl, publicKey, entrypoints) {
+    const entries = normalizeEntrypoints(worldUrl, entrypoints);
     this.trustedWorlds.set(worldId, {
       worldId,
       worldName,
       worldUrl,
       publicKey,
+      entrypoints: entries,
       trustedAt: new Date()
     });
+    this.worldStatus.delete(worldId);
+    // 老库或被动握手没有本地探测结果，不阻塞启动或其他世界的握手。
+    if (!entries.http && !entries.https) {
+      this.checkWorldStatus(worldId).catch(err => console.warn('[联邦] 首次入口检查失败:', err.message));
+    }
     
     console.log(`✅ 已信任世界: ${worldName} (${worldId})`);
   }
@@ -372,6 +380,8 @@ class FederationSystem {
       worldId: world.worldId,
       worldName: world.worldName,
       worldUrl: world.worldUrl,
+      entrypoints: world.entrypoints,
+      protocols: this.worldStatus.get(world.worldId)?.protocols,
       // 【2026-10-31】端点键：后台按它识别「同一地址（忽略 http/https）多条记录」
       endpointKey: endpointKey(world.worldUrl) || world.worldUrl,
       // 状态检查时若发现对方自报的 worldId 与本地不同 → 建议后台点「重新绑定」
@@ -385,7 +395,7 @@ class FederationSystem {
    * @param {string} targetWorldId - 目标世界ID
    * @param {object} context - 传送上下文（位置、状态等）
    */
-  async generateTeleportToken(user, targetWorldId, context = {}) {
+  async generateTeleportToken(user, targetWorldId, context = {}, { legacyAccount = false, legacyView = null } = {}) {
     const targetWorld = this.trustedWorlds.get(targetWorldId);
     
     if (!targetWorld) {
@@ -398,7 +408,6 @@ class FederationSystem {
       userId: user.id,
       username: user.username,
       characterName: user.characterName || user.username, // 角色昵称（用户可能修改过），优先使用
-      realname: user.realname || null,                      // 真实姓名（基本资料）
       bio: user.bio || null,                                // 个性签名（基本资料）
       email: user.email,
       role: user.role,
@@ -432,12 +441,51 @@ class FederationSystem {
       nonce: crypto.randomBytes(16).toString('hex')
     };
 
+    // 旧客户端只能从地址栏读取签名。只携带匹配账号、落地和显示角色所需的数据。
+    if (legacyAccount) {
+      payload.scope = 'legacy-player';
+      payload.exp = payload.iat + 45;
+      payload.role = 'user';
+      delete payload.bio;
+      delete payload.avatar;
+      const cfg = context.characterConfig;
+      let characterConfig = null;
+      if (cfg) {
+        const ref = cfg.templateRef;
+        characterConfig = {
+          templateRef: ref ? { sourceWorldUrl: ref.sourceWorldUrl, templateId: ref.templateId } : null,
+          templateName: cfg.templateName, modelHeight: cfg.modelHeight, glbUrl: cfg.glbUrl,
+          sourceWorldUrl: cfg.sourceWorldUrl, sourceBonePlatform: cfg.sourceBonePlatform,
+          isSelfContainedBundle: cfg.isSelfContainedBundle
+        };
+        if (!ref) {
+          for (const key of ['animUrls', 'weaponConfig', 'boneMapConfig', 'weaponSocketConfig',
+            'calibrationConfig', 'animSounds', 'weaponSounds']) characterConfig[key] = cfg[key];
+        }
+      }
+      payload.context = {
+        position: payload.context.position, characterConfig,
+        petConfig: payload.context.petConfig, inventoryInfo: legacyView
+      };
+    }
+
     // 使用当前世界的私钥签名
-    const token = jwt.sign(payload, this.privateKey, { 
+    const sign = () => jwt.sign(payload, this.privateKey, {
       algorithm: 'RS256',
       issuer: this.worldId,
       audience: targetWorldId
     });
+    let token = sign();
+    if (legacyAccount && token.length > 7000) {
+      // 避免内联动画等超出旧站请求行上限，优先留下模板和模型。
+      const cfg = payload.context.characterConfig;
+      if (cfg) {
+        const { templateRef, glbUrl, templateName, modelHeight, sourceWorldUrl } = cfg;
+        payload.context.characterConfig = { templateRef, glbUrl, templateName, modelHeight, sourceWorldUrl };
+      }
+      token = sign();
+      if (token.length > 7000) throw new Error('旧版传送链接过长，请选择角色模板后重试');
+    }
 
     // 记录传送历史到数据库
     try {
@@ -445,7 +493,7 @@ class FederationSystem {
         `INSERT INTO teleport_history 
          (user_id, source_world_id, source_world_name, target_world_id, target_world_name, context, created_at)
          VALUES ($1, $2, $3, $4, $5, $6, NOW())`,
-        [user.id, this.worldId, this.worldName, targetWorldId, targetWorld.worldName, JSON.stringify(payload.context)]
+        [user.id, this.worldId, this.worldName, targetWorldId, targetWorld.worldName, JSON.stringify({ ...payload.context, inventoryInfo: null })]
       );
     } catch (error) {
       console.error('记录传送历史失败:', error);
@@ -482,10 +530,7 @@ class FederationSystem {
         audience: this.worldId
       });
 
-      // 检查是否已被使用（防重放）
-      // 由于这是一个新的验证系统，暂时跳过防重放检查
-      // 后续可以实现一个token_usage表来存储已使用的nonce
-
+      // federationTravel 在签收或兑换旧票时通过 token_usage 原子消费 nonce。
       return {
         success: true,
         user: {
@@ -493,7 +538,6 @@ class FederationSystem {
           username: verified.username,
           // 修复：签发端已把 characterName 写进令牌，此前 verify 漏读导致昵称回退成账号名
           characterName: verified.characterName || verified.username,
-          realname: verified.realname || null,
           bio: verified.bio || null,
           email: verified.email,
           role: verified.role,
@@ -522,10 +566,6 @@ class FederationSystem {
    * @param {string} targetWorldUrl - 目标世界的URL
    */
   async establishTrust(targetWorldUrl) {
-    // 【2026-10-31 改造】协议自适应握手：
-    // 先 GET /api/federation/info 探测 http/https 哪套可达（https 优先），
-    // 再用可达协议 POST /api/federation/handshake；失败自动换另一种协议重试。
-    // 实现见 services/federationHandshakeClient.js（本方法只做转调，保持返回结构不变）。
     return establishTrustByProbe(this, targetWorldUrl);
   }
 
@@ -538,7 +578,9 @@ class FederationSystem {
 
     for (const [worldId, world] of this.trustedWorlds) {
       try {
-        const targetUrl = world.worldUrl.replace(/\/+$/, '');
+        const preferred = world.entrypoints?.policy === 'http' ? 'http' :
+          (/^https:/i.test(world.worldUrl) ? 'https' : 'http');
+        const { targetUrl } = selectEntry(this, world, preferred);
         console.log(`[URL广播] → ${world.worldName} (${targetUrl})`);
 
         const response = await axios.post(
@@ -549,7 +591,7 @@ class FederationSystem {
             worldUrl: this.worldUrl,
             publicKey: this.publicKey
           },
-          { headers: { 'Content-Type': 'application/json' }, timeout: 10000 }
+          { headers: { 'Content-Type': 'application/json' }, timeout: 10000, maxRedirects: 0 }
         );
 
         results.push({
@@ -588,10 +630,7 @@ class FederationSystem {
       };
     }
 
-    // 添加到信任列表
-    this.trustWorld(worldId, worldName, worldUrl, publicKey);
-
-    // 返回当前世界的公钥
+    // federationTrustManager 已在写库成功后同步内存，不能再用自报地址覆盖本地选择。
     return {
       success: true,
       worldId: this.worldId,
@@ -648,24 +687,7 @@ class FederationSystem {
    */
   async getUserData(userId) {
     try {
-      // 从数据库获取用户基本信息
-      const userResult = await query(
-        'SELECT id, username, email, role FROM users WHERE id = $1',
-        [userId]
-      );
-      
-      if (userResult.rows.length === 0) {
-        throw new Error('用户不存在');
-      }
-      
-      const user = userResult.rows[0];
-      
-      // 获取用户角色信息
-      const characterResult = await query(
-        'SELECT * FROM characters WHERE user_id = $1',
-        [userId]
-      );
-      
+      // 旧同步协议不再发送账号及角色资料。
       // 获取用户背包物品
       const inventoryResult = await query(
         'SELECT * FROM player_inventory WHERE user_id = $1 AND is_used = false',
@@ -674,8 +696,6 @@ class FederationSystem {
       
       // 构建用户数据
       const userData = {
-        user: user,
-        characters: characterResult.rows,
         inventory: inventoryResult.rows,
         lastSync: new Date().toISOString()
       };
@@ -1012,9 +1032,7 @@ class FederationSystem {
    * @param {string} worldId - 世界ID
    */
   async checkWorldStatus(worldId) {
-    // 【2026-10-31 改造】失败时自动换另一种协议（http↔https）重试；
-    // 成功但记录里的协议不可用则回写正确 URL；并标记对方 worldId 是否已变更
-    // （identityChanged=true 表示对方重置过身份，宜在后台点「重新绑定」）。
+    // 只更新已核验的入口和心跳状态，保留原握手地址和策略。
     return recheckWorldStatus(this, worldId);
   }
 

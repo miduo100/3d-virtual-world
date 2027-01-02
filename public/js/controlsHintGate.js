@@ -131,7 +131,8 @@
     if (shown || userActed) return;
     patchUI();
 
-    if (sceneHasContent()) { show('scene'); return; }
+    // 直通进入时也先等首屏文案，语言服务异常时沿用下方的超时放行。
+    if (window.i18n?.initialized && sceneHasContent()) { show('scene'); return; }
     if (Date.now() - startedAt >= CFG.MAX_WAIT_MS) { show('timeout'); return; }
     tickTimer = setTimeout(tick, CFG.TICK_MS);
   }
@@ -163,7 +164,7 @@
         var t = e.target;
         // 画布上的点击/拖拽 = 已开始玩；点指南自己的按钮由 UI.hideControlsHint 处理
         if (t && (t.id === 'canvas' || t.tagName === 'CANVAS')) markUserActed('canvas');
-        else if (shown && !t.closest?.('#controls-hint, #btn-language') && t.closest?.('button, [role="button"]')) {
+        else if (shown && !t.closest?.('#controls-hint, #btn-language, .lm-languages') && t.closest?.('button, [role="button"]')) {
           markUserActed('hud');
         }
       }, true);
@@ -172,7 +173,7 @@
     try {
       document.addEventListener('keydown', function (e) {
         // 指南里的按钮需要空格激活，滚动区也需要保留键盘翻页。
-        if (e.target.closest?.('#controls-hint') && /^(Space|Arrow|Enter)/.test(e.code)) {
+        if (e.target.closest?.('#controls-hint, #btn-language, .lm-languages') && /^(Space|Arrow|Enter)/.test(e.code)) {
           e.stopPropagation();
           return;
         }

@@ -2,6 +2,7 @@
   'use strict';
   const $=id=>document.getElementById(id);
   const t=(zh,en)=>window.i18n?.getCurrentLocale?.()?.startsWith('en') ? en : zh;
+  const poolName=raw=>window.i18n.content('rewardPool',raw);
   const esc=v=>String(v??'').replace(/[<>"'&]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const shapes=['slime','goblin','golem','ghost','spider','boss'];
   const label=type=>window.i18n?.t('adminWorld.geometry'+type[0].toUpperCase()+type.slice(1))||type;
@@ -126,7 +127,7 @@
     const q=$('ma-query').value.trim().toLowerCase(), shape=$('ma-shape').value, extra=$('ma-extra').value;
     return data.rows.filter(m=>{
       if(cluster&&!cluster.includes(m.id))return false;
-      if(q&&![m.monster_type,m.id,m.pool_name].some(v=>v?.toLowerCase().includes(q)))return false;
+      if(q&&![m.monster_type,m.id,m.pool_name,poolName(m.pool_name)].some(v=>v?.toLowerCase().includes(q)))return false;
       if(shape&&shape!==m.geometry_type)return false;
       if(extra==='overlap')return data.overlaps.get(pt(m.spawn_position))>1;
       if(extra==='moving')return mode(m)!=='fixed';
@@ -172,7 +173,7 @@
       <div>${pill(m)}<small>${num(m.health)} / ${num(m.max_health)}</small><div class="ma-hp"><i style="width:${ratio}%"></i></div></div>
       <div><strong class="ma-coords">${pos} ${count>1?`<em title="${t('共用出生点','Shared spawn')}">×${count}</em>`:''}</strong><small>${modes()[mode(m)]}${mode(m)!=='fixed'?' · '+m.move_range+' m':''}</small></div>
       <div><strong>${esc(when(m))}</strong><small>${m.respawn_seconds?`${m.respawn_seconds}s ${t('重生','respawn')}`:t('不重生','No respawn')}</small></div>
-      <div>${m.drop_pool_id?`<strong title="${esc(m.pool_name)}">${esc(m.pool_name||'—')}</strong><small class="${Number(m.pool_remaining)?'':'ma-warn'}">${Math.round(m.drop_rate*100)}% · ${t('余','Stock ')}${num(m.pool_remaining)}</small>`:`<small>${t('未绑定','No pool')}</small>`}</div>
+      <div>${m.drop_pool_id?`<strong title="${esc(poolName(m.pool_name))}">${esc(poolName(m.pool_name)||'—')}</strong><small class="${Number(m.pool_remaining)?'':'ma-warn'}">${Math.round(m.drop_rate*100)}% · ${t('余','Stock ')}${num(m.pool_remaining)}</small>`:`<small>${t('未绑定','No pool')}</small>`}</div>
       <div class="ma-actions"><button data-ma="edit">${icon('edit')}${t('编辑','Edit')}</button><button data-ma="more" aria-label="${t('更多操作','More actions')}">•••</button></div></div>`;
   }
   function detail(){

@@ -7612,16 +7612,15 @@ class World {
    * 执行广告位操作（link/world/app）
    */
   triggerAdSlotAction(meta) {
-    const { portal_type, target_url, target_world_url, target_world_name, target_world_id, deep_link } = meta;
+    const { portal_type, target_url, deep_link } = meta;
+    if (portal_type === 'world') return PortalManager.teleportToAdWorld(meta);
     const name = PortalLocale.sign(meta.name);
 
-    // 外部传送门（link/world/app）需要用户确认
-    if (['link', 'world', 'app'].includes(portal_type)) {
+    // 跨世界确认由传送流程按实际入口处理，外链与应用在这里确认。
+    if (['link', 'app'].includes(portal_type)) {
       const actionLabel = portal_type === 'link' ? PortalLocale.t('即将打开外链', 'Open this link?')
-        : portal_type === 'world' ? PortalLocale.t('即将传送到其他世界', 'Teleport to another world?')
         : PortalLocale.t('即将拉起应用', 'Open this app?');
       const targetInfo = portal_type === 'link' ? target_url
-        : portal_type === 'world' ? (target_world_name || target_world_url)
         : deep_link || target_url;
       if (!confirm(`${actionLabel}\n\n${name}\n${targetInfo || ''}`)) {
         return; // 用户取消
@@ -7634,20 +7633,6 @@ class World {
           window.open(target_url, '_blank');
           console.log(`🔗 外链跳转: ${target_url}`);
         }
-        break;
-      case 'world':
-        if (target_world_url) {
-          // 携带角色信息跳转到目标世界
-          const worldUrl = new URL(target_world_url);
-          if (typeof GAME_STATE !== 'undefined' && GAME_STATE.characterId) {
-            worldUrl.searchParams.set('characterId', GAME_STATE.characterId);
-          }
-          window.location.href = worldUrl.toString();
-        } else if (target_world_id) {
-          // 如果有 world_id 但没 url，使用默认格式
-          window.location.href = target_world_id;
-        }
-        console.log(`🌍 世界传送: ${target_world_name || target_world_url || target_world_id}`);
         break;
       case 'app':
         if (deep_link) {
@@ -7671,7 +7656,6 @@ class World {
     if (typeof UI !== 'undefined' && UI.addChatMessage) {
       const actionTexts = {
         link: PortalLocale.t('正在打开外链…', 'Opening link…'),
-        world: PortalLocale.t('正在传送到 ', 'Teleporting to ') + (target_world_name || PortalLocale.t('目标世界', 'destination')) + '…',
         app: PortalLocale.t('正在拉起应用…', 'Opening app…')
       };
       PortalLocale.system(`🚀 ${name}: ${actionTexts[portal_type] || PortalLocale.t('未知操作', 'Unknown action')}`);

@@ -22,14 +22,16 @@ const { authenticateAdminToken } = require('../middleware/adminAuth');
 const trustManager = require('../services/federationTrustManager');
 const { upsertTrustedWorld, endpointKey, backfillEndpointKeys } = require('../services/trustedWorldStore');
 const { checkRegistration } = require('../services/worldReachabilityChecker');
-const { findOrCreateFederatedUser } = require('../services/federationUserProvisioner');
+const homeProfile = require('../services/homeProfile');
 const { loadTemplateBundle } = require('../services/federatedTemplateBundle');
 const fedPetService = require('../services/fedPetService');
 const petVisits = require('../services/petVisitService');
+const travel = require('../services/federationTravel');
 
 // 初始化联邦系统
 let federationSystem = null;
 let centralConnector = null;
+let homeRewardsReady = false;
 
 // 检查必要的环境变量
 function checkEnvVariables() {
@@ -41,6 +43,7 @@ function checkEnvVariables() {
 
 // 初始化函数（在服务器启动时调用）
 async function initFederation() {
+  homeRewardsReady = false;
   try {
     // 检查环境变量
     checkEnvVariables();
@@ -138,11 +141,15 @@ async function initFederation() {
     // 创建中心世界连接器
     centralConnector = new CentralWorldConnector(federationSystem);
 
-    // 自动连接到中心世界（如果配置了）
-    await centralConnector.autoConnectToCentral();
-
-    // 向中心世界注册（如果连接成功）
-    await centralConnector.registerToCentral();
+    // 过期票据清理与奖励补发都在服务端运行，玩家不需要停留在页面。
+    travel.startCleanup();
+    const delivery = require('../services/homeDelivery');
+    await delivery.ensureSchema();
+    delivery.startRetryLoop();
+    // 传送和奖励分别声明。建表或补发服务启动失败时不能承诺支持家园即时投递。
+    homeRewardsReady = true;
+    const connected = await centralConnector.autoConnectToCentral();
+    if (connected?.success && !connected.requiresApproval) await centralConnector.registerToCentral();
 
     return federationSystem;
 
@@ -173,7 +180,8 @@ async function loadTrustedWorlds() {
         world.world_id,
         world.world_name,
         world.world_url,
-        world.public_key
+        world.public_key,
+        world.entrypoints
       );
 
       const key = world.endpoint_key || endpointKey(world.world_url) || String(world.world_url);
@@ -204,6 +212,8 @@ function handleError(res, error, message) {
   });
 }
 
+travel.mount(router, () => federationSystem, securityCheck);
+
 // 获取当前世界信息
 router.get('/info', (req, res) => {
   if (!federationSystem) {
@@ -219,7 +229,9 @@ router.get('/info', (req, res) => {
       worldId: federationSystem.worldId,
       worldName: federationSystem.worldName,
       worldUrl: federationSystem.worldUrl,
-      publicKey: federationSystem.publicKey
+      publicKey: federationSystem.publicKey,
+      travelVersion: 2,
+      ...(homeRewardsReady && { homeRewards: { version: 1, immediate: true, localCopy: true, retry: true } })
     }
   });
 });
@@ -1181,35 +1193,11 @@ router.post('/trust', authenticateAdminToken, securityCheck, async (req, res) =>
     const result = await federationSystem.establishTrust(targetWorldUrl);
 
     if (result.success) {
-      // 保存到数据库
-      // 【2026-09-25 加固】先按 worldId 取；取不到再按 URL 反查（兼容返回体缺 worldId 的情况）；
-      // 仍然取不到时明确告警 —— 绝不静默跳过写库（静默跳过 = 互信只存在内存，一重启就消失）。
-      const stripTrailingSlash = (u) => String(u || '').replace(/\/+$/, '');
-      let targetWorld = result.worldId ? federationSystem.trustedWorlds.get(result.worldId) : null;
-      if (!targetWorld) {
-        const wantUrl = stripTrailingSlash(result.worldUrl || targetWorldUrl);
-        targetWorld = Array.from(federationSystem.trustedWorlds.values())
-          .find(w => stripTrailingSlash(w.worldUrl) === wantUrl) || null;
-      }
-      if (targetWorld) {
-        try {
-          // 【2026-10-31】统一走端点存储层：同一地址换身份时原地改绑，不再堆第二条
-          const saveResult = await upsertTrustedWorld({
-            worldId: targetWorld.worldId,
-            worldName: targetWorld.worldName,
-            worldUrl: targetWorld.worldUrl,
-            publicKey: targetWorld.publicKey
-          }, federationSystem);
-          if (!saveResult.success) {
-            console.error('❌ 保存信任世界失败:', saveResult.error);
-          }
-        } catch (dbError) {
-          console.error('❌ 保存信任世界失败:', dbError);
-          // 数据库错误不影响信任建立，继续返回成功
-        }
-      } else {
-        console.warn('⚠️ [联邦] 握手成功但未能在信任表中定位目标世界，已跳过写库（该信任重启后会丢失）:', targetWorldUrl);
-      }
+      const saved = await upsertTrustedWorld({ ...result, manual: true }, federationSystem);
+      if (!saved.success) return res.status(409).json(saved);
+      federationSystem.worldStatus.set(result.worldId, {
+        status: 'online', protocols: result.protocols, lastChecked: new Date(), url: result.worldUrl
+      });
     }
 
     res.json(result);
@@ -1251,9 +1239,9 @@ router.post('/teleport/generate', authenticateToken, securityCheck, async (req, 
       }
     }
 
-    // ② 解析目标世界（worldId 优先；否则按门的 URL 在信任表里匹配端点键）
-    let worldId = targetWorldId || null;
-    const desiredUrl = (portal && portal.target_world_url) || targetWorldUrl || null;
+    // 实体门只认管理员设置的地址；仅联邦列表可直接按世界 ID 选址。
+    let worldId = portal ? null : (targetWorldId || null);
+    const desiredUrl = portal ? portal.target_world_url : (targetWorldUrl || null);
 
     if (!worldId) {
       if (!desiredUrl) {
@@ -1295,15 +1283,14 @@ router.post('/teleport/generate', authenticateToken, securityCheck, async (req, 
     }
     const user = userResult.rows[0];
 
-    // 角色资料（昵称/真实姓名/个性签名）+ 等级
+    // 角色公开资料和等级
     const charResult = await query(
-      'SELECT id, name, realname, bio, level FROM characters WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1',
+      'SELECT id, name, bio, level FROM characters WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1',
       [user.id]
     );
     const character = charResult.rows[0] || null;
     if (character) {
       user.characterName = character.name;
-      user.realname = character.realname;
       user.bio = character.bio;
     }
 
@@ -1381,11 +1368,12 @@ router.post('/teleport/generate', authenticateToken, securityCheck, async (req, 
     }
 
     // ⑥ 签发（context 写进 token，目标世界 receive 时原样取回）
-    const teleportToken = await federationSystem.generateTeleportToken(
-      user,
-      worldId,
-      teleportContext
-    );
+    let destination;
+    try {
+      destination = await travel.start(federationSystem, req, user, targetWorld, teleportContext);
+    } catch (e) { return travel.safeError(res, e); }
+    res.set('Cache-Control', 'private, no-store');
+    if (destination.guestOnly) return res.json({ success: true, ...destination });
 
     // ⑦ 签发即视为使用：宁可多记一次，也不让人靠反复点门绕过冷却
     if (portal && character) {
@@ -1401,8 +1389,7 @@ router.post('/teleport/generate', authenticateToken, securityCheck, async (req, 
 
     res.json({
       success: true,
-      teleportToken,
-      targetUrl: targetWorld.worldUrl,
+      ...destination,
       targetWorldName: targetWorld.worldName,
       portalName: portal ? portal.name : null,
       // 回显用，前端一律以 token 内的 context 为准
@@ -1427,11 +1414,11 @@ router.post('/teleport/receive', securityCheck, async (req, res) => {
     }
 
     // 验证Token
-    const verifyResult = await federationSystem.verifyTeleportToken(teleportToken);
-
-    if (!verifyResult.success) {
-      return res.status(401).json(verifyResult);
-    }
+    let verifyResult;
+    try {
+      verifyResult = await travel.receive(federationSystem, req, teleportToken);
+    } catch (e) { return travel.safeError(res, e); }
+    res.set('Cache-Control', 'private, no-store');
 
     const { user, context } = verifyResult;
     if (!user || !context) {
@@ -1441,71 +1428,8 @@ router.post('/teleport/receive', securityCheck, async (req, res) => {
       });
     }
 
-    // 在本地创建或复用用户账户
-    // ⚠️ users.username 是 UNIQUE：本地可能已存在「同名但不同邮箱」的玩家
-    //（最常见场景：同一玩家在两个世界用了相同昵称）。
-    // 旧实现只用 email 查重后就 INSERT，一旦撞上同名会抛
-    // duplicate key value violates unique constraint "users_username_key"
-    // → 返回 500「创建用户失败」→ 前端 showLoginScreen() 弹登录框，
-    //   玩家点「游客跳过」后就是游客状态（表现为"传送过去但没登录"）。
-    // 统一交给 federationUserProvisioner 解析一个不与本地冲突的昵称。
-    let localUser;
-    let provisioned = null;
-    try {
-      provisioned = await findOrCreateFederatedUser({
-        email: user.email,
-        username: user.username,
-        worldName: user.fromWorld && user.fromWorld.name,
-        worldId: user.fromWorld && user.fromWorld.id
-      });
-      localUser = provisioned.user;
-    } catch (dbError) {
-      console.error('❌ 创建联邦用户失败:', dbError);
-      return res.status(500).json({
-        success: false,
-        error: '创建用户失败'
-      });
-    }
-
-    if (provisioned.renamed) {
-      console.warn(`⚠️ [联邦] 昵称「${provisioned.originalUsername}」已被本地用户占用，已为 ${user.email} 分配「${provisioned.finalUsername}」`);
-    }
-
-    // 查询或创建对应角色（前端 initializeGame 必须有 characterId）
-    let localCharacter;
-    try {
-      const charResult = await query(
-        'SELECT * FROM characters WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1',
-        [localUser.id]
-      );
-      if (charResult.rows.length > 0) {
-        localCharacter = charResult.rows[0];
-        // 跨世界身份同步：已存在的联邦用户再次传送时，把源站的基本资料同步过来
-        // （此前只复用旧角色不更新，导致改了昵称/签名后传送过去仍是旧值或空值）
-        const syncName = user.characterName || localCharacter.name;
-        const syncRealname = user.realname != null ? user.realname : localCharacter.realname;
-        const syncBio = user.bio != null ? user.bio : localCharacter.bio;
-        if (syncName !== localCharacter.name || syncRealname !== localCharacter.realname || syncBio !== localCharacter.bio) {
-          const upd = await query(
-            'UPDATE characters SET name = $1, realname = $2, bio = $3, updated_at = NOW() WHERE id = $4 RETURNING *',
-            [syncName, syncRealname, syncBio, localCharacter.id]
-          );
-          if (upd.rows.length > 0) localCharacter = upd.rows[0];
-        }
-      } else {
-        // 联邦用户首次到达，自动创建默认角色（昵称/真实姓名/个性签名来自源站令牌）
-        const displayName = user.characterName || user.username;
-        const newCharResult = await query(
-          `INSERT INTO characters (user_id, name, realname, bio, level, health, max_health, attack_power, defense, experience, position, respawn_point, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, 1, 100, 100, 10, 5, 0, $5, $5, NOW(), NOW()) RETURNING *`,
-          [localUser.id, displayName, user.realname || null, user.bio || null, JSON.stringify({ x: 0, y: 0, z: 0 })]
-        );
-        localCharacter = newCharResult.rows[0];
-      }
-    } catch (charError) {
-      console.error('❌ 查询/创建角色失败:', charError);
-      return res.status(500).json({ success: false, error: '角色初始化失败' });
-    }
+    const { provisioned, localUser, localCharacter, session, returnedHome } =
+      await homeProfile.arrive(federationSystem, verifyResult);
 
     // 与注册路径对齐：联邦用户同样需要外观记录
     //（注册接口会 INSERT character_appearance，此处原先缺失，
@@ -1522,9 +1446,9 @@ router.post('/teleport/receive', securityCheck, async (req, res) => {
 
     // 生成本地JWT Token
     const localToken = jwt.sign(
-      { userId: localUser.id },
+      { userId: localUser.id, fedSessionId: session.fedSessionId, travelUntil: verifyResult.travelUntil },
       process.env.JWT_SECRET,
-      { expiresIn: '7d' }
+      { expiresIn: verifyResult.travelUntil ? verifyResult.travelUntil - Math.floor(Date.now() / 1000) : '7d' }
     );
 
     // 记录传送历史
@@ -1601,10 +1525,12 @@ router.post('/teleport/receive', securityCheck, async (req, res) => {
         ? `欢迎来自 ${user.fromWorld.name} 的 ${user.username}！本地已有同名玩家，你在本世界显示为「${provisioned.finalUsername}」。`
         : `欢迎来自 ${user.fromWorld.name} 的 ${user.username}！`,
       token: localToken,
+      returnedHome,
+      legacyBagResult: await verifyResult.collectLegacyItems?.(localUser.id),
       user: {
         id: localUser.id,
         username: localUser.username,
-        email: localUser.email,
+        nickname: localCharacter.name,
         role: localUser.role,
         characterId: localCharacter.id
       },
@@ -1615,6 +1541,7 @@ router.post('/teleport/receive', securityCheck, async (req, res) => {
     });
 
   } catch (error) {
+    if (error.status) return travel.safeError(res, error);
     handleError(res, error, '接收传送用户失败');
   }
 });
@@ -1649,25 +1576,13 @@ router.post('/import', authenticateAdminToken, securityCheck, async (req, res) =
       });
     }
 
-    const result = federationSystem.importConfig(config);
-
-    // 保存到数据库
-    try {
-      // 【2026-10-31】统一走端点存储层（同地址换身份原地改绑）
-      const saveResult = await upsertTrustedWorld({
-        worldId: config.worldId,
-        worldName: config.worldName,
-        worldUrl: config.worldUrl,
-        publicKey: config.publicKey
-      }, federationSystem);
-      if (!saveResult.success) {
-        console.error('❌ 保存信任世界失败:', saveResult.error);
-      }
-    } catch (dbError) {
-      console.error('❌ 保存信任世界失败:', dbError);
-      // 数据库错误不影响导入结果，继续返回成功
-    }
-
+    const result = await upsertTrustedWorld({
+      worldId: config.worldId,
+      worldName: config.worldName,
+      worldUrl: config.worldUrl,
+      publicKey: config.publicKey
+    }, federationSystem);
+    if (!result.success) return res.status(409).json(result);
     res.json(result);
 
   } catch (error) {
@@ -1704,30 +1619,15 @@ router.post('/register-client', securityCheck, async (req, res) => {
 
     console.log('📝 收到客户端世界注册:', worldConfig.worldName);
 
-    // 导入配置并建立信任
-    const result = federationSystem.importConfig(worldConfig);
-
-    if (result.success) {
-      // 保存到数据库
-      try {
-        // 【2026-10-31】统一走端点存储层（同地址换身份原地改绑）
-        const saveResult = await upsertTrustedWorld({
-          worldId: worldConfig.worldId,
-          worldName: worldConfig.worldName,
-          worldUrl: worldConfig.worldUrl,
-          publicKey: worldConfig.publicKey,
-          isCentral: false
-        }, federationSystem);
-        if (!saveResult.success) {
-          console.error('❌ 保存客户端世界失败:', saveResult.error);
-        } else {
-          console.log('✅ 客户端世界注册成功:', worldConfig.worldName);
-        }
-      } catch (dbError) {
-        console.error('❌ 保存客户端世界失败:', dbError);
-        // 数据库错误不影响注册结果，继续返回成功
-      }
-    }
+    // 验证身份与存储成功后再同步内存，保留本机指定的入口策略。
+    const saved = await upsertTrustedWorld({
+      worldId: worldConfig.worldId,
+      worldName: worldConfig.worldName,
+      worldUrl: worldConfig.worldUrl,
+      publicKey: worldConfig.publicKey,
+      isCentral: false
+    }, federationSystem);
+    if (!saved.success) return res.status(409).json(saved);
 
     res.json({
       success: true,
@@ -1828,63 +1728,11 @@ router.post('/sync-user', securityCheck, async (req, res) => {
     // 处理用户数据同步
     if (userData) {
       try {
-        // 同步用户基本信息
-        if (userData.user) {
-          const existingUserResult = await query(
-            'SELECT * FROM users WHERE id = $1',
-            [userId]
-          );
-          
-          if (existingUserResult.rows.length === 0) {
-            // 创建新用户
-            await query(
-              `INSERT INTO users 
-               (id, username, email, password_hash)
-               VALUES ($1, $2, $3, $4)`,
-              [userId, userData.user.username, userData.user.email, 'FEDERATED_USER']
-            );
-          } else {
-            // 更新用户信息
-            await query(
-              `UPDATE users 
-               SET username = $1, email = $2, role = $3, updated_at = NOW()
-               WHERE id = $4`,
-              [userData.user.username, userData.user.email, userData.user.role, userId]
-            );
-          }
+        // 旧接口不得通过用户快照改写账号或角色资料。
+        if (userData.user || userData.characters) {
+          return res.status(403).json({ success: false, code: 'PROFILE_HOME_ONLY', error: '请在家园确认修改' });
         }
-        
-        // 同步角色信息
-        if (userData.characters && Array.isArray(userData.characters)) {
-          for (const character of userData.characters) {
-            const existingCharResult = await query(
-              'SELECT * FROM characters WHERE id = $1',
-              [character.id]
-            );
-            
-            if (existingCharResult.rows.length === 0) {
-              // 创建新角色
-              await query(
-                `INSERT INTO characters 
-                 (id, user_id, name, level, health, max_health, attack_power, defense, experience, position, respawn_point, created_at, updated_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), NOW())`,
-                [character.id, userId, character.name, character.level, character.health, character.max_health, 
-                 character.attack_power, character.defense, character.experience, character.position, character.respawn_point]
-              );
-            } else {
-              // 更新角色信息
-              await query(
-                `UPDATE characters 
-                 SET name = $1, level = $2, health = $3, max_health = $4, attack_power = $5, defense = $6, 
-                     experience = $7, position = $8, respawn_point = $9, updated_at = NOW()
-                 WHERE id = $10`,
-                [character.name, character.level, character.health, character.max_health, character.attack_power, 
-                 character.defense, character.experience, character.position, character.respawn_point, character.id]
-              );
-            }
-          }
-        }
-        
+
         // 同步背包物品
         if (userData.inventory && Array.isArray(userData.inventory)) {
           for (const item of userData.inventory) {

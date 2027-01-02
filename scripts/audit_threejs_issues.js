@@ -28,19 +28,7 @@ const target = args.filter((a, i) => a.indexOf('--') !== 0 && args[i - 1] !== '-
 
 const ICON = { 'auto-fix': '🔧', warn: '⚠️', fatal: '🚫', delegated: 'ℹ️' };
 
-function extractCode(file, text) {
-  if (!/\.html?$/i.test(file)) return text;
-  // 优先取 type="module" 的内联脚本；否则拼接所有无 src 的内联脚本
-  const mods = [];
-  const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
-  let m;
-  while ((m = re.exec(text)) !== null) {
-    const attrs = m[1] || '';
-    if (/\bsrc\s*=/i.test(attrs)) continue;
-    if (/type\s*=\s*["']module["']/i.test(attrs) || !/type\s*=/i.test(attrs)) mods.push(m[2]);
-  }
-  return mods.join('\n;\n') || text;
-}
+const adapter = require('../public/js/threejsInputAdapter.js');
 
 function collectFiles(p) {
   const st = fs.statSync(p);
@@ -86,12 +74,13 @@ let fatalCount = 0;
 
 for (const f of files) {
   const raw = fs.readFileSync(f, 'utf8');
-  const code = extractCode(f, raw);
+  const input = adapter.detect(raw);
+  const code = input.code;
   let normalized = code;
   try {
     normalized = Normalizer.normalize(code, { aggressive: true, stripExports: true, stripImports: true, stripTypeScript: true }).code;
   } catch (e) { /* 规范化失败则按原码体检 */ }
-  const result = Registry.auditCode(normalized);
+  const result = Registry.auditCode(normalized,{input});
   const fatal = result.findings.filter((x) => x.action === 'fatal');
   fatalCount += fatal.length;
   rows.push({ file: path.basename(f), findings: result.findings });

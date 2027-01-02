@@ -1,7 +1,7 @@
 /**
  * AI Agent 接入 - 观察服务（P2）
- * 复用 worldSpatial 的 /around 同口径查询（方框 position_x/z BETWEEN），
- * 但返回字段精简为雷达视图（id/type/name/position/distance），无管理员私有字段、
+ * 先按边界框筛选，再按水平距离做圆形过滤，返回按距离排序的雷达视图。
+ * 只返回公开的名称、描述、位置和方位等信息，无管理员私有字段、
  * 无 model_path/file_size/geometry_data（AI 不下 GLB，靠 name/type 语义识别物体）。
  *
  * entities 来源：wsServer.getPlayerPositions() 内存（在线人类 + 已入场的 Agent）。
@@ -16,6 +16,9 @@
  */
 
 const { query } = require('../database/db');
+const agentPets = require('./agentPetService');
+const { getEnvironment } = require('./agentEnvironmentService');
+const { getArea } = require('./agentAreaService');
 // 🤖 几何体描述默认值推导（名称类型词 → 映射表；库里有值时不生效）
 const geometryAgentDesc = require('../services/geometryAgentDesc');
 
@@ -77,6 +80,12 @@ function pickLiveEntry(agentId) {
   return best;
 }
 
+// 入场时通常没有朝向。移动服务写入 {yaw}，普通客户端写入数字。
+function readYaw(rotation) {
+  const yaw = typeof rotation === 'number' ? rotation : rotation?.yaw;
+  return Number.isFinite(yaw) ? yaw : null;
+}
+
 /**
  * 观察点解析（2026-09-18 修正 · 缺陷 A）：
  *   ① query x/z（Agent 显式探测某个坐标）
@@ -99,12 +108,11 @@ function resolvePosition(options, session, agent) {
   if (agent && agent.id) {
     const live = pickLiveEntry(agent.id);
     if (live && live.position && Number.isFinite(Number(live.position.x)) && Number.isFinite(Number(live.position.z))) {
-      const lr = live.rotation;
       return {
         x: Number(live.position.x),
         y: Number.isFinite(Number(live.position.y)) ? Number(live.position.y) : 0,
         z: Number(live.position.z),
-        yaw: typeof lr === 'number' && Number.isFinite(lr) ? lr : 0
+        yaw: readYaw(live.rotation)
       };
     }
   }
@@ -134,6 +142,25 @@ function dist3D(ax, ay, az, bx, by, bz) {
 
 function round2(n) { return Math.round(n * 100) / 100; }
 
+// 与前台小地图 (ui.js) 和移动服务 atan2(dx, dz) 一致，+Z 朝上、+X 朝右。
+const COMPASS = ['北', '东北', '东', '东南', '南', '西南', '西', '西北'];
+const RELATIVE = ['前方', '右前方', '右方', '右后方', '后方', '左后方', '左方', '左前方'];
+function sector(angle) {
+  return (Math.round(angle / (Math.PI / 4)) % 8 + 8) % 8;
+}
+
+function withDirection(pos, item) {
+  const dx = item.position.x - pos.x, dz = item.position.z - pos.z;
+  const offset = { x: round2(dx), z: round2(dz) };
+  const same = offset.x === 0 && offset.z === 0;
+  const angle = Math.atan2(dx, dz);
+  return {
+    ...item, offset,
+    direction: same ? '同一位置' : COMPASS[sector(angle)],
+    relativeDirection: same || !Number.isFinite(pos.yaw) ? null : RELATIVE[sector(angle - pos.yaw)]
+  };
+}
+
 /**
  * 解析 include 参数（逗号分隔字符串或数组），返回 type 过滤清单
  */
@@ -146,21 +173,30 @@ function parseInclude(include) {
   return [];
 }
 
+// 三类查询都在 LIMIT 前做圆形过滤，确保物体、广告位、传送门遵守同一半径。
+// x、z 只使用下方固定列名/表达式，用户参数全部绑定。
+function nearbySql(x, z, limitIndex = 8) {
+  const d2 = `(${x} - $5)^2 + (${z} - $6)^2`;
+  return `${x} BETWEEN $1 AND $2
+       AND ${z} BETWEEN $3 AND $4
+       AND ${d2} <= $7
+     ORDER BY ${d2} ASC, id
+     LIMIT $${limitIndex}`;
+}
+function nearbyParams(pos, radius) {
+  return [pos.x - radius, pos.x + radius, pos.z - radius, pos.z + radius, pos.x, pos.z, radius * radius];
+}
+
 // ==================== 查询：world_objects ====================
 
 /**
- * world_objects 方框范围查询（与 worldSpatial /around 同口径：position_x/z BETWEEN）
  * 精简字段：id/type/name/position/distance（无 model_path/file_size/geometry_data 等私有字段）
  */
-async function queryObjects(pos, radius, limit, include) {
-  const xMin = pos.x - radius, xMax = pos.x + radius;
-  const zMin = pos.z - radius, zMax = pos.z + radius;
-  const types = parseInclude(include);
-
-  const params = [xMin, xMax, zMin, zMax, pos.x, pos.z];
+async function queryObjects(pos, radius, limit, types) {
+  const params = nearbyParams(pos, radius);
   let typeClause = '';
   if (types.length > 0) {
-    typeClause = ` AND type = ANY($${params.length + 1}::varchar[])`;
+    typeClause = `type = ANY($${params.length + 1}::varchar[]) AND `;
     params.push(types);
   }
   params.push(limit);
@@ -169,11 +205,7 @@ async function queryObjects(pos, radius, limit, include) {
   const result = await query(
     `SELECT id, type, name, agent_description, position_x, position_y, position_z
      FROM world_objects
-     WHERE position_x BETWEEN $1 AND $2
-       AND position_z BETWEEN $3 AND $4
-       ${typeClause}
-     ORDER BY (position_x - $5)^2 + (position_z - $6)^2 ASC
-     LIMIT $${params.length}`,
+     WHERE ${typeClause}${nearbySql('position_x', 'position_z', params.length)}`,
     params
   );
 
@@ -226,19 +258,13 @@ async function queryObjects(pos, radius, limit, include) {
 // ==================== 查询：ad_slots（并入 objects，type='ad_slot'）====================
 
 async function queryAdSlots(pos, radius, limit) {
-  const xMin = pos.x - radius, xMax = pos.x + radius;
-  const zMin = pos.z - radius, zMax = pos.z + radius;
-
   const result = await query(
     `SELECT id, name, position
      FROM ad_slots
      WHERE is_active = true
        AND (rent_end IS NULL OR rent_end > NOW())
-       AND (position->>'x')::float8 BETWEEN $1 AND $2
-       AND (position->>'z')::float8 BETWEEN $3 AND $4
-     ORDER BY ((position->>'x')::float8 - $5)^2 + ((position->>'z')::float8 - $6)^2 ASC
-     LIMIT $7`,
-    [xMin, xMax, zMin, zMax, pos.x, pos.z, limit]
+       AND ${nearbySql("(position->>'x')::float8", "(position->>'z')::float8")}`,
+    [...nearbyParams(pos, radius), limit]
   );
 
   return result.rows.map(r => {
@@ -260,20 +286,14 @@ async function queryAdSlots(pos, radius, limit) {
 // ==================== 查询：portals ====================
 
 async function queryPortals(pos, radius, limit) {
-  const xMin = pos.x - radius, xMax = pos.x + radius;
-  const zMin = pos.z - radius, zMax = pos.z + radius;
-
   // 2026-09-22（任务 E1）：补 description —— portals 表本就有该列（后台"传送门"编辑弹窗
   // 的「描述」框可填），此前 observe 没 SELECT 导致 AI 永远读不到，等于白填。
   const result = await query(
     `SELECT id, name, description, source_position
      FROM portals
      WHERE is_active = true
-       AND (source_position->>'x')::float8 BETWEEN $1 AND $2
-       AND (source_position->>'z')::float8 BETWEEN $3 AND $4
-     ORDER BY ((source_position->>'x')::float8 - $5)^2 + ((source_position->>'z')::float8 - $6)^2 ASC
-     LIMIT $7`,
-    [xMin, xMax, zMin, zMax, pos.x, pos.z, limit]
+       AND ${nearbySql("(source_position->>'x')::float8", "(source_position->>'z')::float8")}`,
+    [...nearbyParams(pos, radius), limit]
   );
 
   return result.rows.map(r => {
@@ -325,36 +345,37 @@ function collectEntities(pos, radius, selfAgent) {
   }
 
   if (playerPositions && playerPositions.forEach) {
-    const best = new Map();   // characterId -> { raw, entity }
+    // 先去重再判断半径，避免把已经走远的角色按旧连接的出生点错误带回。
+    const best = new Map();
     playerPositions.forEach((p) => {
-      if (!p || !p.position) return;
-      const d = dist2D(pos.x, pos.z, Number(p.position.x) || 0, Number(p.position.z) || 0);
-      if (d > radius) return;
+      if (!p?.position || !p.characterId) return;
       const id = String(p.characterId);
-      const entity = {
+      const prev = best.get(id);
+      if (!prev || scoreEntry(p) > scoreEntry(prev)) best.set(id, p);
+    });
+    best.forEach((p, id) => {
+      const x = Number(p.position.x), z = Number(p.position.z);
+      if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+      const y = Number(p.position.y) || 0;
+      const d = dist2D(pos.x, pos.z, x, z);
+      if (d > radius) return;
+      const isSelf = id === String(selfAgent.id);
+      entities.push({
         id: p.characterId,
         // 2026-12-14 兜底：生产实测出现过「id 是 agent:guest:… 却标成真人」的条目
         //（entityType 在某个环节丢了）。`agent:` 前缀是 Agent 的合成 ID 约定
         //（agentPresenceBridge 头部红线），真人 characterId 恒为 UUID —— 用前缀兜底，
         // 不管 entityType 为什么丢，分类都不会错。entityType 仍是第一优先。
-        type: (p.entityType === 'agent' || isAgentCharacterId(p.characterId)) ? 'agent' : 'human',
+        type: (isSelf || p.entityType === 'agent' || isAgentCharacterId(id)) ? 'agent' : 'human',
         name: p.characterName,
-        position: {
-          x: Number(p.position.x) || 0,
-          y: Number(p.position.y) || 0,
-          z: Number(p.position.z) || 0
-        },
+        position: { x, y, z },
         distance: round2(d),   // 半径过滤口径（水平距离，同 /around；空间距离见 distance3D）
-        distance3D: round2(dist3D(pos.x, pos.y, pos.z, Number(p.position.x) || 0, Number(p.position.y) || 0, Number(p.position.z) || 0)),
-        // A(2026-09-23)：角色朝向（弧度）——真人上报 avatar.rotation.y，Agent 侧可能裹成 {yaw}，两形态都归一化，拿不到为 null
-        yaw: (p.rotation && Number.isFinite(Number(p.rotation.yaw))) ? Number(p.rotation.yaw) : (Number.isFinite(Number(p.rotation)) ? Number(p.rotation) : null),
+        distance3D: round2(dist3D(pos.x, pos.y, pos.z, x, y, z)),
+        yaw: readYaw(p.rotation),
         animMode: p.animMode || null,
-        isSelf: id === String(selfAgent.id)
-      };
-      const prev = best.get(id);
-      if (!prev || scoreEntry(p) > scoreEntry(prev.raw)) best.set(id, { raw: p, entity });
+        isSelf
+      });
     });
-    best.forEach((v) => entities.push(v.entity));
   }
 
   // 始终包含 self（P2 阶段 Agent 可能未入 playerPositions）
@@ -372,7 +393,7 @@ function collectEntities(pos, radius, selfAgent) {
     });
   }
 
-  return entities;
+  return entities.sort((a, b) => a.distance - b.distance);
 }
 
 // ==================== self ====================
@@ -385,8 +406,8 @@ function shapeSelf(agent, pos) {
     // 2026-09-23：**你的 y 不是渲染高度**。服务端没有地形数据，Agent 走平面
     // （agentMovementService.GROUND_Y_DEFAULT = 0），真人看到的你在哪一层由客户端贴地决定。
     positionIsServerPlane: true,
-    // 有在线连接时用实时朝向（presenceBridge 写入的 rotation 是数字 yaw），否则 0
-    rotation: { yaw: Number.isFinite(pos.yaw) ? pos.yaw : 0 }
+    // 兼容老客户端数值 yaw；只有 known 时才推断角色左右。
+    rotation: { yaw: Number.isFinite(pos.yaw) ? pos.yaw : 0, known: Number.isFinite(pos.yaw) }
   };
 }
 
@@ -487,32 +508,43 @@ function nextSeq() { return ++sequenceCounter; }
  * @param agent       Agent 主体（req.agent）
  * @param session     Agent 会话行（req.agentSession，含 current_position）
  * @param options     { radius, limit, include, x, y, z }
- * @returns { world, self, entities, objects, portals, distanceSemantics, radius, limit, timestamp, sequence }
+ * @returns { world, self, environment, area, entities, objects, portals, pets, directionSemantics, distanceSemantics, radius, limit, timestamp, sequence }
  *   entities/objects/portals 每项都带 distance（水平 2D）与 distance3D（空间 3D）
  */
 async function observe(agent, session, options) {
   const radius = clampRadius(options.radius);
   const limit = clampLimit(options.limit);
+  const types = parseInclude(options.include);
   // 缺陷 A：传 agent，使观察点优先取 playerPositions 中的实时位置（self 与 distance 共用此 pos）
   const pos = resolvePosition(options, session, agent);
 
-  const [objects, adSlots, portals, entities, world] = await Promise.all([
-    queryObjects(pos, radius, limit, options.include),
-    queryAdSlots(pos, radius, limit),
+  const observer = options.x != null && options.z != null ? resolvePosition({}, session, agent) : pos;
+  const [objects, adSlots, portals, entities, world, environment, area, pets] = await Promise.all([
+    queryObjects(pos, radius, limit, types),
+    !types.length || types.includes('ad_slot') ? queryAdSlots(pos, radius, limit) : [],
     queryPortals(pos, radius, limit),
     Promise.resolve(collectEntities(pos, radius, agent)),
-    getWorldInfo()
+    getWorldInfo(),
+    getEnvironment(),
+    getArea(pos),
+    // 宠物服务暂不可用时仍保留其他观察结果，null 与附近没有宠物的 [] 区分。
+    agentPets.nearby(pos, radius, limit, observer).catch(() => null)
   ]);
 
-  // objects 与 ad_slots 合并（ad_slot 作为 type='ad_slot' 的 object，与 /around 一致）
-  const allObjects = [...objects, ...adSlots];
+  // 广告位属于 objects，合并后再按距离截断，避免广告位排在较远的物体之后。
+  const allObjects = [...objects, ...adSlots].sort((a, b) => a.distance - b.distance).slice(0, limit);
+  const describe = item => withDirection(pos, item);
 
   return {
     world,
+    environment,
+    area,
     self: shapeSelf(agent, pos),
-    entities,
-    objects: allObjects,
-    portals,
+    entities: entities.map(describe),
+    objects: allObjects.map(describe),
+    portals: portals.map(describe),
+    pets: pets === null ? null : pets.map(describe),
+    directionSemantics: 'Map north=+Z, east=+X. offset=target minus observation center in meters. relativeDirection uses live agent yaw only.',
     // 距离语义（2026-09-23）：distance=水平(2D，忽略 y)；distance3D=空间(3D)。服务端移动恒为
     // 平面（y=0，无地形数据），真人/AI 的渲染高度由客户端贴地决定 → 小 distance ≠ 同一层。
     distanceSemantics: 'distance=horizontal(2D,ignores y); distance3D=spatial(3D); your own y is a server-side plane estimate(=0), NOT your rendered height (clients snap avatars to terrain), so distance3D involving yourself is an upper bound; all server-side delivery checks (chat/voice/interact) use horizontal distance',

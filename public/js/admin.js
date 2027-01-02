@@ -909,6 +909,25 @@ async function deleteUser(userId, username) {
 
 // ==================== 受信任世界（联邦） ====================
 
+function trustedWorldProtocols(w) {
+  const t = PortalLocale.t;
+  const entries = w.entrypoints || {};
+  const mode = entries.policy === 'https' ? t('仅 HTTPS', 'HTTPS only') :
+    entries.policy === 'http' ? t('HTTP 优先握手', 'HTTP handshake preferred') : t('自动检测', 'Automatic');
+  const states = {
+    online: t('可用', 'Available'), disabled: t('未启用', 'Disabled'),
+    offline: t('不可用', 'Unavailable'), redirect: t('重定向', 'Redirect'),
+    'identity-changed': t('身份异常', 'Identity mismatch')
+  };
+  const status = ['http', 'https'].map(scheme => {
+    const value = w.protocols?.[scheme]?.status;
+    const label = states[value] || (entries[scheme] ? states.online : t('未验证', 'Unverified'));
+    return scheme.toUpperCase() + ' ' + label;
+  }).join(' · ');
+  return '<div style="font-size:12px;color:var(--text-secondary);line-height:1.6">' +
+    escapeHtml(mode + ' · ' + status) + '</div>';
+}
+
 async function loadWorlds() {
   const container = document.getElementById('worlds-content');
   if (!container) return;
@@ -944,7 +963,7 @@ async function loadWorlds() {
           return `
           <tr>
             <td>${dupBadge}${identityBadge}${escapeHtml(w.worldName) || window.i18n.t('adminWorld.unknown')}</td>
-            <td><a href="${escapeHtml(w.worldUrl)}" target="_blank" style="color:var(--blue)">${escapeHtml(w.worldUrl)}</a></td>
+            <td><a href="${escapeHtml(w.worldUrl)}" target="_blank" style="color:var(--blue)">${escapeHtml(w.worldUrl)}</a>${trustedWorldProtocols(w)}</td>
             <td style="font-size:11px;color:var(--text-secondary)">${escapeHtml(w.worldId)}</td>
             <td>
               <button class="btn btn-sm" onclick="rebindTrustedWorld('${escapeHtml(w.worldId)}')" data-i18n="adminWorld.rebind">重新绑定</button>

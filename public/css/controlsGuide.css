@@ -120,6 +120,21 @@ body.lm-masking #controls-hint { z-index: 1190; }
 .guide-resources { font-size: 13px; gap: 0 22px; padding: 8px 0 4px; }
 .guide-resources a { padding: 6px 0; }
 .guide-footer { flex-direction: column; padding: 6px var(--pad) 14px; gap: 10px; text-align: center; }
+.guide-actions { display: flex; gap: 10px; width: 100%; }
+#controls-hint #guide-language {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 0 0 106px;
+  border: 1px solid #355b61;
+  border-radius: 10px;
+  background: #112933;
+  color: #d8f9f1;
+  font-weight: 600;
+}
+#guide-language svg { width: 18px; height: 18px; }
+#controls-hint #guide-language:hover { background: #174340; }
 #controls-hint #close-controls-hint {
   width: 100%;
   padding: 10px;

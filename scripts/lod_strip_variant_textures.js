@@ -73,6 +73,13 @@ async function main() {
       continue;
     }
 
+    // 超大模型的浏览档独立显示，必须保留材质和小贴图。
+    if (require('../src/services/lodProfile').analyzeGlb(sourcePath)?.heavy) {
+      skipped += 1;
+      rows.push({ file: path.basename(vPath), result: 'skip', reason: 'standalone-textures' });
+      continue;
+    }
+
     if (DRY) {
       // dry 模式：只做闸门预判（网格名兼容性），不写盘
       const src = parseGlb(sourcePath);

@@ -1,6 +1,7 @@
 'use strict';
 
 const { schema } = require('./shared');
+const { kinds, restricted } = require('../../services/displayTranslations');
 const { isDeepStrictEqual } = require('node:util');
 
 // Explicit projections per domain. Never expose arbitrary table names, columns or SQL.
@@ -31,7 +32,7 @@ const lists={
   },
   system:{
     controls:['ui_controls','control_id','control_name','category,position_x,position_y,width,height,is_enabled,is_visible,mobile_width,mobile_height,updated_at'],
-    translations:['display_translations',"kind||'/'||original",'original','kind,source_locale,translation,updated_at'],
+    translations:["(SELECT * FROM display_translations WHERE kind NOT IN ('rewardDetail','rewardPool','pet')) AS public_entries","kind||'/'||original",'original','kind,source_locale,translation,updated_at'],
     providers:['ai_providers','id','display_name','provider_type,is_enabled,is_default,updated_at'],
     agents:['agents','id','name','status,can_teleport,push_tier,created_at'],
     users:['users','id',"left(username,1)||'***'",'role,federation_user,created_at'],
@@ -122,9 +123,11 @@ tools.push(
 
 tools.push({
   name:'admin_translate',scope:'system',write:true,description:'发布或修订单条中英译文。请保持原文精确匹配，预览已有人工译文后再提交',
-  inputSchema:schema({kind:choice(['character','scene','reward','region','task','intro','interaction']),
+  inputSchema:schema({kind:choice(kinds),
     original:text(500),sourceLocale:choice(['zh-CN','en-US']),translation:text(1000)},['kind','original','sourceLocale','translation']),
   async preview({kind,original,sourceLocale,translation},ctx) {
+    if (restricted.includes(kind) && !ctx.scopes.includes('economy')) ctx.reject('需要经济与发放权限','DENIED',403);
+    if (['action','weapon','pet'].includes(kind) && !ctx.scopes.includes('library')) ctx.reject('需要资产、声音与角色权限','DENIED',403);
     if (!original.trim() || !translation.trim()) ctx.reject('原文和译文不能为空');
     const {rows:[before]}=await ctx.query('SELECT source_locale,translation,xmin::text AS revision FROM display_translations WHERE kind=$1 AND original=$2'+
       (ctx.confirming?' FOR UPDATE':''),[kind,original.trim()]);

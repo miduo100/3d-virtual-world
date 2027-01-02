@@ -14,6 +14,13 @@ class API {
       };
 
       const token = localStorage.getItem('token');
+      const journey = endpoint.startsWith('/inventory/') || endpoint === '/federation/teleport/generate';
+      const playerId = journey && localStorage.getItem('userId');
+      if (journey) {
+        options.mode = 'same-origin';
+        options.redirect = 'error';
+        options.cache = 'no-store';
+      }
       if (token) {
         options.headers['Authorization'] = `Bearer ${token}`;
       }
@@ -56,12 +63,19 @@ class API {
           // token 失效兜底：弹出登录框，重登成功后自动重试原请求（仅一次）
           const invalidToken = API._isTokenInvalid(err);
           if (invalidToken) window.gameWorld?.buildingManager?.revokeAdminPermission(token);
+          // 联邦身份失效时不能用本站登录重试，否则拾取会落入错误的背包。
+          if (invalidToken && window.FederationTravel?.managed()) {
+            err.code = 'SESSION_EXPIRED';
+            err.message = FederationTravel.errorMessage(err);
+            throw err;
+          }
           if (invalidToken && !(_retryState && _retryState.retried) && window.AuthPrompt) {
             try {
               await window.AuthPrompt.prompt();
             } catch (e) {
               throw err; // 用户取消登录：维持原始错误
             }
+            if (journey && playerId !== localStorage.getItem('userId')) throw err;
             return await this.request(method, endpoint, data, { retried: true });
           }
 

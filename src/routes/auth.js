@@ -196,8 +196,12 @@ router.get('/me', async (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
+    res.set('Cache-Control', 'private, no-store');
+    const localLogin = require('../services/homeProfile').direct(decoded);
+    if (!localLogin) delete result.rows[0].email;
     res.json({
       success: true,
+      localLogin,
       user: result.rows[0]
     });
   } catch (error) {

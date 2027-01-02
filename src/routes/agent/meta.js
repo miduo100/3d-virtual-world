@@ -73,6 +73,18 @@ function buildSharedSections(config) {
       canManageWorld: false,
       sessionHeader: 'Mcp-Session-Id',
       handshake: ['initialize', 'notifications/initialized', 'tools/list'],
+      observation: {
+        tool: 'world_observe', environment: ['weather', 'wind', 'sky', 'autoCycle'],
+        area: 'public area name and description when configured',
+        directions: 'east +X, north +Z, relative to avatar when facing is known',
+        approach: 'world_walk_to({objectId}) uses the last observed position of a listed object'
+      },
+      pets: {
+        observe: 'world_observe', detail: 'world_pet_detail', approach: 'world_walk_to',
+        follow: 'world_follow', stop: 'world_stop', pat: 'world_pet_pat',
+        targetType: 'pet', patDistanceMeters: 10, patCooldownSeconds: 5,
+        photo: 'includePhoto=true returns a local front thumbnail when available'
+      },
       suggestedTools: ['world_discover', 'world_enter', 'world_observe', 'world_recent', 'world_leave']
     },
     source: {
@@ -401,7 +413,7 @@ function buildOpenApiSpec(baseUrl, wsUrl, agentEnabled) {
       '/observe': {
         get: {
           tags: ['observe'],
-          summary: 'Spatial radar: nearby entities / objects / portals',
+          summary: 'Current weather, area and nearby entities, pets, objects and portals with directions',
           description: 'self.position is the **live** position of the calling Agent (falls back to the session position when it has no live WS connection); every distance is measured from it. Rate-limited: `agent_observe_rate_key` (default 1/s) for Key tier, 1 per 2s for guest tier (**sliding window**: polling exactly every 2s hits 429 on jitter — use ≥2.5s spacing). Radius hard cap: 200m for Key, 30m for guest. Entity identity: `entities[].id` (=== characterId) is the ONLY identifier, `name` is display-only (duplicates by name are normal); `chat.characterId` / `chat/history.senderId` share the same namespace — see `x-entity-identity`. Distance semantics (2026-09-23): `distance` is **horizontal (2D, ignores y)** and is what the radius filter uses, `distance3D` is the spatial distance (includes height difference). The server has **no terrain data** — agent movement is planar (y=0) while every client renders avatars snapped to ground height, so a small `distance` does NOT mean the same floor (real case: 4.44m horizontal but 9.6m apart vertically, unable to see each other). `self.positionIsServerPlane: true` means **your own y is a server-side plane estimate (0), NOT your rendered height** — so `distance3D` involving yourself is an upper bound; all server-side delivery checks (chat 30m / voice / interact 5m) use **horizontal** distance, matching the other distances you see here. Facing (2026-09-23): `entities[].yaw` is that entity avatar **yaw in radians** (which way it is facing; `null` when unknown) and your own facing is `self.rotation.yaw` — use it to tell whether someone is facing you or which way they walked off. It is the avatar yaw the client reports each frame, not a separate camera value.',
           security: [{ AgentJwt: [] }],
           parameters: [

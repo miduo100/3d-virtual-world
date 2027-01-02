@@ -26,6 +26,9 @@ const { resolveClientIp } = require('../middleware/clientIp');
 const { getBehaviorState } = require('../services/petBehaviorCycleService');
 const petVisits = require('../services/petVisitService');
 const petSound = require('../services/petSoundProfile');
+const { listPublicPets, normalizePhotos, photoUrl } = require('../services/publicPets');
+const { canAutoDescribe, describeIfRequested } = require('../services/petAppearance');
+const motion = require('../../public/js/petMotion');
 
 // ── 常量 ──────────────────────────────────────────────
 const SLOT_WHITELIST = ['front', 'left45', 'right45', 'left', 'right', 'back', 'top'];
@@ -75,14 +78,6 @@ function interactThrottled(key) {
   interactThrottle.set(key, now);
   if (interactThrottle.size > 50000) interactThrottle.clear();
   return false;
-}
-
-// ── P2 可配置 CDN 前缀：数据库只存相对路径，输出层按 PET_CDN_BASE 拼接，
-//    将来上 OSS/COS/CDN 只需加一行 .env，无需迁移数据库 ──
-const PET_CDN_BASE = String(process.env.PET_CDN_BASE || '').replace(/\/+$/, '');
-function photoUrl(relPath) {
-  if (!relPath) return relPath;
-  return PET_CDN_BASE ? (PET_CDN_BASE + relPath) : relPath;
 }
 
 // ── P1 上传 sharp 并发闸：最多 SHARP_CONCURRENCY 张同时转码，防扎堆打爆 CPU ──
@@ -165,28 +160,13 @@ async function writePhotos(petId, slots) {
     const aspect = await processPhoto(s.buffer, outDir, s.slot, petId);
     photos.push({
       slot: s.slot,
-      full: photoUrl(rel(petId, s.slot, '')),
-      mid: photoUrl(rel(petId, s.slot, '_mid')),
-      thumb: photoUrl(rel(petId, s.slot, '_thumb')),
+      full: rel(petId, s.slot, ''),
+      mid: rel(petId, s.slot, '_mid'),
+      thumb: rel(petId, s.slot, '_thumb'),
       aspect: aspect
     });
   }
   return photos;
-}
-
-// 输出层：补齐 CDN 前缀 + mid + aspect（老数据回退，兼容）
-function normalizePhotos(photos) {
-  if (!Array.isArray(photos)) return [];
-  return photos.map(ph => {
-    const thumb = photoUrl(ph.thumb);
-    return {
-      slot: ph.slot,
-      full: photoUrl(ph.full),
-      mid: ph.mid ? photoUrl(ph.mid) : thumb, // 老照片无 mid → 回退 thumb
-      thumb: thumb,
-      aspect: Number.isFinite(Number(ph.aspect)) && Number(ph.aspect) > 0 ? Number(ph.aspect) : null // 老照片无 aspect → 前端按 1:1 兼容
-    };
-  });
 }
 
 // ── 删除一只宠物的文件（照片 + GLB）────────────────────
@@ -229,41 +209,28 @@ router.get('/wechat-qr', async (req, res) => {
   }
 });
 
+// 半径筛选要先用全体公开宠物计算队伍和目标，再按当前时间采样。
+// 保留 pos_x/z 原锚点，客户端仍需要它们来计算运动。
+function radiusOf(params) {
+  const x = Number(params.x), z = Number(params.z), r = Number(params.r);
+  return [x, z, r].every(Number.isFinite) && r > 0 ? { x, z, r } : null;
+}
+
+function petsInRange(pets, behavior, now, { x, z, r }) {
+  const plan = motion.buildPlan(pets, behavior);
+  return pets.filter(p => {
+    const pos = motion.sample(plan, p.id, now);
+    return pos && Math.hypot(pos.x - x, pos.z - z) <= r;
+  });
+}
+
 router.get('/world', async (req, res) => {
   try {
-    const r = await query(
-      `SELECT id, name, message, photos, model_url, model_anims, sound_profile, pos_x, pos_z, pos_y,
-              like_count, pet_count, origin_world_name, origin_pet_id IS NOT NULL AS visiting
-         FROM pet_profiles
-        WHERE status IN ('building','ready') AND hidden = false
-          AND (origin_pet_id IS NULL OR id = ANY($1::uuid[]))
-        ORDER BY created_at DESC`, [petVisits.activeIds()]
-    );
-    // P1-c 可选空间裁剪（客户端默认不传，保护行为轮播全量坐标；将来大规模可按视野启用）
-    const cx = Number(req.query.x), cz = Number(req.query.z), cr = Number(req.query.r);
-    const clip = Number.isFinite(cx) && Number.isFinite(cz) && Number.isFinite(cr) && cr > 0;
-    const rows = clip
-      ? r.rows.filter(p => p.pos_x != null && p.pos_z != null &&
-          (p.pos_x - cx) * (p.pos_x - cx) + (p.pos_z - cz) * (p.pos_z - cz) <= cr * cr)
-      : r.rows;
-    const pets = rows.map(p => {
-      const photos = normalizePhotos(p.photos);
-      return {
-        id: p.id,
-        name: p.name,
-        message: p.message || null,
-        // 只下发 thumb + mid + aspect（原图宽高比，供立牌按原比例显示），不下发 full 保持轻量
-        photos: photos.map(ph => ({ slot: ph.slot, thumb: ph.thumb, mid: ph.mid, aspect: ph.aspect })),
-        model_url: photoUrl(p.model_url),
-        sound_profile: p.sound_profile,
-        model_anims: (typeof p.model_anims === 'object' && p.model_anims) ? p.model_anims : null,
-        pos_x: p.pos_x, pos_z: p.pos_z, pos_y: p.pos_y,
-        like_count: p.like_count, pet_count: p.pet_count,
-        origin_world_name: p.origin_world_name || null,
-        visiting: p.visiting || undefined
-      };
-    });
-    const behavior = await getBehaviorState();
+    const [allPets, behavior] = await Promise.all([listPublicPets(), getBehaviorState()]);
+    const now = Date.now();
+    const range = radiusOf(req.query);
+    const pets = range ? petsInRange(allPets, behavior, now, range) : allPets;
+    res.set('X-Pet-Time', String(now));
     // P1-a 内容指纹 ETag：任一宠物元数据/点赞/行为变化 → ETag 变 → 全量返回；否则 304 零负载
     const payload = { success: true, pets, behavior };
     const body = JSON.stringify(payload);
@@ -284,18 +251,29 @@ router.get('/world', async (req, res) => {
 router.get('/mine', authenticateToken, async (req, res) => {
   try {
     const r = await query(
-      `SELECT id, name, message, status, reject_reason, photos, like_count, pet_count,
+      `SELECT id, name, message, appearance, owner_alias, status, hidden, reject_reason, photos, like_count, pet_count,
               pos_x, pos_y, pos_z, origin_world_name, origin_pet_id IS NOT NULL AS visiting, sound_profile, created_at
          FROM pet_profiles
         WHERE user_id = $1 AND (origin_pet_id IS NULL OR id = ANY($2::uuid[]))
         ORDER BY created_at DESC`,
       [req.userId, petVisits.activeIds()]
     );
-    const pets = r.rows.map(p => ({
+    let rows = r.rows;
+    const range = radiusOf(req.query);
+    if (range) {
+      const [allPets, behavior] = await Promise.all([listPublicPets(), getBehaviorState()]);
+      const nearby = petsInRange(allPets, behavior, Date.now(), range);
+      const ids = new Set(nearby.map(p => p.id));
+      rows = rows.filter(p => ids.has(p.id));
+    }
+    const pets = rows.map(p => ({
       id: p.id,
       name: p.name,
       message: p.message || null,
+      appearance: p.appearance || null,
+      owner_alias: p.owner_alias || null,
       status: p.status,
+      hidden: p.hidden,
       reject_reason: p.reject_reason || null,
       sound_profile: p.sound_profile,
       visiting: p.visiting,
@@ -306,12 +284,58 @@ router.get('/mine', authenticateToken, async (req, res) => {
       origin_world_name: p.origin_world_name || null,
       created_at: p.created_at
     }));
-    res.json({ success: true, pets });
+    res.json({ success: true, pets, can_auto_describe: await canAutoDescribe() });
   } catch (e) {
     console.error('[pets] /mine 失败:', e);
     res.status(500).json({ success: false, error: '获取我的宠物失败' });
   }
 });
+
+// 新增、驳回重传和个人中心编辑共用校验。缺字段保留旧值，显式空串清空。
+function readProfile(body = {}, creating = false) {
+  const data = {};
+  for (const [key, label, limit] of [
+    ['name', '名字', 20], ['message', '寄语', 60],
+    ['appearance', '外貌', 120], ['owner_alias', '主人称呼', 20]
+  ]) {
+    if (body[key] === undefined) continue;
+    const value = body[key] ?? '';
+    if (typeof value !== 'string') return { error: label + '应为文字' };
+    const clean = value.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' ').trim();
+    if (Array.from(clean).length > limit) return { error: label + '最多 ' + limit + ' 字' };
+    data[key] = clean;
+  }
+  if ((creating || data.name !== undefined) && !data.name) return { error: '宠物名字必填' };
+  if (body.sound_profile !== undefined && !petSound.valid(body.sound_profile)) return { error: '无效的宠物声音' };
+  data.sound = body.sound_profile;
+  data.auto = [true, 'true', '1'].includes(body.auto_describe) && !data.appearance;
+  return data;
+}
+
+// 分离照片和外貌版本。点赞或抚摸不影响识别，换图和人工改写会使先前的识别结果失效。
+async function saveProfile(req, id, data, photos) {
+  const { name, message, sound, owner_alias, appearance, auto } = data;
+  const result = await query(
+    `UPDATE pet_profiles SET name=COALESCE($1,name),
+       message=CASE WHEN $2::text IS NULL THEN message ELSE NULLIF($2,'') END,
+       sound_profile=COALESCE($3,sound_profile),
+       owner_alias=CASE WHEN $4::text IS NULL THEN owner_alias ELSE NULLIF($4,'') END,
+       appearance=CASE WHEN $5::text IS NULL THEN appearance ELSE NULLIF($5,'') END,
+       appearance_revision=appearance_revision + CASE WHEN $6 THEN 1 ELSE 0 END,
+       photos=COALESCE($7::jsonb,photos),
+       status=CASE WHEN $7::jsonb IS NULL THEN status ELSE 'pending' END,
+       reject_reason=CASE WHEN $7::jsonb IS NULL THEN reject_reason ELSE NULL END,
+       updated_at=NOW()
+     WHERE id=$8 AND user_id=$9 AND origin_pet_id IS NULL
+     RETURNING id, status, appearance, appearance_revision`,
+    [name, message, sound, owner_alias, photos ? (appearance || '') : (auto ? null : appearance),
+     !!photos || auto || appearance !== undefined, photos ? JSON.stringify(photos) : null, id, req.userId]
+  );
+  const pet = result.rows[0];
+  if (!pet) return null;
+  const status = auto ? await describeIfRequested(req, pet, UPLOAD_ROOT) : (appearance ? 'manual' : 'skipped');
+  return { success: true, pet: { id, status: pet.status }, auto_describe_status: status };
+}
 
 // =====================================================================
 // POST / —— 玩家 JWT：上传（按槽位 multipart）
@@ -319,15 +343,8 @@ router.get('/mine', authenticateToken, async (req, res) => {
 router.post('/', upload.fields(SLOT_FIELDS), async (req, res) => {
   try {
     const userId = req.userId;
-    const name = String(req.body.name || '').trim();
-    const message = String(req.body.message || '').trim();
-    const agree = String(req.body.agree || '');
-    const sound = req.body.sound_profile === undefined ? 'auto' : req.body.sound_profile;
-    if (!petSound.valid(sound)) return res.status(400).json({ success: false, error: '无效的宠物声音' });
-
-    if (!name) return res.status(400).json({ success: false, error: '宠物名字必填' });
-    if (name.length > 20) return res.status(400).json({ success: false, error: '名字最多 20 字' });
-    if (message.length > 60) return res.status(400).json({ success: false, error: '寄语最多 60 字' });
+    const data = readProfile(req.body, true);
+    if (data.error) return res.status(400).json({ success: false, error: data.error });
 
     const slots = collectSlots(req);
     const v = validateSlots(slots);
@@ -354,13 +371,13 @@ router.post('/', upload.fields(SLOT_FIELDS), async (req, res) => {
     const inserted = await query(
       `INSERT INTO pet_profiles (user_id, name, message, status, sound_profile)
        VALUES ($1, $2, $3, 'pending', $4) RETURNING id`,
-      [userId, name, message || null, sound]
+      [userId, data.name, data.message || null, data.sound || 'auto']
     );
     const petId = inserted.rows[0].id;
     const photos = await writePhotos(petId, slots);
-    await query('UPDATE pet_profiles SET photos = $1, updated_at = NOW() WHERE id = $2', [JSON.stringify(photos), petId]);
-
-    res.json({ success: true, pet: { id: petId, status: 'pending' } });
+    const result = await saveProfile(req, petId, data, photos);
+    if (!result) return res.status(404).json({ success: false, error: '宠物不存在' });
+    res.json(result);
   } catch (e) {
     if (e && e.code === 'LIMIT_FILE_SIZE') {
       return res.status(413).json({ success: false, error: '单张照片不能超过 8MB' });
@@ -374,7 +391,7 @@ router.post('/', upload.fields(SLOT_FIELDS), async (req, res) => {
 });
 
 // =====================================================================
-// PATCH /:id —— 玩家 JWT：改名字/寄语/声音（仅本人，副本 403）
+// PATCH /:id —— 玩家 JWT：改公开资料和声音（仅本人，副本 403）
 // =====================================================================
 router.patch('/:id', async (req, res) => {
   try {
@@ -385,18 +402,11 @@ router.patch('/:id', async (req, res) => {
     if (pet.user_id !== userId) return res.status(403).json({ success: false, error: '无权操作该宠物' });
     if (pet.origin_pet_id) return res.status(403).json({ success: false, error: '来自其它世界的宠物副本不能修改' });
 
-    const name = req.body.name !== undefined ? String(req.body.name).trim() : pet.name;
-    const message = req.body.message !== undefined ? String(req.body.message).trim() : (pet.message || '');
-    const sound = req.body.sound_profile;
-    if (sound !== undefined && !petSound.valid(sound)) return res.status(400).json({ success: false, error: '无效的宠物声音' });
-    if (!name || name.length > 20) return res.status(400).json({ success: false, error: '名字必填且最多 20 字' });
-    if (message.length > 60) return res.status(400).json({ success: false, error: '寄语最多 60 字' });
-
-    await query(`UPDATE pet_profiles SET name=COALESCE($1,name),
-       message=CASE WHEN $2::text IS NULL THEN message ELSE NULLIF($2,'') END,
-       sound_profile=COALESCE($3,sound_profile), updated_at=NOW() WHERE id=$4`,
-      [req.body.name === undefined ? null : name, req.body.message === undefined ? null : message, sound ?? null, pet.id]);
-    res.json({ success: true });
+    const data = readProfile(req.body);
+    if (data.error) return res.status(400).json({ success: false, error: data.error });
+    const result = await saveProfile(req, pet.id, data);
+    if (!result) return res.status(404).json({ success: false, error: '宠物不存在' });
+    res.json(result);
   } catch (e) {
     console.error('[pets] PATCH 失败:', e);
     res.status(500).json({ success: false, error: '修改失败' });
@@ -419,12 +429,13 @@ router.post('/:id/resubmit', upload.fields(SLOT_FIELDS), async (req, res) => {
     const v = validateSlots(slots);
     if (!v.ok) return res.status(v.code).json({ success: false, error: v.error });
 
+    const data = readProfile(req.body);
+    if (data.error) return res.status(400).json({ success: false, error: data.error });
     const photos = await writePhotos(pet.id, slots);
-    await query(
-      `UPDATE pet_profiles SET photos=$1, status='pending', reject_reason=NULL, updated_at=NOW() WHERE id=$2`,
-      [JSON.stringify(photos), pet.id]
-    );
-    res.json({ success: true, pet: { id: pet.id, status: 'pending' } });
+    const result = await saveProfile(req, pet.id, data, photos);
+    if (!result) return res.status(404).json({ success: false, error: '宠物不存在' });
+    notifyVisibility(pet, true);
+    res.json(result);
   } catch (e) {
     if (e && e.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ success: false, error: '单张照片不能超过 8MB' });
     console.error('[pets] resubmit 失败:', e);
@@ -433,6 +444,19 @@ router.post('/:id/resubmit', upload.fields(SLOT_FIELDS), async (req, res) => {
 });
 
 // =====================================================================
+// 只通知原先可见的宠物离场，不广播未审核条目的 ID。
+function notifyVisibility(pet, hidden) {
+  if (!['building', 'ready'].includes(pet.status) || !!pet.hidden === hidden) return;
+  if (pet.origin_pet_id && !petVisits.isActive(pet.id)) return;
+  try {
+    require('../websocket/wsServer').broadcastToAll({
+      type: 'PET_VISIT_CHANGE', payload: { removed: hidden ? [pet.id] : [], added: !hidden }
+    });
+  } catch (err) {
+    console.warn('[Pets] 名单变化等待轮询同步:', err.message);
+  }
+}
+
 // POST /:id/hide —— 玩家 JWT：收起外来副本（本地宠物 403）
 // =====================================================================
 router.post('/:id/hide', async (req, res) => {
@@ -445,6 +469,7 @@ router.post('/:id/hide', async (req, res) => {
     if (!pet.origin_pet_id) return res.status(403).json({ success: false, error: '本地宠物不能收起' });
     const hidden = req.body.hidden === true || req.body.hidden === 'true';
     await query('UPDATE pet_profiles SET hidden=$1, updated_at=NOW() WHERE id=$2', [hidden, pet.id]);
+    notifyVisibility(pet, hidden);
     res.json({ success: true, hidden });
   } catch (e) {
     console.error('[pets] hide 失败:', e);
@@ -466,6 +491,7 @@ router.delete('/:id', async (req, res) => {
 
     await removePetFiles(pet);
     await query('DELETE FROM pet_profiles WHERE id = $1', [pet.id]);
+    notifyVisibility(pet, true);
     res.json({ success: true });
   } catch (e) {
     console.error('[pets] DELETE 失败:', e);

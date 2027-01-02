@@ -68,6 +68,12 @@
     if (opts.auth !== false && state.token) headers['Authorization'] = 'Bearer ' + state.token;
     if (opts.headers) Object.keys(opts.headers).forEach(function (k) { headers[k] = opts.headers[k]; });
     var init = { method: opts.method || 'GET', headers: headers };
+    if (path.startsWith('/api/scene/teleport/') || path === '/api/scene/profile' || path === '/api/scene/session') {
+      init.mode = 'same-origin';
+      init.redirect = 'error';
+      init.cache = 'no-store';
+      if (path === '/api/scene/teleport/receive') init.credentials = 'omit';
+    }
     if (opts.body !== undefined) {
       headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(opts.body);
@@ -296,6 +302,9 @@
       if (state.readyShown && !state.errorShown && !state.dead) hideOverlay();
     }, 280);
     updateHud();
+    const bag = FederationTravel.bagMessage(state.legacyBagResult);
+    state.legacyBagResult = null;
+    if (bag) showToast(bag, 8000);
   }
 
   function exitScene() {
@@ -393,7 +402,7 @@
       var slug = m ? m[1] : null;
       if (!slug) {
         var act = await fetch('/api/scene/active').then(function (r) { return r.json(); }).catch(function () { return { active: 'genesis' }; });
-        if (!act || !act.active || act.active === 'genesis') { location.replace('/world'); return; }
+        if (!act || !act.active || act.active === 'genesis') { FederationTravel.fallbackToWorld(); return; }
         slug = act.active;
       }
       state.slug = slug;
@@ -413,25 +422,38 @@
 
       if (!state.cfg.enabled) return showFatal(PlayerText.t("这个作品已停用"));
 
-      // 联邦到达：/?teleport=true&token=<联邦令牌> → 换成场景会话（成功就直接进作品）
-      try {
-        var _qs = new URLSearchParams(location.search);
-        if (_qs.get('teleport') === 'true' && _qs.get('token')) {
-          try {
-            var _arr = await apiFetch('/api/scene/teleport/receive', {
-              method: 'POST', auth: false,
-              body: { appId: state.cfg.appId, teleportToken: _qs.get('token') }
-            });
-            onAuthed(_arr.token, _arr.user);
-            state.arrival = _arr.arrival || null;
-            try { history.replaceState(null, '', location.pathname); } catch (e) { /* ignore */ }
-            try { await loadSession(); } catch (e) { /* 用到达返回的身份继续 */ }
-            return enterGame();
-          } catch (eArr) {
-            console.warn('[playShell] 联邦到达失败:', eArr && eArr.message);
+      // 联邦到达优先于已有登录。凭证只由外壳接收，不传入作品 iframe。
+      var ticket = FederationTravel.takeArrival();
+      if (ticket) {
+        try {
+          var arrived = await apiFetch('/api/scene/teleport/receive', {
+            method: 'POST', auth: false,
+            ...FederationTravel.receiveRequest(ticket, state.cfg.appId)
+          });
+          const homeToken = await FederationTravel.homeLoginOnReturn(arrived);
+          if (homeToken) {
+            try {
+              const ex = await apiFetch('/api/scene/auth/exchange', {
+                method: 'POST', auth: false, headers: { Authorization: 'Bearer ' + homeToken },
+                body: { appId: state.cfg.appId }
+              });
+              if (ex.token && ex.user?.id === arrived.user.id && read('token') === homeToken) {
+                arrived.mainToken = homeToken;
+                arrived.token = ex.token;
+                arrived.inventoryInfo = null;
+              }
+            } catch (_) { /* 仅使用已核验的到达会话 */ }
           }
+          onAuthed(arrived.token, arrived.user);
+          saveMainSession(arrived);
+          state.legacyBagResult = arrived.legacyBagResult;
+          state.arrival = arrived.arrival || null;
+          try { await loadSession(); } catch (_) { /* 使用本次到达的身份 */ }
+          return enterGame();
+        } catch (error) {
+          return showAuth(FederationTravel.errorMessage(error));
         }
-      } catch (eQs) { /* ignore */ }
+      }
 
       // 已有令牌 → 试会话
       state.token = read(tokenKey);
@@ -475,9 +497,17 @@
     }
   }
 
+  // state.user 会经 SDK 交给作品。邮箱与审批内容仅供外壳的个人资料面板读取。
+  function publicUser(user) {
+    if (!user) return null;
+    const { id, username, nickname, role, guest } = user;
+    return { id, username, nickname, role, guest };
+  }
+
   async function loadSession() {
     var s = await apiFetch('/api/scene/session');
-    state.user = s.user || null;
+    window.HomeProfile?.mark(s.profilePolicy);
+    state.user = publicUser(s.user);
     state.character = s.character || null;
     state.isGuest = !!s.isGuest;
     if (s.scene && s.scene.authMode) state.cfg.authMode = s.scene.authMode;
@@ -533,17 +563,19 @@
   function onAuthed(token, user) {
     state.token = token;
     store(tokenKey, token);
-    state.user = user || null;
+    state.user = publicUser(user);
     state.isGuest = !!(user && user.guest);
   }
 
   // 在外壳页登录/注册成功后，把主世界登录态也写进同源 localStorage（/world 与其它作品免重复登录）
   function saveMainSession(res) {
     try {
-      if (res && res.mainToken) store('token', res.mainToken);
-      if (res && res.user && res.user.id) store('userId', res.user.id);
-      if (res && res.characterId) store('characterId', res.characterId);
-      if (res?.mainToken && res.user?.id) window.i18n?.syncAccount?.();
+      if (!res?.mainToken || !res.user?.id) return;
+      FederationTravel.newSession(res.inventoryInfo, res.user.id, tokenKey);
+      store('token', res.mainToken);
+      store('userId', res.user.id);
+      store('characterId', res.characterId);
+      window.i18n?.syncAccount?.();
     } catch (e) { /* ignore */ }
   }
 
@@ -567,7 +599,6 @@
     var res = await apiFetch('/api/scene/auth/guest', { method: 'POST', auth: false, body: body });
     if (res.user && res.user.id) store(guestIdKey, res.user.id);
     onAuthed(res.token, res.user);
-      saveMainSession(res);
     state.character = null;
     state.isGuest = true;
     try { await loadSession(); } catch (e) { /* ignore */ }
@@ -575,6 +606,9 @@
   }
 
   async function doLogout() {
+    state.legacyBagResult = null;
+    window.HomeProfile?.mark(null);
+    closeProfilePanel();
     try { await apiFetch('/api/scene/auth/logout', { method: 'POST' }); } catch (e) { /* ignore */ }
     state.token = null;
     state.user = null;
@@ -587,6 +621,7 @@
     // 退出登录 = 所有作品一起退：清掉本浏览器所有场景令牌（否则切到去过的作品会被旧场景令牌自动登进去）
     try { Object.keys(localStorage).forEach(function (k) { if (k.indexOf('gs_token_') === 0) localStorage.removeItem(k); }); } catch (e) { /* ignore */ }
     // 同源单点登录：退出作品 = 退出主世界（清主世界令牌），否则换个作品又自动登进去了
+    FederationTravel.resetInventory();
     store('token', null);
     store('userId', null);
     store('characterId', null);
@@ -604,9 +639,10 @@
   // ==================== 进入作品 ====================
 
   function updateHud() {
-    var name = state.user ? (state.user.nickname || state.user.username) : PlayerText.t("玩家");
+    var name = state.character?.name || (state.user ? (state.user.nickname || state.user.username) : PlayerText.t("玩家"));
     $('hudUser').textContent = name + (state.isGuest ? PlayerText.t("（游客）") : '');
     $('hud').style.display = 'flex';
+    window.HomeProfile?.remind();
   }
 
   async function enterGame() {
@@ -770,8 +806,8 @@
           var rw = await apiFetch('/api/scene/rewards/request', { method: 'POST', body: { ruleKey: String(params.ruleKey || '') } });
           upsertPendingReward(rw);
           reply(source, id, true, {
-            pending: true, claimId: rw.claimId, ruleKey: rw.ruleKey, title: rw.title,
-            desc: rw.desc || null, expiresAt: rw.expiresAt, deduped: !!rw.deduped
+            pending: true, claimId: rw.claimId, ruleKey: rw.ruleKey, title: PlayerText.content('reward', rw.title),
+            desc: PlayerText.content('reward', rw.desc) || null, expiresAt: rw.expiresAt, deduped: !!rw.deduped
           });
           return;
         }
@@ -902,12 +938,12 @@
         }
         case 'teleport.go': {
           var o = params.opts || {};
-          var r12 = await apiFetch('/api/scene/teleport/prepare', {
-            method: 'POST',
-            body: { scene: params.scene, worldId: params.worldId, worldUrl: params.worldUrl, data: o.data, position: o.position }
+          var url = await prepareTravel({
+            scene: params.scene, worldId: params.worldId, worldUrl: params.worldUrl, data: o.data, position: o.position
           });
-          reply(source, id, true, { url: r12.url });
-          setTimeout(function () { location.href = r12.url; }, 80);
+          // 作品只收到结果。不能将含有传送凭证的 URL 交给 iframe。
+          reply(source, id, true, { success: true });
+          setTimeout(function () { followTravel(url); }, 80);
           return;
         }
 
@@ -1087,6 +1123,7 @@
         '<div class="inventory-item-icon">' + icon + '</div>' +
         '<div class="inventory-item-name">' + PlayerText.contentHtml('reward', item.reward_name, '未知物品') + '</div>' +
         '<div class="inventory-item-desc">' + PlayerText.labelHtml(item.is_used ? '已使用' : '未使用') + '</div>';
+      FederationTravel.labelVoucher(itemEl, item);
       itemEl.addEventListener('click', function () { showItemDetail(item); });
       listEl.appendChild(itemEl);
     });
@@ -1102,16 +1139,16 @@
   function showItemDetail(item) {
     var modal = document.createElement('div');
     modal.style.cssText = 'position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0, 0, 0, 0.8); display: flex; justify-content: center; align-items: center; z-index: 3000;';
-    var safeUrl = /^https?:\/\//i.test(String(item.platform_url || '')) ? item.platform_url : '';
+    var safeUrl = !item.legacy_external && /^https?:\/\//i.test(String(item.platform_url || '')) ? item.platform_url : '';
     var acquired = item.acquired_at ? new Date(item.acquired_at).toLocaleString(PlayerText.locale()) : '-';
     modal.innerHTML =
-      '<div style="background: rgba(0, 0, 0, 0.95); border: 3px solid #ffc107; border-radius: 15px; padding: 30px; max-width: 400px; width: 90%; color: #ffc107; font-family: \'Courier New\', monospace;">' +
-        '<div style="text-align: center; margin-bottom: 20px;">' +
+      '<div style="background: rgba(0, 0, 0, 0.95); border: 3px solid #ffc107; border-radius: 15px; padding: 30px; max-width: 400px; width: 90%; box-sizing:border-box; max-height:90vh; overflow:auto; overflow-wrap:anywhere; color: #ffc107; font-family: \'Courier New\', monospace;">' +
+        '<div data-voucher-origin style="text-align: center; margin-bottom: 20px;">' +
           '<div style="font-size: 48px; margin-bottom: 10px;">🎁</div>' +
           '<div style="font-size: 20px; font-weight: bold;">' + PlayerText.contentHtml('reward', item.reward_name, '未知物品') + '</div>' +
         '</div>' +
         '<div style="background: rgba(255, 193, 7, 0.1); border-radius: 8px; padding: 15px; margin-bottom: 20px;">' +
-          '<div style="margin-bottom: 10px;"><span style="color: #888;" data-pt="描述：">' + PlayerText.t("描述：") + '</span><span style="color: #ffeb3b;">' + PlayerText.contentHtml('reward', item.reward_desc, '暂无描述') + '</span></div>' +
+          '<div style="margin-bottom: 10px;"><span style="color: #888;" data-pt="描述：">' + PlayerText.t("描述：") + '</span><span style="color: #ffeb3b;">' + PlayerText.rewardDescHtml(item) + '</span></div>' +
           '<div style="margin-bottom: 10px;"><span style="color: #888;" data-pt="状态：">' + PlayerText.t("状态：") + '</span><span style="color: ' + (item.is_used ? '#888' : '#00ff00') + ';">' + PlayerText.labelHtml(item.is_used ? '已使用' : '未使用') + '</span></div>' +
           '<div style="margin-bottom: 10px;"><span style="color: #888;" data-pt="获得时间：">' + PlayerText.t("获得时间：") + '</span><span>' + esc(acquired) + '</span></div>' +
           (safeUrl ? '<div style="margin-bottom: 10px;"><span style="color: #888;" data-pt="兑换平台：">' + PlayerText.t("兑换平台：") + '</span><a href="' + esc(safeUrl) + '" target="_blank" rel="noopener" style="color: #00ffff;" data-pt="点击访问">' + PlayerText.t("点击访问") + '</a></div>' : '') +
@@ -1122,16 +1159,12 @@
           '<button id="close-detail-btn" style="flex: 1; padding: 12px; background: transparent; color: #ffc107; border: 2px solid #ffc107; border-radius: 5px; font-weight: bold; cursor: pointer; font-family: \'Courier New\', monospace;" data-pt="关闭">' + PlayerText.t("关闭") + '</button>' +
         '</div>' +
       '</div>';
+    FederationTravel.labelVoucher(modal.querySelector('[data-voucher-origin]'), item, true);
     document.body.appendChild(modal);
 
     var copyBtn = modal.querySelector('#copy-code-btn');
     if (copyBtn && item.code) {
-      copyBtn.addEventListener('click', function () {
-        navigator.clipboard.writeText(item.code).then(function () {
-          copyBtn.textContent = '✅ ' + PlayerText.t("已复制！");
-          setTimeout(function () { copyBtn.textContent = '📋 ' + PlayerText.t("复制兑换码"); }, 2000);
-        }).catch(function () {});
-      });
+      copyBtn.addEventListener('click', () => FederationTravel.copyCode(copyBtn, item.code));
     }
     var closeBtn = modal.querySelector('#close-detail-btn');
     if (closeBtn) closeBtn.addEventListener('click', function () { modal.remove(); });
@@ -1181,14 +1214,65 @@
     }
   }
 
+  // 旧世界的主世界从签名中的模板引用加载角色。只取外壳中当前玩家选择的模型。
+  function selectedTravelModel() {
+    if (!state.user?.id || read('userId') !== String(state.user.id)) return null;
+    const local = read('selectedTemplateId');
+    const templateId = local || read('fedSourceTemplateId');
+    const sourceWorldUrl = local ? location.origin : read('fedSourceWorldUrl');
+    const model = read('selectedTemplateGlbUrl');
+    let glbUrl = null;
+    if (model && model !== 'null') {
+      try {
+        const u = new URL(model, location.origin);
+        if (['http:', 'https:'].includes(u.protocol) && !u.username && !u.password) glbUrl = u.href;
+      } catch (_) { /* 仍可通过模板引用回源 */ }
+    }
+    const templateRef = templateId && sourceWorldUrl ? { sourceWorldUrl, templateId } : null;
+    return templateRef || glbUrl ? {
+      templateRef, glbUrl, sourceWorldUrl: location.origin,
+      templateName: read('selectedTemplateName'), modelHeight: read('selectedTemplateHeight')
+    } : null;
+  }
+
+  async function prepareTravel(body) {
+    const remote = Boolean(body.worldId || body.worldUrl);
+    let url;
+    if (remote) {
+      url = await FederationTravel.prepareRemote(body.worldUrl, body.worldId, (allowLegacyAccount, allowLegacyInventoryView, allowLegacyDirect) =>
+        apiFetch('/api/scene/teleport/prepare', { method: 'POST', body: {
+          ...body, travelVersion: 2, allowLegacyAccount, allowLegacyInventoryView,
+          allowLegacyDirect: allowLegacyDirect || undefined, allowLegacyBagCopy: allowLegacyInventoryView || undefined,
+          characterConfig: allowLegacyAccount ? selectedTravelModel() : null
+        } }), null, state.isGuest ? null : state.user?.id || null);
+    } else {
+      const data = await apiFetch('/api/scene/teleport/prepare', { method: 'POST', body: body });
+      if (/^\/(?:world|play\/[a-z0-9-]+)$/.test(data.url)) url = data.url;
+      else throw new ApiError('BAD_REQUEST', PlayerText.t('传送失败：缺少目标地址'));
+    }
+    if (!url) throw new ApiError('CANCELLED', PlayerText.locale() === 'en-US' ? 'Teleport cancelled.' : '已取消传送。');
+    return url;
+  }
+
+  function followTravel(url) {
+    // 同源作品覆盖层跨世界时替换主窗口，避免在嵌套页面中加载另一站。
+    if (window.parent !== window && /^https?:/.test(url)) {
+      try {
+        if (window.parent.location.origin === location.origin) {
+          window.parent.location.href = url;
+          return;
+        }
+      } catch (_) { /* 非同源宿主留在当前窗口 */ }
+    }
+    location.href = url;
+  }
+
   async function doTeleport(body) {
     panelMsg(PlayerText.t("正在准备传送…"));
     try {
-      var r = await apiFetch('/api/scene/teleport/prepare', { method: 'POST', body: body });
-      if (r && r.url) { location.href = r.url; return; }
-      panelMsg(PlayerText.t("传送失败：缺少目标地址"));
+      followTravel(await prepareTravel(body));
     } catch (e) {
-      panelMsg(e.message || PlayerText.t("传送失败"));
+      panelMsg(FederationTravel.errorMessage(e));
     }
   }
 
@@ -1224,6 +1308,7 @@
     var next = list[0];
     state.currentRewardId = next.claimId;
     $('rewardBarText').textContent = '🎁 ' + (PlayerText.content('reward', next.title) || PlayerText.t('奖励')) + ' ' + PlayerText.t("待领取") + (list.length > 1 ? PlayerText.t("（共") + ' ' + list.length + ' ' + PlayerText.t("个）") : '');
+    $('rewardBarText').title = PlayerText.content('reward', next.desc) || '';
     var btn = $('rewardBarClaim');
     if (btn) { btn.disabled = false; btn.textContent = PlayerText.t("领取"); }
     bar.style.display = 'flex';
@@ -1251,7 +1336,9 @@
       state.pendingRewards = state.pendingRewards.filter(function (x) { return x.claimId !== claimId; });
       renderRewardBar();
       var nm = PlayerText.content('reward', (r.item && r.item.rewardName) || r.title) || PlayerText.t("奖励");
-      showToast('🎉 ' + PlayerText.t("已领取「") + nm + PlayerText.t("」，已放入背包") + ' 🎒');
+      if (r.pending) showToast(PlayerText.locale() === 'en-US'
+        ? 'Saved here. Delivery to your home inventory is pending.' : '奖励已存当地，等待同步到家园。');
+      else showToast('🎉 ' + PlayerText.t("已领取「") + nm + PlayerText.t("」，已放入背包") + ' 🎒');
       var invPage = document.getElementById('inventory-page');
       if (invPage && invPage.style.display === 'flex') loadInventoryData();
     } catch (e) {
@@ -1296,12 +1383,12 @@
   // DOM/CSS 来自 index.html 的 #profile-page（同款）；数据走 /api/scene/profile + /api/public/character-templates
   var _PROFILE_ANIM_KEYS = ['idle','walk','run','jump','attack1','attack2','attack3','hit','death','turn_left','turn_right','attack_stab','attack_slash','attack_swing','attack_uppercut','draw_sword','sheath'];
 
-  function showToast(text) {
+  function showToast(text, duration = 2200) {
     var t = document.createElement('div');
     t.textContent = text;
     t.style.cssText = 'position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:5000;background:rgba(12,16,24,.92);color:#e8f1ff;border:1px solid #2b3d5c;border-radius:999px;padding:8px 18px;font-size:13px;max-width:80vw;text-align:center;';
     document.body.appendChild(t);
-    setTimeout(function () { try { t.remove(); } catch (e) {} }, 2200);
+    setTimeout(function () { try { t.remove(); } catch (e) {} }, duration);
   }
 
   async function openProfilePanel() {
@@ -1317,32 +1404,26 @@
   }
 
   function closeProfilePanel() {
+    window.HomeProfile?.close();
     var profilePage = document.getElementById('profile-page');
     if (profilePage) profilePage.style.display = 'none';
   }
 
   async function loadProfileData() {
-    try {
-      var data = await apiFetch('/api/scene/profile');
-      var u = data.user || {};
-      var c = data.character || {};
-      var setVal = function (id, v) { var el = document.getElementById(id); if (el) el.value = v == null ? '' : v; };
-      setVal('profile-nickname', c.name || '');
-      setVal('profile-realname', c.realname || '');
-      setVal('profile-email', u.email || '');
-      setVal('profile-bio', c.bio || '');
-      var uidEl = document.getElementById('profile-userid');
-      if (uidEl) uidEl.textContent = String(data.userId || u.id || '').slice(0, 8) + '...';
-      var lvEl = document.getElementById('profile-level');
-      if (lvEl) lvEl.textContent = c.level || 1;
-      var jdEl = document.getElementById('profile-joindate');
-      if (jdEl) jdEl.textContent = c.createdAt ? new Date(c.createdAt).toLocaleDateString(PlayerText.locale()) : '-';
-      var nameEl = document.getElementById('pf-name-text');
-      if (nameEl) { nameEl.removeAttribute("data-i18n"); nameEl.textContent = c.name || u.username || '-'; }
-    } catch (e) {
-      showToast(PlayerText.t("加载个人资料失败：") + (e.message || e));
-    }
-    await loadProfileTemplates();
+    const token = state.token;
+    await Promise.all([loadProfileTemplates(), HomeProfile.open({
+      read: () => apiFetch('/api/scene/profile'),
+      write: body => {
+        if (token !== state.token) throw new Error(PlayerText.t('请重新登录'));
+        return apiFetch('/api/scene/profile', { method: 'PUT', body });
+      },
+      updatePublic(name, bio) {
+        if (state.character) Object.assign(state.character, { name, bio });
+        if (state.user) state.user.nickname = name;
+        updateHud();
+      },
+      close: closeProfilePanel
+    })]);
   }
 
   async function loadProfileTemplates() {
@@ -1357,6 +1438,9 @@
       if (totalEl) totalEl.textContent = String(templates.length);
       if (!grid) return;
       grid.innerHTML = '';
+      var infoEl = document.getElementById('template-selected-info');
+      var cur = localStorage.getItem('selectedTemplateId');
+      if (infoEl) infoEl.innerHTML = '';
       if (!templates.length) {
         grid.innerHTML = '<div class="panel-empty" style="grid-column:1/-1" data-pt="暂无可用角色模板">' + PlayerText.t("暂无可用角色模板") + '</div>';
         return;
@@ -1364,8 +1448,10 @@
       templates.forEach(function (tpl) {
         var el = document.createElement('div');
         el.className = 'template-option';
-        var cur = localStorage.getItem('selectedTemplateId');
-        if (cur && String(cur) === String(tpl.id)) el.classList.add('on');
+        if (cur && cur === String(tpl.id)) {
+          el.classList.add('on');
+          if (infoEl) infoEl.innerHTML = PlayerText.templateInfoHtml(tpl);
+        }
         el.innerHTML = '<div class="pf-tpl-thumb">' + esc(tpl.icon || '🎭') + '</div><div class="pf-tpl-name">' + PlayerText.contentHtml('character', tpl.name, '未命名') + '</div>';
         el.addEventListener('click', function () { selectProfileTemplate(tpl, el); });
         grid.appendChild(el);
@@ -1402,7 +1488,7 @@
       localStorage.setItem('selectedTemplateWeaponConfig', JSON.stringify(tpl.weapon_config || {}));
     } catch (e) { /* ignore */ }
     var infoEl = document.getElementById('template-selected-info');
-    if (infoEl) infoEl.textContent = PlayerText.t("已选择:") + ' ' + PlayerText.content('character', tpl.name || '');
+    if (infoEl) infoEl.innerHTML = PlayerText.templateInfoHtml(tpl);
     showToast(PlayerText.t("已选择角色模板：") + PlayerText.content('character', tpl.name || ''));
   }
 
@@ -1433,25 +1519,6 @@
     window.addEventListener('resize', updateFade);
   }
 
-  async function saveProfileDataShell() {
-    var val = function (id) { var el = document.getElementById(id); return el ? el.value : ''; };
-    try {
-      await apiFetch('/api/scene/profile', {
-        method: 'PUT',
-        body: {
-          name: val('profile-nickname').trim(),
-          realname: val('profile-realname'),
-          bio: val('profile-bio'),
-          email: val('profile-email')
-        }
-      });
-      showToast(PlayerText.t("个人资料已保存"));
-      closeProfilePanel();
-    } catch (e) {
-      showToast(PlayerText.t("保存失败：") + (e.message || e));
-    }
-  }
-
   $('hudUser').addEventListener('click', openProfilePanel);
   var _hudBack = $('hudBack'); if (_hudBack) _hudBack.addEventListener('click', askExit);
   var _giveUp = $('giveUpBtn'); if (_giveUp) _giveUp.addEventListener('click', askExit);
@@ -1461,8 +1528,7 @@
   (function bindProfilePanel() {
     var b = document.getElementById('profile-close-btn'); if (b) b.addEventListener('click', closeProfilePanel);
     b = document.getElementById('back-to-world-btn'); if (b) b.addEventListener('click', closeProfilePanel);
-    b = document.getElementById('save-profile-btn'); if (b) b.addEventListener('click', function (e) { e.preventDefault(); saveProfileDataShell(); });
-    b = document.getElementById('logout-btn'); if (b) b.addEventListener('click', function () { closeProfilePanel(); doLogout(); });
+    b = document.getElementById('logout-btn'); if (b) b.addEventListener('click', doLogout);
     b = document.getElementById('portal-manager-btn'); if (b) b.addEventListener('click', function () { closeProfilePanel(); openTeleportPanel(); });
     initProfileTabsShell();
   })();

@@ -19,7 +19,7 @@ window.AdminGameplay = (() => {
   let filter = 'all', query = '';
 
   function rewardSummary(reward) {
-    return reward ? `<p class="gp-prize">${t('完成奖励', 'Reward')} · ${esc(reward.label || t('待填写名称', 'Name required'))} × 1</p>` : '';
+    return reward ? `<p class="gp-prize">${t('完成奖励', 'Reward')} · ${esc(window.i18n.content('reward', reward.label) || t('待填写名称', 'Name required'))} × 1</p>` : '';
   }
 
   function preview(task) {
@@ -322,7 +322,7 @@ window.AdminGameplay = (() => {
       if (reward && pools.some(pool => pool.id === reward.poolId)) select.remove(1);
       for (const pool of pools) {
         const count = Number(pool.available_codes);
-        select.add(new Option(`${pool.pool_name} · ${t('可用', 'Available')} ${count}`, pool.id));
+        select.add(new Option(`${window.i18n.content('rewardPool', pool.pool_name)} · ${t('可用', 'Available')} ${count}`, pool.id));
       }
       select.value = reward?.poolId || '';
       select.disabled = locked;

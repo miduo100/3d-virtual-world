@@ -2,6 +2,7 @@
 window.AdminEconomyRules = (() => {
   'use strict';
   const t = (zh, en) => window.adminText(zh, en);
+  const poolText = text => window.i18n.content('rewardPool', text);
 
   function node(tag, cls, text) {
     const el = document.createElement(tag);
@@ -36,6 +37,7 @@ window.AdminEconomyRules = (() => {
 
   function extraActions(rule, row) {
     const actions = node('div', 'eco-actions');
+    const name = poolText(rule.name);
     // Disable the whole row while a change is in flight. Keep disabled actions disabled.
     const run = fn => async () => {
       const buttons = row.querySelectorAll('button:enabled');
@@ -48,8 +50,8 @@ window.AdminEconomyRules = (() => {
     };
     const now = button(t('立即发一轮', 'Start round now'), run(id => {
       if (rule.enabled && window.confirm(t(
-        '立即为「' + rule.name + '」发放新一轮？新一轮会清空上一轮未拾取的物品，并从现在起重新计算下次刷新时间。',
-        'Start a new round for “' + rule.name + '” now? This replaces unclaimed pickups and restarts the refresh interval.'
+        '立即为「' + name + '」发放新一轮？新一轮会清空上一轮未拾取的物品，并从现在起重新计算下次刷新时间。',
+        'Start a new round for “' + name + '” now? This replaces unclaimed pickups and restarts the refresh interval.'
       ))) return window.pickupRuleRunNow(id);
     }));
     now.disabled = !rule.enabled;
@@ -58,8 +60,8 @@ window.AdminEconomyRules = (() => {
     // Disable, clear and delete already ask for confirmation in the page handlers.
     const toggle = button(rule.enabled ? t('停用规则', 'Disable rule') : t('启用规则', 'Enable rule'), run(id => {
       if (rule.enabled || window.confirm(t(
-        '启用「' + rule.name + '」？系统将在 10 秒内尝试发放一轮，之后按设定间隔刷新。',
-        'Enable “' + rule.name + '”? The scheduler will attempt a round within 10 seconds, then refresh at the configured interval.'
+        '启用「' + name + '」？系统将在 10 秒内尝试发放一轮，之后按设定间隔刷新。',
+        'Enable “' + name + '”? The scheduler will attempt a round within 10 seconds, then refresh at the configured interval.'
       ))) return window.pickupRuleToggle(id);
     }));
     actions.append(toggle, now,
@@ -73,7 +75,7 @@ window.AdminEconomyRules = (() => {
     const main = node('div', 'eco-rule-main');
     const info = node('div', 'eco-rule-info');
     const title = node('div', 'eco-rule-heading');
-    title.append(node('strong', '', rule.name), rule.enabled
+    title.append(node('strong', '', poolText(rule.name)), rule.enabled
       ? node('span', 'eco-pill', t('已启用', 'Enabled'))
       : node('span', 'eco-pill off', t('已停用', 'Disabled')));
     const pools = (rule.pool_ids || []).map(id => poolNames.get(id) ||
@@ -128,7 +130,7 @@ window.AdminEconomyRules = (() => {
       )));
       return;
     }
-    const poolNames = new Map((pools || []).map(p => [p.id, p.pool_name]));
+    const poolNames = new Map((pools || []).map(p => [p.id, poolText(p.pool_name)]));
     const dates = new Intl.DateTimeFormat(window.i18n.getCurrentLocale(), {
       year: 'numeric', month: '2-digit', day: '2-digit',
       hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'

@@ -336,6 +336,7 @@ function writeCallLog(row) {
  * @param {string}  [o.purpose]      plan | tool_select | summary | tag | custom ...
  * @param {string}  [o.caller]       调用方标识（写账本用）
  * @param {number}  [o.timeoutMs] [o.retries]
+ * @param {boolean} [o.allowRedirects] [o.logErrorDetails] 涉及私人图片时均设为 false
  * @returns {Promise<{ok:boolean, content:string, toolCalls:Array, usage:object, raw:*, adapter:string, attempts:number, latencyMs:number, providerId:*, providerName:string, model:string, error?:string, errorCode?:string}>}
  */
 async function chat(o) {
@@ -394,9 +395,11 @@ async function chat(o) {
         method: 'POST',
         headers: built.headers,
         body: JSON.stringify(built.body),
+        redirect: o.allowRedirects === false ? 'error' : 'follow',
         signal: ctrl.signal,
       });
       const text = await res.text();
+      clearTimeout(timer);
       let json = null;
       try { json = text ? JSON.parse(text) : {}; } catch (e) { json = { _raw: text.slice(0, 500) }; }
 
@@ -439,7 +442,13 @@ async function chat(o) {
   }
 
   const msg = lastErr && lastErr.message ? lastErr.message : '未知错误';
-  writeCallLog({ purpose, providerId: provider.id, providerName: provider.provider_name, adapter: adapterName, model, caller, ok: false, errorCode: (lastErr && lastErr.code) || 'LLM_ERROR', errorMessage: msg, latencyMs: Date.now() - started, attempts, missionId, regionKey, contextMeta });
+  // 网络库可能把请求内容放进异常。隐私请求仅记受控的 HTTP 状态或通用错误。
+  const errorCode = o.logErrorDetails === false
+    ? (lastErr instanceof LlmHttpError ? 'LLM_HTTP_' + lastErr.status : 'LLM_ERROR')
+    : lastErr?.code || 'LLM_ERROR';
+  writeCallLog({ purpose, providerId: provider.id, providerName: provider.provider_name, adapter: adapterName, model, caller, ok: false,
+    errorCode, errorMessage: o.logErrorDetails === false ? null : msg,
+    latencyMs: Date.now() - started, attempts, missionId, regionKey, contextMeta });
   throw lastErr instanceof LlmError
     ? lastErr
     : new LlmError(msg, { code: 'LLM_ERROR', provider: provider.provider_name, cause: lastErr });

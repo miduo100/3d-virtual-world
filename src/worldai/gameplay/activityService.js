@@ -112,20 +112,45 @@ async function start(id, ctx) {
   return { ok: true, activity: r.rows[0], spawnedIds };
 }
 
-/** 加入活动（UNIQUE 幂等） */
-async function join(id, actorType, actorId) {
-  const a = await findById(id);
-  if (!a) return bad('ACTIVITY_NOT_FOUND', '活动不存在');
-  if (['announced', 'running'].indexOf(a.status) < 0) return bad('NOT_JOINABLE', '活动当前不可加入：' + a.status);
-  const max = Number(a.rules && a.rules.maxParticipants) || 50;
-  const cnt = await query(`SELECT count(*)::int AS n FROM world_activity_participants WHERE activity_id=$1`, [a.id]);
-  if (cnt.rows[0].n >= max) return bad('FULL', '参与人数已达上限 ' + max);
-  const ins = await query(
-    `INSERT INTO world_activity_participants (activity_id, actor_type, actor_id)
-     VALUES ($1,$2,$3) ON CONFLICT (activity_id, actor_id) DO NOTHING RETURNING *`,
-    [a.id, actorType === 'human' ? 'human' : 'agent', String(actorId)]);
-  logSafe('activity_participant', a, { actorId: String(actorId).slice(0, 40), joined: !!ins.rows.length });
-  return { ok: true, deduped: !ins.rows.length, participant: ins.rows[0] || null };
+// 报名与家园授权一起提交。按活动加锁，避免新报名跨过结算或取消边界。
+// 同一账号重复报名不会改写首次家园，也不把授权附在 participant 响应里。
+async function join(id, actorType, actorId, transfer) {
+  const uid = String(actorId);
+  const home = transfer?.home;
+  if (home && (actorType !== 'human' || transfer.userId !== uid || !home.grant)) {
+    return bad('HOME_AUTH_REQUIRED', '请从家园重新传送后参加活动');
+  }
+  const client = await pool.connect();
+  let committed = false;
+  try {
+    await client.query('BEGIN');
+    const { rows: [a] } = await client.query(`SELECT * FROM world_activities WHERE id=$1 FOR UPDATE`, [String(id)]);
+    if (!a) return bad('ACTIVITY_NOT_FOUND', '活动不存在');
+    if (!['announced', 'running'].includes(a.status)) return bad('NOT_JOINABLE', '活动当前不可加入：' + a.status);
+    const max = Number(a.rules && a.rules.maxParticipants) || 50;
+    const { rows: [count] } = await client.query(
+      `SELECT count(*)::int AS n, bool_or(actor_id=$2) AS joined
+         FROM world_activity_participants WHERE activity_id=$1`, [a.id, uid]);
+    if (count.joined) return { ok: true, deduped: true, participant: null };
+    if (count.n >= max) return bad('FULL', '参与人数已达上限 ' + max);
+    const ins = await client.query(
+      `INSERT INTO world_activity_participants (activity_id, actor_type, actor_id)
+       VALUES ($1,$2,$3) ON CONFLICT (activity_id, actor_id) DO NOTHING RETURNING *`,
+      [a.id, actorType === 'human' ? 'human' : 'agent', uid]);
+    if (home && ins.rows.length) {
+      const { sealGrant } = require('../../services/homeDelivery');
+      await client.query(
+        `INSERT INTO federation_activity_homes(activity_id,local_user_id,home_world_id,home_user_id,grant_box)
+         VALUES ($1,$2,$3,$4,$5)`, [a.id, uid, home.worldId, home.userId, sealGrant(home)]);
+    }
+    await client.query('COMMIT');
+    committed = true;
+    logSafe('activity_participant', a, { actorId: uid.slice(0, 40), joined: !!ins.rows.length });
+    return { ok: true, deduped: !ins.rows.length, participant: ins.rows[0] || null };
+  } finally {
+    if (!committed) await client.query('ROLLBACK').catch(() => {});
+    client.release();
+  }
 }
 
 /** 进度记分（object_interact 落在活动物件上时由 taskService 侧通知调用） */
@@ -163,7 +188,6 @@ async function tick(id, ctx) {
 
 /** settling → finished：排名 + 幂等发奖 + 清场 */
 async function settle(id, ctx) {
-  const c = ctx || {};
   const a = await findById(id);
   if (!a) return bad('ACTIVITY_NOT_FOUND', '活动不存在');
   if (a.status === 'finished') {
@@ -173,6 +197,8 @@ async function settle(id, ctx) {
     return bad('INVALID_TRANSITION', '当前状态不可结算：' + a.status);
   }
   const client = await pool.connect();
+  let parts;
+  const transfers = new Map();
   try {
     await client.query('BEGIN');
     const lock = await client.query(`SELECT status FROM world_activities WHERE id=$1 FOR UPDATE`, [a.id]);
@@ -180,6 +206,23 @@ async function settle(id, ctx) {
     if (lock.rows[0].status === 'finished') {
       await client.query('COMMIT');
       return { ok: true, settled: true, deduped: true, reason: '并发结算被幂等闸拦下' };
+    }
+    if (!['running','announced','scheduled'].includes(lock.rows[0].status)) {
+      await client.query('ROLLBACK');
+      return bad('INVALID_TRANSITION', '活动已取消或正在结算');
+    }
+    // 结算可能晚于跨世界传送，不能以玩家最近登录的世界替换报名时的家园。
+    // 在切换状态前解密，授权损坏时回滚，不能把该玩家误当成本地账号。
+    parts = (await client.query(
+      `SELECT p.*, h.home_world_id, h.home_user_id, h.grant_box
+         FROM world_activity_participants p LEFT JOIN federation_activity_homes h
+           ON p.activity_id=h.activity_id AND p.actor_type='human' AND p.actor_id=h.local_user_id::text
+        WHERE p.activity_id=$1 ORDER BY p.score DESC,p.joined_at ASC`, [a.id])).rows;
+    for (const p of parts) {
+      if (p.reward_granted || !p.grant_box) continue;
+      const home = { worldId:p.home_world_id, userId:p.home_user_id };
+      home.grant = require('../../services/homeDelivery').openGrant(home, p.grant_box);
+      transfers.set(p.id, { home, userId:p.actor_id });
     }
     await client.query(`UPDATE world_activities SET status='settling', settling_at=NOW(), updated_at=NOW() WHERE id=$1`, [a.id]);
     await client.query('COMMIT');
@@ -190,9 +233,6 @@ async function settle(id, ctx) {
     client.release();
   }
 
-  // 排名（score 降序）
-  const parts = (await query(
-    `SELECT * FROM world_activity_participants WHERE activity_id=$1 ORDER BY score DESC, joined_at ASC LIMIT 100`, [a.id])).rows;
   const ranking = parts.map((p, i) => ({ rank: i + 1, actorType: p.actor_type, actorId: p.actor_id, score: Number(p.score) }));
 
   // 幂等发奖（每参与者一次）
@@ -203,7 +243,7 @@ async function settle(id, ctx) {
     if (p.reward_granted) continue;
     const g = await rewardService.grantToActor({
       worldId: a.world_id, actorType: p.actor_type, actorId: p.actor_id,
-      interactionKey: 'activity:' + a.id,
+      interactionKey: 'activity:' + a.id, transfer: transfers.get(p.id),
       poolKey: reward.poolKey || null, codeId: reward.codeId || null, code: reward.code || null,
       count: Number(reward.count) || 1, regionKey: a.region_key,
     });
@@ -223,9 +263,12 @@ async function settle(id, ctx) {
 
   const result = { ranking, stats: { participants: parts.length, granted: grantedCount, cleaned } };
   const upd = await query(
-    `UPDATE world_activities SET status='finished', finished_at=NOW(), result=$2::jsonb,
-       reward_summary=$3::jsonb, updated_at=NOW()
-      WHERE id=$1 AND status='settling' RETURNING *`,
+    `WITH done AS (
+       UPDATE world_activities SET status='finished', finished_at=NOW(), result=$2::jsonb,
+         reward_summary=$3::jsonb, updated_at=NOW()
+        WHERE id=$1 AND status='settling' RETURNING *
+     ), cleanup AS (DELETE FROM federation_activity_homes WHERE activity_id IN (SELECT id FROM done))
+     SELECT * FROM done`,
     [a.id, JSON.stringify(result), JSON.stringify({ poolKey: reward.poolKey || null, granted: grantedCount })]);
   logSafe('activity_finished', a, { participants: parts.length, granted: grantedCount, cleaned });
   return { ok: true, settled: true, deduped: false, activity: upd.rows[0], result };
@@ -233,7 +276,11 @@ async function settle(id, ctx) {
 
 async function cancel(id, reason) {
   const r = await query(
-    `UPDATE world_activities SET status='cancelled', updated_at=NOW() WHERE id=$1 AND status <> 'finished' RETURNING id`,
+    `WITH cancelled AS (
+       UPDATE world_activities SET status='cancelled', updated_at=NOW()
+        WHERE id=$1 AND status NOT IN ('finished','settling') RETURNING id
+     ), cleanup AS (DELETE FROM federation_activity_homes WHERE activity_id IN (SELECT id FROM cancelled))
+     SELECT * FROM cancelled`,
     [String(id)]);
   if (!r.rows.length) return bad('NOT_CANCELLABLE', '活动不存在或已结束');
   return { ok: true, activityId: r.rows[0].id, reason: String(reason || '').slice(0, 200) };

@@ -90,11 +90,10 @@ async function handleIncomingHandshake(requestData, sourceIp, federationSystem) 
 
   // 开关关闭：保持旧行为，自动同意
   if (!settings.trustRequiresApproval) {
-    const result = federationSystem.handleHandshake(requestData);
-    if (result.success) {
-      await saveTrustedWorld(requestData, federationSystem);
-    }
-    return result;
+    // 本地策略和探测结果不能接受对端传参，先提交到库，再同步内存。
+    const saved = await saveTrustedWorld({ worldId, worldName, worldUrl, publicKey }, federationSystem);
+    if (!saved.success) return saved;
+    return federationSystem.handleHandshake(requestData);
   }
 
   // 开关开启：保存为待审批请求
@@ -161,21 +160,14 @@ async function approveRequest(requestId, federationSystem) {
 
     const req = result.rows[0];
 
-    // 加入信任列表
-    federationSystem.trustWorld(
-      req.world_id,
-      req.world_name,
-      req.world_url,
-      req.public_key
-    );
-
     // 持久化到 trusted_worlds
-    await saveTrustedWorld({
+    const saved = await saveTrustedWorld({
       worldId: req.world_id,
       worldName: req.world_name,
       worldUrl: req.world_url,
       publicKey: req.public_key
     }, federationSystem);
+    if (!saved.success) return saved;
 
     // 更新待审批状态
     await query(

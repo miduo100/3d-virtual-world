@@ -28,6 +28,7 @@ const presenceBridge = require('./agentPresenceBridge');
 const agentSessionManager = require('./agentSessionManager');
 const movement = require('./agentMovementService');
 const agentConfigService = require('./agentConfigService');
+const petState = require('../services/petWorldState');
 
 /** 跟随速度上限（热路径：读 60s 缓存，不查库）；后台改 agent_follow_speed 后秒级生效 */
 function getFollowSpeed() {
@@ -89,7 +90,8 @@ function startFollow(connectionId, agent, session, opts) {
   const targetId = opts && opts.targetId;
   if (!targetId) return { ok: false, error: 'missing_targetId' };
 
-  const target = presenceBridge.findByCharacterId(targetId);
+  // 宠物由 action 分发器校验过当前距离。高频追踪只读缓存，不发数据库请求。
+  const target = opts.petRadius ? petState.peekPet(targetId) : presenceBridge.findByCharacterId(targetId);
   if (!target) return { ok: false, error: 'target_not_found' };
 
   const stopDistance = clampNum(opts.stopDistance, DEFAULT_STOP_DISTANCE, MIN_STOP_DISTANCE, MAX_STOP_DISTANCE);
@@ -103,6 +105,7 @@ function startFollow(connectionId, agent, session, opts) {
   const self = presenceBridge.getEntry(connectionId);
   const task = {
     agent, session, targetId, stopDistance, maxDurationMs,
+    petRadius: opts.petRadius, approachOnly: opts.approachOnly,
     requestId: opts.requestId, reply: opts.reply,
     // 地面恒为 GROUND_Y（服务器无地形；也不继承可能被旧 jump 缺陷污染的 y）
     pos: self ? { x: self.position.x, y: GROUND_Y, z: self.position.z } : { x: 0, y: GROUND_Y, z: 0 },
@@ -128,6 +131,7 @@ function cancelFollow(connectionId, reason) {
   if (!task) return false;
   if (task.intervalId) { clearInterval(task.intervalId); task.intervalId = null; }
   activeFollows.delete(connectionId);
+  if (reason === 'stopped' || reason === 'timeout') publish(connectionId, task, 'idle');
   // 被新 follow 顶替时无需回执（旧 requestId 的完成由调用方按 superseded 语义处理）
   if (task.requestId) notifyCompleted(task, reason || 'interrupted');
   return true;
@@ -142,8 +146,9 @@ function tick(connectionId) {
   const task = activeFollows.get(connectionId);
   if (!task) return;
 
-  const target = presenceBridge.findByCharacterId(task.targetId);
+  const target = task.petRadius ? petState.peekPet(task.targetId) : presenceBridge.findByCharacterId(task.targetId);
   if (!target) {
+    if (task.petRadius) return finish(connectionId, 'target_lost');
     // 目标短暂消失（真人刷新页面 / WS 重连 / 心跳清旧连接）：宽限期内原地等待，回来就继续跟
     if (task.lostSince == null) task.lostSince = Date.now();
     if (Date.now() - task.lostSince > TARGET_LOST_GRACE_MS) { finish(connectionId, 'target_lost'); return; }
@@ -160,12 +165,14 @@ function tick(connectionId) {
   const toTargetX = target.position.x - task.pos.x;
   const toTargetZ = target.position.z - task.pos.z;
   const distToTarget = Math.sqrt(toTargetX * toTargetX + toTargetZ * toTargetZ);
+  if (task.petRadius && !(distToTarget <= task.petRadius)) return finish(connectionId, 'target_lost');
 
   // ② 死区：距离已进入 stopDistance + INNER_SLACK 之内 → 原地不动。
   //    承担两件事：a) 目标主动走近时【不后退】（真人不会因为对方靠近就躲）；
   //    b) 取代硬到位判定 → 距离有弹性（用户："哪怕有一点波动也没问题"）。
   //    朝向保持上次值：真人停下不会突然转身，这里也不重算（旧实现在此"转脸看目标"→ 抽动来源之一）。
   if (distToTarget <= task.stopDistance + INNER_SLACK) {
+    if (task.approachOnly) return finish(connectionId, 'arrived');
     task.speed = 0;
     publish(connectionId, task, 'idle');
     return;

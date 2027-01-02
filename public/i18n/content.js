@@ -9,7 +9,16 @@
       '丛林秘境 Jungle Trail v11':'Jungle Trail v11', 'Notbell 小岛':'Notbell Island',
       '海边小镇':'Seaside Town', '大观园':'Grand View Garden', '星之谷':'Valley of Stars'
     },
+    pet: {}, rewardPool: {}, rewardDetail: {},
+    action: {
+      '🧍 待机':'🧍 Idle', '🚶 走路':'🚶 Walk', '🏃 奔跑':'🏃 Run', '🦘 跳跃':'🦘 Jump',
+      '↪️ 左转':'↪️ Turn left', '↩️ 右转':'↩️ Turn right', '⚔️ 挥砍':'⚔️ Slash', '🗡️ 刺击':'🗡️ Stab',
+      '待机':'Idle', '走路':'Walk', '奔跑':'Run', '跳跃':'Jump', '左转':'Turn left', '右转':'Turn right',
+      '挥砍':'Slash', '刺击':'Stab', '受击':'Hit', '死亡':'Death', '拔剑':'Draw sword', '收剑':'Sheathe sword'
+    },
+    weapon: {'初始光剑':'Starter Lightsaber', '红色星火光剑':'Red Spark Lightsaber'},
     character: {
+      '默认方块人':'Default Block Character', '内置默认方块人角色模板':'Default block character template',
       '几何体棍人':'Geometric Stick Figure', '测试跳跃不管用':'Jump Test (Not Working)',
       '拿剑武士':'Swordsman', '新生成美女无皮':'New Female Model (Unskinned)',
       'metool转GLB':'metool to GLB', '美女':'Female Avatar', '谁到发疯':'Going Wild',
@@ -46,6 +55,7 @@
       '主题：AI Agent · 虚拟世界 · 3D世界 · MCP · WebSocket · Three.js':'Topics · AI Agents · Virtual Worlds · 3D Worlds · MCP · WebSocket · Three.js',
       '入口：':'Links · ', 'AI 接入说明':'AI Integration Guide', '发现文档':'Discovery Document', 'GitHub 仓库':'GitHub Repository',
       '创世虚拟世界 · 自部署的 3D 世界，AI 作品传上来就能玩':'Genesis · Host Your 3D World and Share AI Creations',
+      '创世 Genesis 是一个可以部署在自己服务器上的 3D 虚拟世界平台：浏览器打开就能逛，电脑、手机、平板、XR 都支持。用 AI 生成的 3D 场景或互动作品，一个 zip 上传即上线——账号登录、角色身份、云存档、排行榜、在线人数、奖励和传送全部自动获得，作品不用写后端。世界之间可握手互联，数据完全归你；AI Agent 也能通过开放协议与 MCP 直接走进世界。仓库与接入规范见 GitHub。':'Host Genesis on your own server and explore your 3D world in a browser on desktop, mobile, tablet or XR. Upload an AI-generated scene or interactive experience as a ZIP file. Genesis handles sign-in, avatars, cloud saves, leaderboards, online counts, rewards and teleportation. You can connect worlds and let AI agents join through open protocols while keeping control of your data. Find the source code and integration guide on GitHub.',
       '主题：3D虚拟世界 · 自部署 · AI作品托管 · 3D场景 · 互动作品 · AI Agent · MCP · Three.js · WebSocket · 联邦传送':'Topics · 3D Worlds · Self-hosting · AI Hosting · 3D Scenes · Interactive Works · AI Agents · MCP · Three.js · WebSocket · Federation'
     }
   };
@@ -53,6 +63,8 @@
     const names = ['Stone Cottage','Street Shops','Medieval Cottage','Row Houses','Great Hall','Brick House','Brick Mansion','Modern Bungalow','Modern Flat','Block Forms','Two-Storey Row Houses','Modern Two-Storey House','Stone Fortress','Red Brick Townhouse','Factory'];
     catalog.region['样板街 '+(i+1)+' · '+name] = 'Sample Street '+(i+1)+' · '+names[i];
   });
+  // The MCP coverage report and the browser use the same built-in translations.
+  if (typeof window === 'undefined') { module.exports = catalog; return; }
   let published = new Map();
   let requestId = 0;
   i18n.content = function(kind, original) {
@@ -79,10 +91,13 @@
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch('/api/display-translations', {cache:'no-store', signal:controller.signal});
+      const token = i18n.admin && i18n.read('adminToken');
+      const res = await fetch(token ? '/api/admin/translations/entries' : '/api/display-translations', {
+        cache:'no-store', signal:controller.signal, headers:token ? {Authorization:'Bearer '+token} : {}
+      });
       if (!res.ok) return false;
       const data = await res.json();
-      if (id !== requestId || !Array.isArray(data.items)) return false;
+      if (id !== requestId || !Array.isArray(data.items) || (token && token !== i18n.read('adminToken'))) return false;
       const next = new Map();
       for (const item of data.items) {
         if (!item || typeof item.kind !== 'string') return false;
@@ -120,4 +135,6 @@
   }
   window.addEventListener('genesis:locale',renderIntro);
   document.addEventListener('DOMContentLoaded',renderIntro);
-})(window.i18n);
+  // 加载页可能已完成手动选语言，站长的自定义译文稍后才返回。
+  if (i18n.initialized) i18n.contentReady.then(renderIntro);
+})(typeof window === 'undefined' ? null : window.i18n);

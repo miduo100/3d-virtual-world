@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<script src="/js/federationTravel.js?v=20270102-home13" referrerpolicy="no-referrer"></script>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>创世 · 作品</title>
 <style>
@@ -920,11 +921,11 @@
               <h2 class="pf-t0" data-i18n="world.characterTemplate">角色模板</h2>
               <p class="pf-t0" data-i18n="world.pfTplSub">点击后会提示刷新页面以应用</p>
               <h2 class="pf-t1" data-i18n="world.basicInfo">基本资料</h2>
-              <p class="pf-t1" data-i18n="world.pfBasicSub">这些信息会展示给同一个世界的其他玩家</p>
+              <p class="pf-t1" data-i18n="world.pfBasicSub">跨世界展示昵称和简介，真实姓名留在家园</p>
               <h2 class="pf-t2" data-i18n="world.pfNavAccount">账号信息</h2>
-              <p class="pf-t2" data-i18n="world.pfAccountSub">邮箱与账号标识，仅自己可见</p>
+              <p class="pf-t2" data-i18n="world.pfAccountSub">请在家园管理账号信息</p>
             </div>
-            <button type="button" id="save-profile-btn" class="pf-save is-hidden">
+            <button type="button" id="save-profile-btn" class="pf-save is-hidden" disabled>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
               <i class="pf-spin"></i>
               <span id="pf-save-label" data-i18n="world.pfSave">保存</span>
@@ -950,6 +951,7 @@
 
               <!-- 页 1 · 基本资料 -->
               <section class="pf-page" data-page="1">
+                <div id="pf-home-policy" aria-live="polite" hidden></div>
                 <div class="pf-fld">
                   <label for="profile-nickname" data-i18n="world.nickname">昵称</label>
                   <input type="text" id="profile-nickname" maxlength="20" data-i18n-placeholder="world.nicknamePlaceholder" placeholder="请输入您的昵称">
@@ -970,7 +972,7 @@
                 <div class="pf-fld">
                   <label for="profile-email" class="pf-inline" data-i18n="world.email">邮箱</label>
                   <input type="email" id="profile-email" data-i18n-placeholder="world.emailPlaceholder" placeholder="your@email.com">
-                  <div class="pf-hint" data-i18n="world.pfEmailHint">用于找回账号，仅自己可见</div>
+                  <div class="pf-hint" data-i18n="world.pfEmailHint">用于找回账号和跨世界匹配账号</div>
                 </div>
                 <dl class="pf-kv">
                   <div>
@@ -1111,9 +1113,10 @@
     </div>
   </div>
 
-  <script src="/i18n/i18n.js?v=3"></script>
-  <script src="/i18n/content.js?v=2"></script>
-  <script src="/i18n/player.js?v=2"></script>
-  <script src="/js/playShell.js?v=11"></script>
+  <script src="/i18n/i18n.js?v=20270101-l10n1"></script>
+  <script src="/i18n/content.js?v=20270101-l10n1"></script>
+  <script src="/i18n/player.js?v=20270101-l10n1"></script>
+  <script src="/js/homeProfile.js?v=20270102-profile10"></script>
+  <script src="/js/playShell.js?v=20270102-home12"></script>
 </body>
 </html>

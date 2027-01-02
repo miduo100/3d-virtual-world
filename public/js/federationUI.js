@@ -32,8 +32,7 @@
  *    他们本来也无法按引用解析，体积只能维持原样。
  *
  * @param {object|null} position 落地坐标；null = 由目标世界按传送门配置决定
- * @param {string} [token] 当前登录 token（重登重试时传最新值）
- * @returns {{position: object|null, characterConfig: object, inventoryInfo: object}}
+ * @returns {{position: object|null, characterConfig: object}}
  */
 
 // ── 联邦到达后记住「模板真正属于哪个世界 / 哪个模板」（多跳透传，不随中间世界改写）──
@@ -119,9 +118,7 @@ function buildInlineCharacterConfig() {
   };
 }
 
-function buildTeleportContext(position, token) {
-  const tk = token || localStorage.getItem('token') || '';
-
+function buildTeleportContext(position) {
   // ── 模板引用（目标世界据此回源拉整行配置）──
   const templateRef = buildTemplateRef();
 
@@ -152,22 +149,8 @@ function buildTeleportContext(position, token) {
   // ── 拿不到 templateRef → 回退老的内联清单（见函数头「例外」）──
   if (!templateRef) Object.assign(characterConfig, buildInlineCharacterConfig());
 
-  return {
-    position,
-    // ── 角色配置（引用式；目标世界按 templateRef 回源拉取）──
-    characterConfig,
-    // ── 背包信息（家园世界模式：奖励始终回写到玩家注册的家园世界）──
-    inventoryInfo: {
-      apiBaseUrl: window.location.origin,
-      userId:     localStorage.getItem('userId'),
-      token:      tk,
-      // 家园世界信息：若当前世界本身就是家园世界则用当前值；
-      // 若已是多跳（本世界已有 homeWorld 记录），则透传家园世界信息
-      homeWorldApiUrl:  localStorage.getItem('homeWorldApiUrl')  || window.location.origin,
-      homeWorldUserId:  localStorage.getItem('homeWorldUserId')  || localStorage.getItem('userId'),
-      homeWorldToken:   localStorage.getItem('homeWorldToken')   || tk
-    }
-  };
+  // 家园关系由当前世界服务端维护，传送上下文不含任何登录凭据。
+  return { position, characterConfig };
 }
 
 // 暴露给 player.js 等模块（跨脚本文件唯一的通信方式）
@@ -219,7 +202,9 @@ class FederationUI {
     // 友好的错误信息
     let errorMessage = this._t('operationFailed', '操作失败');
 
-    if (error.message) {
+    if (contextKey === 'executingTeleport' || contextKey === 'teleporting') {
+      errorMessage = FederationTravel.errorMessage(error);
+    } else if (error.message) {
       errorMessage = PlayerText.message(error.message, error.code);
     } else if (error.error) {
       errorMessage = PlayerText.message(error.error, error.code);
@@ -232,7 +217,7 @@ class FederationUI {
     // 非阻塞提示：面板还没建出来 / UI 未加载时退化为 console
     if (window.UI && typeof window.UI.showNotification === 'function') {
       try {
-        window.UI.showNotification(`❌ ${contextName}`, errorMessage, 5000);
+        window.UI.showNotification(`❌ ${contextName}`, PortalLocale.escape(errorMessage), 5000);
         return;
       } catch (e) { /* 落回 console */ }
     }
@@ -265,17 +250,8 @@ class FederationUI {
   async init() {
     // 页面加载阶段的后台请求：失败只打日志，不弹提示。
     // 理由：这时面板还没建出来，玩家根本没在看它；一个后台接口 503 就弹窗 = 无端打断进世界。
-    // 获取当前世界信息
-    await this.loadCurrentWorldInfo(true);
-
-    // 获取已连接的世界列表
-    await this.loadConnectedWorlds(true);
-    
-    // 创建UI
     this.createUI();
-    
-    // 检查是否从其他世界传送过来
-    this.checkTeleportToken();
+    await this.loadCurrentWorldInfo(true);
   }
 
   /**
@@ -283,11 +259,12 @@ class FederationUI {
    */
   async loadCurrentWorldInfo(silent) {
     try {
-      const response = await fetch('/api/federation/info');
+      const response = await fetch('/api/federation/info', { credentials: 'omit', mode: 'same-origin', redirect: 'error' });
       const data = await response.json();
       
       if (data.success) {
         this.currentWorldInfo = data.world;
+        document.getElementById('current-world-name').textContent = this.currentWorldInfo.worldName;
         console.log('当前世界:', this.currentWorldInfo.worldName);
       } else {
         throw new Error(data.error || this._t('loadWorldInfoFailed', '加载世界信息失败'));
@@ -301,18 +278,29 @@ class FederationUI {
    * 加载已连接的世界列表
    */
   async loadConnectedWorlds(silent) {
+    const request = new AbortController();
+    this.worldsRequest?.abort();
+    this.worldsRequest = request;
+    const timer = setTimeout(() => request.abort(), 8000);
     try {
-      const response = await fetch('/api/federation/worlds');
+      const response = await fetch('/api/federation/worlds', {
+        signal: request.signal, cache: 'no-store', credentials: 'omit', mode: 'same-origin', redirect: 'error'
+      });
       const data = await response.json();
-      
-      if (data.success) {
-        this.connectedWorlds = data.worlds;
-        console.log(`已连接 ${this.connectedWorlds.length} 个世界`);
-      } else {
+      if (!response.ok || !data.success || !Array.isArray(data.worlds)) {
         throw new Error(data.error || this._t('loadWorldListFailed', '加载世界列表失败'));
       }
+      if (this.worldsRequest !== request) return;
+      this.connectedWorlds = data.worlds.filter(world => world?.worldId);
+      return true;
     } catch (error) {
+      if (this.worldsRequest !== request) return;
+      this.connectedWorlds = [];
       this.handleError(error, 'loadingWorldList', { silent: silent === true });
+      return false;
+    } finally {
+      clearTimeout(timer);
+      if (this.worldsRequest === request) this.worldsRequest = null;
     }
   }
 
@@ -459,7 +447,7 @@ class FederationUI {
   /**
    * 显示传送菜单
    */
-  showTeleportMenu() {
+  async showTeleportMenu() {
     document.getElementById('federation-teleport-menu').style.display = 'block';
     document.getElementById('federation-overlay').style.display = 'block';
     
@@ -468,8 +456,11 @@ class FederationUI {
       document.getElementById('current-world-name').textContent = this.currentWorldInfo.worldName;
     }
     
-    // 更新世界列表
-    this.updateWorldsList();
+    // 重新绑定会更换世界 ID，不能直接使用进站时的旧列表。
+    this.showLoading('worlds-list');
+    const loaded = await this.loadConnectedWorlds(true);
+    if (loaded) this.updateWorldsList();
+    else if (loaded === false) this.showError('worlds-list', this._t('loadWorldListFailed', '加载世界列表失败'));
   }
 
   /**
@@ -500,7 +491,7 @@ class FederationUI {
     // 获取收藏的世界列表
     const favoriteWorlds = this.getFavoriteWorlds();
 
-    worldsList.innerHTML = this.connectedWorlds.map(world => {
+    worldsList.innerHTML = this.connectedWorlds.map((world, index) => {
       const isFavorite = favoriteWorlds.includes(world.worldId);
       return `
         <div style="
@@ -514,15 +505,15 @@ class FederationUI {
         onmouseout="this.style.borderColor='var(--border)'; this.style.transform='translateY(0)'">
           <div style="display: flex; justify-content: space-between; align-items: center;">
             <div style="display: flex; align-items: center; gap: 10px;">
-              <div style="font-size: 20px; cursor: pointer;" onclick="federationUI.toggleFavorite('${world.worldId}')">
+              <div style="font-size: 20px; cursor: pointer;" data-favorite="${index}">
                 ${isFavorite ? '❤️' : '🤍'}
               </div>
               <div>
                 <div style="font-size: 18px; font-weight: bold; color: var(--text); margin-bottom: 5px;">
-                  ${world.worldName}
+                  ${PortalLocale.escape(world.worldName)}
                 </div>
                 <div style="font-size: 12px; color: var(--muted);">
-                  ${world.worldUrl}
+                  ${PortalLocale.escape(world.worldUrl)}
                 </div>
               </div>
             </div>
@@ -535,7 +526,7 @@ class FederationUI {
                 border-radius: 6px;
                 font-weight: bold;
                 cursor: pointer;
-              " onclick="federationUI.previewWorld('${world.worldId}', '${world.worldName}')">
+              " data-preview="${index}">
                 <span data-i18n="world.preview">${this._t('preview', '预览')}</span>
               </button>
               <button style="
@@ -546,7 +537,7 @@ class FederationUI {
                 border-radius: 6px;
                 font-weight: bold;
                 cursor: pointer;
-              " onclick="federationUI.teleportToWorld('${world.worldId}', '${world.worldName}')">
+              " data-travel="${index}">
                 <span data-i18n="world.teleportToWorld">${this._t('teleportToWorld', '传送 →')}</span>
               </button>
             </div>
@@ -554,6 +545,12 @@ class FederationUI {
         </div>
       `;
     }).join('');
+    // 世界名称可能含引号，始终按对应的世界对象发起操作。
+    this.connectedWorlds.forEach(({ worldId, worldName }, index) => {
+      worldsList.querySelector(`[data-favorite="${index}"]`).onclick = () => this.toggleFavorite(worldId);
+      worldsList.querySelector(`[data-preview="${index}"]`).onclick = () => this.previewWorld(worldId);
+      worldsList.querySelector(`[data-travel="${index}"]`).onclick = () => this.teleportToWorld(worldId, worldName);
+    });
   }
 
   /**
@@ -594,165 +591,55 @@ class FederationUI {
   /**
    * 预览世界信息
    */
-  async previewWorld(worldId, worldName) {
-    try {
-      // 创建预览模态框
-      const modal = document.createElement('div');
-      modal.id = 'world-preview-modal';
-      modal.style.cssText = `
-        position: fixed;
-        top: 50%;
-        left: 50%;
-        transform: translate(-50%, -50%);
-        background: #161b22;
-        border: 1px solid rgba(0,255,0,0.2);
-        border-radius: 16px;
-        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
-        padding: 30px;
-        min-width: 400px;
-        max-width: 600px;
-        max-height: 80vh;
-        overflow-y: auto;
-        z-index: 10002;
-      `;
-
-      // 显示加载中状态
-      modal.innerHTML = `
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-          <h2 style="margin: 0; color: var(--green);"><span data-i18n="world.worldPreview">${this._t('worldPreview', '🌍 世界预览')}</span>: ${worldName}</h2>
-          <button id="close-preview-modal" style="
-            background: none;
-            border: none;
-            font-size: 24px;
-            cursor: pointer;
-            color: var(--muted);
-          ">×</button>
-        </div>
-        <div style="text-align: center; padding: 40px; color: var(--muted);">
-          <div style="font-size: 32px; margin-bottom: 10px;">🔄</div>
-          <div><span data-i18n="world.loading">${this._t('loading', '加载中...')}</span></div>
-        </div>
-      `;
-
-      document.body.appendChild(modal);
-
-      // 创建遮罩层
-      const overlay = document.createElement('div');
-      overlay.id = 'preview-overlay';
-      overlay.style.cssText = `
-        position: fixed;
-        top: 0;
-        left: 0;
-        width: 100%;
-        height: 100%;
-        background: rgba(0, 0, 0, 0.5);
-        z-index: 10001;
-      `;
-      document.body.appendChild(overlay);
-
-      // 绑定关闭事件
-      document.getElementById('close-preview-modal').addEventListener('click', () => this.closePreviewModal());
-      overlay.addEventListener('click', () => this.closePreviewModal());
-
-      // 获取世界信息
-      const response = await fetch(`/api/federation/worlds/${worldId}`);
-      const data = await response.json();
-
-      if (data.success) {
-        const worldInfo = data.world;
-        
-        // 更新模态框内容
-        modal.innerHTML = `
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-            <h2 style="margin: 0; color: var(--green);"><span data-i18n="world.worldPreview">${this._t('worldPreview', '🌍 世界预览')}</span>: ${worldInfo.worldName}</h2>
-            <button id="close-preview-modal" style="
-              background: none;
-              border: none;
-              font-size: 24px;
-              cursor: pointer;
-              color: var(--muted);
-            ">×</button>
-          </div>
-          
-          <div style="background: var(--green); padding: 20px; border-radius: 12px; margin-bottom: 20px; color: #000;">
-            <div style="font-size: 14px; opacity: 0.9; margin-bottom: 5px;"><span data-i18n="world.worldInfo">${this._t('worldInfo', '世界信息')}</span></div>
-            <div style="font-size: 24px; font-weight: bold; margin-bottom: 10px;">${worldInfo.worldName}</div>
-            <div style="font-size: 14px; opacity: 0.9;">${worldInfo.worldDescription || this._t('noDescription', '暂无描述')}</div>
-          </div>
-          
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 15px; margin-bottom: 20px;">
-            <div style="background: rgba(0,0,0,0.3); padding: 15px; border: 1px solid var(--border); border-radius: 8px; text-align: center;">
-              <div style="font-size: 12px; color: var(--muted); margin-bottom: 5px;"><span data-i18n="world.onlineUsers">${this._t('onlineUsers', '在线人数')}</span></div>
-              <div style="font-size: 20px; font-weight: bold; color: var(--text);">${worldInfo.onlineUsers || 0}</div>
-            </div>
-            <div style="background: rgba(0,0,0,0.3); padding: 15px; border: 1px solid var(--border); border-radius: 8px; text-align: center;">
-              <div style="font-size: 12px; color: var(--muted); margin-bottom: 5px;"><span data-i18n="world.portalCount">${this._t('portalCount', '传送门数量')}</span></div>
-              <div style="font-size: 20px; font-weight: bold; color: var(--text);">${worldInfo.portalCount || 0}</div>
-            </div>
-            <div style="background: rgba(0,0,0,0.3); padding: 15px; border: 1px solid var(--border); border-radius: 8px; text-align: center;">
-              <div style="font-size: 12px; color: var(--muted); margin-bottom: 5px;"><span data-i18n="world.connectionStatus">${this._t('connectionStatus', '连接状态')}</span></div>
-              <div style="font-size: 20px; font-weight: bold; color: ${worldInfo.status === 'online' ? 'var(--green)' : 'var(--red)'};">
-                <span data-i18n="world.${worldInfo.status === 'online' ? 'online' : 'offline'}">${worldInfo.status === 'online' ? this._t('online', '在线') : this._t('offline', '离线')}</span>
-              </div>
-            </div>
-          </div>
-          
-          <div style="margin-bottom: 20px;">
-            <h3 style="color: var(--green); margin-bottom: 10px;"><span data-i18n="world.worldLink">${this._t('worldLink', '🌐 世界链接')}</span></h3>
-            <div style="background: rgba(0,0,0,0.3); padding: 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 14px; word-break: break-all; color: var(--text);">
-              ${worldInfo.worldUrl}
-            </div>
-          </div>
-          
-          <div style="display: flex; gap: 10px; justify-content: flex-end;">
-            <button style="
-              padding: 10px 20px;
-              background: var(--green);
-              color: #000;
-              border: none;
-              border-radius: 6px;
-              cursor: pointer;
-              font-weight: bold;
-            " onclick="federationUI.teleportToWorld('${worldId}', '${worldName}')">
-              <span data-i18n="world.teleportToThisWorld">${this._t('teleportToThisWorld', '传送到此世界')}</span>
-            </button>
-          </div>
-        `;
-
-        // 重新绑定关闭事件
-        document.getElementById('close-preview-modal').addEventListener('click', () => this.closePreviewModal());
-      } else {
-        // 加载失败
-        throw new Error(data.error || this._t('loadWorldInfoFailed', '加载世界信息失败'));
-      }
-    } catch (error) {
-      this.handleError(error, 'previewingWorld');
-      
-      // 显示错误信息
-      const modal = document.getElementById('world-preview-modal');
-      if (modal) {
-        modal.innerHTML = `
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-            <h2 style="margin: 0; color: var(--green);"><span data-i18n="world.worldPreview">${this._t('worldPreview', '🌍 世界预览')}</span></h2>
-            <button id="close-preview-modal" style="
-              background: none;
-              border: none;
-              font-size: 24px;
-              cursor: pointer;
-              color: var(--muted);
-            ">×</button>
-          </div>
-          <div style="text-align: center; padding: 40px; color: var(--red);">
-            <div style="font-size: 32px; margin-bottom: 10px;">❌</div>
-            <div><span data-i18n="world.previewFailed">${this._t('previewFailed', '预览失败')}</span></div>
-            <div style="font-size: 14px; margin-top: 10px;">${error.message}</div>
-          </div>
-        `;
-
-        // 绑定关闭事件
-        document.getElementById('close-preview-modal').addEventListener('click', () => this.closePreviewModal());
-      }
+  previewWorld(worldId) {
+    const world = this.connectedWorlds.find(item => item.worldId === worldId);
+    if (!world) {
+      this.handleError(new Error(this._t('loadWorldInfoFailed', '加载世界信息失败')), 'previewingWorld');
+      return;
     }
+    // 旧站详情接口使用模拟在线数据。预览只展示列表里已核实的协议状态。
+    const online = ['http', 'https'].filter(scheme => world.protocols?.[scheme]?.status === 'online');
+    const status = world.identityChanged
+      ? PortalLocale.t('世界身份已变化，请站长核实后重新绑定。', 'The world identity changed. Ask the operator to verify the connection.')
+      : online.length ? online.join(' / ').toUpperCase() + ' · ' + this._t('online', '在线')
+      : world.status === 'offline' || world.protocols?.http?.status === 'offline' || world.protocols?.https?.status === 'offline'
+        ? this._t('offline', '离线')
+      : PortalLocale.t('传送时检查入口', 'Checked when you teleport');
+
+    this.closePreviewModal();
+    const overlay = document.createElement('div');
+    overlay.id = 'preview-overlay';
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10001';
+    overlay.addEventListener('click', () => this.closePreviewModal());
+    document.body.appendChild(overlay);
+
+    const modal = document.createElement('div');
+    modal.id = 'world-preview-modal';
+    modal.style.cssText = `
+      position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:10002;
+      background:#161b22;border:1px solid rgba(0,255,0,.2);border-radius:16px;
+      box-shadow:0 20px 60px rgba(0,0,0,.3);padding:30px;width:min(440px,90vw);
+      box-sizing:border-box;max-height:80vh;overflow-y:auto;overflow-wrap:anywhere;
+    `;
+    modal.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
+        <h2 style="margin:0;color:var(--green);" data-i18n="world.worldPreview">${this._t('worldPreview', '🌍 世界预览')}</h2>
+        <button id="close-preview-modal" style="background:none;border:none;font-size:24px;cursor:pointer;color:var(--muted);">×</button>
+      </div>
+      <div style="background:var(--green);padding:20px;border-radius:12px;color:#000;font-size:22px;font-weight:bold;">
+        ${PortalLocale.escape(world.worldName)}
+      </div>
+      <h3 data-i18n="world.connectionStatus">${this._t('connectionStatus', '连接状态')}</h3>
+      <div>${status}</div>
+      <h3 data-i18n="world.worldLink">${this._t('worldLink', '🌐 世界链接')}</h3>
+      <div style="margin-bottom:20px;">${PortalLocale.escape(world.worldUrl)}</div>
+      <button data-travel style="padding:10px 20px;background:var(--green);color:#000;border:none;border-radius:6px;cursor:pointer;font-weight:bold;">
+        <span data-i18n="world.teleportToThisWorld">${this._t('teleportToThisWorld', '传送到此世界')}</span>
+      </button>
+    `;
+    modal.querySelector('#close-preview-modal').onclick = () => this.closePreviewModal();
+    modal.querySelector('[data-travel]').onclick = () => this.teleportToWorld(worldId, world.worldName);
+    document.body.appendChild(modal);
   }
 
   /**
@@ -776,230 +663,42 @@ class FederationUI {
    * 传送到其他世界
    */
   async teleportToWorld(targetWorldId, targetWorldName) {
-    var confirmText = this._t('confirmTeleport', '确定要传送到 "{name}" 吗？\\n\\n你的身份信息将自动同步到目标世界。');
-    confirmText = confirmText.replace('{name}', targetWorldName);
-    if (!confirm(confirmText)) {
-      return;
-    }
-
+    if (this.teleporting) return;
+    this.teleporting = true;
     try {
-      // 获取当前用户的Token
-      const token = localStorage.getItem('token');
-      if (!token) {
-        alert(this._t('pleaseLogin', '请先登录'));
+      if (window.GAME_STATE?.isGuest) {
+        if (!GAME_STATE.allowGuestTeleport) {
+          this.handleError(new Error(PortalLocale.t('请先登录后再传送。', 'Sign in to use portals.')), 'teleporting');
+          return;
+        }
+        if (confirm(PortalLocale.t('以游客身份前往 ', 'Visit as a guest? ') + targetWorldName)) {
+          await FederationTravel.visit(null, targetWorldId);
+        }
+        return;
+      }
+      if (!localStorage.getItem('token')) {
+        this.handleError(new Error(this._t('pleaseLogin', '请先登录')), 'teleporting');
         return;
       }
 
-      // 获取当前玩家位置（仅用于传送动画的能量球位置）
-      // 玩家实例挂在 window.player，不是 gameWorld.player（后者不存在，之前 fallback 到 {0,0,0}）
-      const playerPosition = (typeof window !== 'undefined' && window.player && window.player.position)
-        ? window.player.position
-        : { x: 0, y: 0, z: 0 };
-
-      // 显示传送开始动画
-      if (typeof gameWorld !== 'undefined' && gameWorld && gameWorld.world) {
-        gameWorld.world.startTeleportAnimation(playerPosition, async () => {
-          // 动画完成后执行传送逻辑
-          // 联邦面板传送（无 portalId）= 出生点模式：position 传 null，落点交给目标世界自己的出生点。
-          // 之前把 playerPosition（源世界坐标）塞进 context.position，会被后端当成「指定坐标」，
-          // 导致玩家落在目标世界原点 (0,0,0) 而非出生点（BUG-01）。
-          await this.performTeleport(targetWorldId, targetWorldName, null, token);
-        });
-      } else {
-        // 如果没有gameWorld实例，直接执行传送
-        await this.performTeleport(targetWorldId, targetWorldName, null, token);
-      }
+      // 特效不阻塞请求。联邦面板只传 null，落到目标世界自己的出生点。
+      const world = window.gameWorld?.world || window.gameWorld;
+      if (window.player?.position) world?.startTeleportAnimation?.(window.player.position);
+      await this.performTeleport(targetWorldId, targetWorldName, null);
     } catch (error) {
       this.handleError(error, 'teleporting');
+    } finally {
+      this.teleporting = false;
     }
   }
 
-  /**
-   * 执行实际的传送逻辑
-   */
-  async performTeleport(targetWorldId, targetWorldName, playerPosition, token) {
+  async performTeleport(targetWorldId, targetWorldName, playerPosition) {
     try {
-      // 角色配置收集已收敛到 buildTeleportContext()（文件顶部的唯一权威实现）：
-      // 传送门路径（player.js）调的是同一个函数，两条传送链路参数完全一致。
-
-      // 生成传送Token
-      // ⚠️ 本方法走的是裸 fetch（不是 api.js 的 request），必须自带 token 失效兜底：
-      // 世界内浏览/移动/聊天全是免鉴权接口、不触发服务端滑动续期，
-      // 账号长时间不重新登录后 token 一到期，点传送就会直接 403「无效的token」。
-      const buildBody = (tk) => ({
-        targetWorldId,
-        context: buildTeleportContext(playerPosition, tk)
-      });
-
-      // 始终用 localStorage 里的最新 token（页面内重登后自动生效）
-      const postGenerate = async (tk) => {
-        const response = await fetch('/api/federation/teleport/generate', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${tk}`
-          },
-          body: JSON.stringify(buildBody(tk))
-        });
-        // 滑动续期：服务端随响应头下发的新 token 必须落盘
-        const renewed = response.headers.get('X-Renewed-Token');
-        if (renewed) localStorage.setItem('token', renewed);
-        const body = await response.json().catch(() => ({}));
-        return { ok: response.ok, status: response.status, body: body };
-      };
-
-      let res = await postGenerate(localStorage.getItem('token') || token);
-
-      // token 失效兜底：弹出登录框，重登成功后用新 token 重试一次（与 api.js 同口径）
-      if (!res.ok) {
-        const msg = (res.body && res.body.error) || (PlayerText.t('传送请求失败') + ' (' + res.status + ')');
-        const tokenInvalid = (res.status === 403 && msg.indexOf('无效的token') !== -1)
-          || (res.status === 401 && /token/i.test(msg));
-        if (tokenInvalid && window.AuthPrompt) {
-          try {
-            await window.AuthPrompt.prompt();
-          } catch (e) {
-            throw new Error(msg);   // 用户取消登录：维持原始错误提示
-          }
-          res = await postGenerate(localStorage.getItem('token') || token);
-        }
-      }
-
-      const data = res.body || {};
-
-      if (res.ok && data.success) {
-        // 通过URL参数传递传送Token（sessionStorage不跨域）
-        const targetUrl = data.targetUrl.replace(/\/+$/, '');
-        const _jumpUrl = `${targetUrl}?teleport=true&token=${encodeURIComponent(data.teleportToken)}`;
-        // 诊断：token 走 URL 参数，Nginx 默认 8KB 上限，超了会 414（Express 直连约 16KB）
-        console.log('[Federation] 传送 token 长度:', data.teleportToken.length, '| 跳转 URL 总长:', _jumpUrl.length);
-        window.location.href = _jumpUrl;
-      } else {
-        throw new Error(data.error || this._t('teleportFailed', '传送失败'));
-      }
+      const label = PortalLocale.t(`确定前往“${targetWorldName}”吗？`, `Travel to “${targetWorldName}”?`);
+      return await FederationTravel.travel({ targetWorldId }, playerPosition, null, label);
     } catch (error) {
       this.handleError(error, 'executingTeleport');
-    }
-  }
-
-  /**
-   * 检查是否从其他世界传送过来
-   */
-  async checkTeleportToken() {
-    const urlParams = new URLSearchParams(window.location.search);
-    const isTeleport = urlParams.get('teleport') === 'true';
-    
-    if (!isTeleport) {
-      return;
-    }
-
-    // 【2026-11-30】URL 携带 token 的接收流程统一交给 main.js 的 handleTeleportArrival。
-    //
-    // 本方法原本也会跑一遍，但会造成三个问题（实测复现）：
-    //   ① 重复调用 /api/federation/teleport/receive（同一个 token 被消费两次）
-    //   ② 结尾 alert() 是模态阻塞对话框，会把整个页面 JS 线程卡死 ——
-    //      玩家看到的现象就是"传送后一直卡在加载画面，再也不动"
-    //      （DOM/Canvas 都不再响应，F12 也能看到 alert 挡着）
-    //   ③ 再执行一次 window.location.href 刷新，等于刚加载完又被重载一次
-    //
-    // 仅保留 sessionStorage 旧链路（同域跳转且 URL 上没带 token 的历史场景）。
-    if (urlParams.get('token')) {
-      console.log('[Federation] URL 携带 token，接收流程交由 main.js，本模块跳过（避免 alert 阻塞与二次刷新）');
-      return;
-    }
-
-    // 优先从URL参数读取token（跨域传送），其次从sessionStorage读取（同域备用）
-    const teleportToken = urlParams.get('token') || sessionStorage.getItem('teleport_token');
-    
-    if (!teleportToken) {
-      console.log('未找到传送Token');
-      return;
-    }
-
-    try {
-      // 验证传送Token并登录
-      const response = await fetch('/api/federation/teleport/receive', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ teleportToken })
-      });
-
-      const data = await response.json();
-
-      if (data.success) {
-        // 保存本地Token
-        localStorage.setItem('token', data.token);
-        if (typeof rememberPetVisit === 'function') rememberPetVisit(data.pets);
-        localStorage.setItem('userInfo', JSON.stringify(data.user));
-        
-        // ── 保存跨世界传送带的角色配置（glbUrl/武器/骨骼/动画/校准）──
-        // 修复：传送刷新后 selectedTemplateGlbUrl 丢失导致其他玩家看不到模型
-        const charCfg = data.characterConfig || data.context?.characterConfig || null;
-        if (charCfg) {
-          console.log('[Federation] 保存跨世界角色配置:', JSON.stringify(charCfg).substring(0, 200));
-          if (charCfg.glbUrl) {
-            localStorage.setItem('selectedTemplateGlbUrl', charCfg.glbUrl);
-          }
-          if (charCfg.templateName) {
-            localStorage.setItem('selectedTemplateName', charCfg.templateName);
-          }
-          if (charCfg.modelHeight) {
-            localStorage.setItem('selectedTemplateHeight', String(charCfg.modelHeight));
-          }
-          // 武器配置
-          if (charCfg.weaponConfig && Object.keys(charCfg.weaponConfig).length > 0) {
-            localStorage.setItem('selectedTemplateWeaponConfig', JSON.stringify(charCfg.weaponConfig));
-          }
-          // 骨骼映射
-          if (charCfg.boneMapConfig && Object.keys(charCfg.boneMapConfig).length > 0) {
-            localStorage.setItem('selectedTemplateBoneMap', JSON.stringify(charCfg.boneMapConfig));
-          }
-          // 武器插槽
-          if (charCfg.weaponSocketConfig && Object.keys(charCfg.weaponSocketConfig).length > 0) {
-            localStorage.setItem('selectedTemplateWeaponSocket', JSON.stringify(charCfg.weaponSocketConfig));
-          }
-          // 校准参数
-          if (charCfg.calibrationConfig && Object.keys(charCfg.calibrationConfig).length > 0) {
-            localStorage.setItem('selectedTemplateCalibration', JSON.stringify(charCfg.calibrationConfig));
-          }
-          // 动画URL
-          if (charCfg.animUrls && typeof charCfg.animUrls === 'object') {
-            Object.entries(charCfg.animUrls).forEach(([key, url]) => {
-              if (url && url !== 'null' && url.trim() !== '') {
-                localStorage.setItem('selectedTemplateAnim_' + key, url);
-              }
-            });
-          }
-        }
-        
-        // 清除传送Token
-        sessionStorage.removeItem('teleport_token');
-        
-        // 显示欢迎消息
-        alert(`${data.message}\n\n${this._t('welcomeNewWorld', '欢迎来到新世界！')}`);
-        
-        // 刷新页面（移除URL参数）
-        const newUrl = window.location.origin + window.location.pathname;
-        
-        // 检查是否有gameWorld实例，如果有则显示传送结束动画
-        if (typeof gameWorld !== 'undefined' && gameWorld && gameWorld.world) {
-          // 显示传送结束动画
-          gameWorld.world.endTeleportAnimation({ x: 0, y: 0, z: 0 });
-          
-          // 延迟刷新页面，让动画有时间播放
-          setTimeout(() => {
-            window.location.href = newUrl;
-          }, 1000);
-        } else {
-          // 直接刷新页面
-          window.location.href = newUrl;
-        }
-      } else {
-        throw new Error(data.error || this._t('teleportVerifyFailed', '传送验证失败'));
-      }
-    } catch (error) {
-      this.handleError(error, 'teleportVerify');
-      sessionStorage.removeItem('teleport_token');
+      return false;
     }
   }
 }

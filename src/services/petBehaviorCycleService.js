@@ -29,6 +29,8 @@ const TICK_MS = 60 * 1000; // 轮询粒度 60s（最坏延迟 1 分钟，换来�
 
 let _timer = null;
 let _ticking = false;
+// 旧库首次 tick 落库前，所有观察者使用同一个阶段起点。
+const initialAnchor = new Date().toISOString();
 
 const PHASE_TYPES = ['free', 'groups', 'gather', 'roam'];
 const ROAM_RADIUS_DEFAULT = 400;
@@ -114,7 +116,7 @@ async function loadConfig() {
   }
 }
 
-async function saveConfig(cfg) {
+async function persistConfig(cfg) {
   await query(
     `INSERT INTO game_config (config_key, config_value, updated_at)
      VALUES ('pet_behavior_cycle', $1, NOW())
@@ -128,15 +130,15 @@ async function ensureConfig() {
   let raw = await loadConfig();
   if (!raw) {
     raw = defaultConfig();
-    await saveConfig(raw).catch(() => {});
+    await persistConfig(raw).catch(() => {});
   }
   return normalize(raw);
 }
 
 /** 世界出生点（聚集点缺省时用它；容错回 0,0） */
-async function getSpawnPoint() {
+async function getSpawnPoint(runQuery = query) {
   try {
-    const r = await query("SELECT config_value FROM system_config WHERE config_key = 'world_spawn_point' LIMIT 1");
+    const r = await runQuery("SELECT config_value FROM system_config WHERE config_key = 'world_spawn_point' LIMIT 1");
     if (r.rows.length) {
       const v = typeof r.rows[0].config_value === 'string' ? JSON.parse(r.rows[0].config_value) : r.rows[0].config_value;
       if (v && Number.isFinite(Number(v.x)) && Number.isFinite(Number(v.z))) {
@@ -150,7 +152,7 @@ async function getSpawnPoint() {
 /** 聚集点解析：阶段配了坐标用配的，否则用世界出生点 */
 async function resolveGatherPoint(phase) {
   if (phase.type !== 'gather') return null;
-  if (Number.isFinite(Number(phase.gather_x)) && Number.isFinite(Number(phase.gather_z))) {
+  if (Number.isFinite(phase.gather_x) && Number.isFinite(phase.gather_z)) {
     return { x: Number(phase.gather_x), z: Number(phase.gather_z) };
   }
   return getSpawnPoint();
@@ -160,15 +162,14 @@ async function resolveGatherPoint(phase) {
  * 给 /api/pets/world 与后台用的当前阶段快照。
  * 返回 { phaseKey, phaseType, name, since, nextSwitchAt, gather, cfg }
  */
-async function getBehaviorState() {
-  const cfg = await ensureConfig();
+async function behaviorSnapshot(cfg) {
   const phases = cfg.phases;
   const cur = phases.find(p => p.key === cfg.current_phase_key) || phases[0];
 
   let since = null;
   let nextSwitchAt = null;
   if (cfg.enabled) {
-    const anchor = Date.parse(cfg.last_switch_at || '') || Date.now();
+    const anchor = Date.parse(cfg.last_switch_at || initialAnchor) || Date.parse(initialAnchor);
     since = new Date(anchor).toISOString();
     const durMs = clampDuration(cur.duration_min) * 60 * 1000;
     nextSwitchAt = new Date(anchor + durMs).toISOString();
@@ -179,6 +180,10 @@ async function getBehaviorState() {
   const roamCenter = await getSpawnPoint();
 
   return {
+    motionVersion: 1,
+    previous: cfg.enabled ? cfg.previous || null : null,
+    groupsMin: cur.groups_min,
+    groupsMax: cur.groups_max,
     phaseKey: cur.key,
     phaseType: cur.type,
     name: cur.name || cur.type,
@@ -198,6 +203,25 @@ async function getBehaviorState() {
       phases: cfg.phases.map(p => ({ ...p }))
     }
   };
+}
+
+async function getBehaviorState() {
+  return behaviorSnapshot(await ensureConfig());
+}
+
+async function saveConfig(cfg) {
+  // 后台只修改参数时沿用交接点，重新启用轮换时开始新路线。
+  if (cfg.enabled && !cfg.previous) {
+    const prev = await loadConfig();
+    if (prev?.enabled && cfg.last_switch_at === prev.last_switch_at) cfg.previous = prev.previous;
+  }
+  await persistConfig(cfg);
+  try {
+    const { cfg: settings, ...payload } = await behaviorSnapshot(cfg);
+    require('../websocket/wsServer').broadcastToAll({ type: 'PET_BEHAVIOR_CHANGE', payload });
+  } catch (e) {
+    console.warn('[PetBehavior] 广播失败，将通过轮询同步:', e.message);
+  }
 }
 
 /** 切到下一阶段（不立即广播由调用方决定；tick 里调用时广播） */
@@ -227,8 +251,8 @@ async function tick() {
 
     // 老配置没有锚点：只补锚点，不立刻切
     if (!anchor) {
-      cfg.last_switch_at = new Date(now).toISOString();
-      await saveConfig(cfg);
+      cfg.last_switch_at = initialAnchor;
+      await persistConfig(cfg);
       console.log(`[PetBehavior] 已建立计时锚点，下次切换约在 ${new Date(now + durMs).toLocaleString()}`);
       return;
     }
@@ -236,31 +260,12 @@ async function tick() {
     if (now - anchor < durMs) return; // 还没到点
 
     const next = pickNext(cfg, cur.key);
+    // 只留上个阶段的运动参数，供新入场的浏览器重建交接点。
+    const { previous, cfg: oldSettings, ...lastPhase } = await behaviorSnapshot(cfg);
+    cfg.previous = lastPhase;
     cfg.current_phase_key = next.key;
     cfg.last_switch_at = new Date(now).toISOString();
     await saveConfig(cfg);
-
-    const gather = await resolveGatherPoint(next);
-    const roamCenter = await getSpawnPoint();
-    const payload = {
-      phaseKey: next.key,
-      phaseType: next.type,
-      name: next.name || next.type,
-      since: cfg.last_switch_at,
-      nextSwitchAt: new Date(now + clampDuration(next.duration_min) * 60 * 1000).toISOString(),
-      gather,
-      roamRadius: cfg.roamRadius,
-      roamCenter,
-      gatherMax: cfg.gatherMax,
-      gatherRadius: cfg.gatherRadius
-    };
-
-    try {
-      const { broadcastToAll } = require('../websocket/wsServer');
-      broadcastToAll({ type: 'PET_BEHAVIOR_CHANGE', payload });
-    } catch (e) {
-      console.warn('[PetBehavior] 广播失败（WS 可能未初始化）:', e.message);
-    }
 
     console.log(`[PetBehavior] 阶段切换: ${cur.type} → ${next.type}（下次约 ${new Date(now + clampDuration(next.duration_min) * 60 * 1000).toLocaleTimeString()}）`);
   } finally {

@@ -293,7 +293,7 @@ async function advance(worldId, actorId, characterId, inspect) {
 }
 
 // 任务和进度分别加共享锁、行锁。不同玩家可以同时领奖，同一账号的重试只会入包一次。
-async function claimReward(worldId, actorId, taskId) {
+async function claimReward(worldId, actorId, taskId, transfer) {
   checkId(taskId);
   return transaction(async client => {
     const { rows: [row] } = await client.query(
@@ -309,7 +309,7 @@ async function claimReward(worldId, actorId, taskId) {
       `SELECT rc.id FROM reward_codes rc WHERE rc.pool_id=$1 AND ${AVAILABLE}
         ORDER BY rc.created_at, rc.id LIMIT 1 FOR UPDATE OF rc SKIP LOCKED`, [row.reward.poolId]);
     if (!available.rowCount) throw new TaskError('奖励暂时缺货，已保留领取资格，请稍后再试', 409);
-    const result = await claimCode({ client, codeId: available.rows[0].id, forUserId: actorId, writeInventory: true });
+    const result = await claimCode({ client, transfer, codeId: available.rows[0].id, forUserId: actorId, writeInventory: true });
     if (!result.ok || !result.code?.id || !result.inventoryId) {
       throw new TaskError('奖励未入包，请稍后重新领取', 409);
     }

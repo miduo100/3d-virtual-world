@@ -110,6 +110,9 @@
           return;
         }
         // 登录成功：更新本地登录态
+        if (data.userId && data.userId !== localStorage.getItem('userId')) {
+          window.FederationTravel?.newSession(null, data.userId);
+        }
         localStorage.setItem('token', data.token);
         if (data.userId) localStorage.setItem('userId', data.userId);
         if (data.characterId) localStorage.setItem('characterId', data.characterId);

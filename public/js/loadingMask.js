@@ -120,6 +120,14 @@
     'background:linear-gradient(90deg,#00E5FF,#66F0FF 70%,#FFB347);box-shadow:0 0 12px rgba(0,229,255,.6);transition:width .3s ease}',
     '.lm-pct{margin-top:12px;font-size:12.5px;color:#8B92A8;font-variant-numeric:tabular-nums;letter-spacing:.06em}',
     '.lm-pct b{color:#66F0FF;font-weight:600}',
+    '.lm-languages{display:flex;gap:4px;flex:none;margin-top:24px;padding:4px;border-radius:24px;',
+    'background:#090e24aa;border:1px solid #87cdef4d}',
+    '.lm-languages button{cursor:pointer;min-width:84px;padding:0 14px;height:38px;border:0;border-radius:20px;',
+    'font:600 14px/1 system-ui,sans-serif;background:transparent;color:#c9d6ec;touch-action:manipulation}',
+    '.lm-languages button:hover{background:#ffffff12;color:white}',
+    '.lm-languages button[aria-pressed=true]{background:#79efff;color:#0b2033}',
+    '.lm-languages button:focus-visible{outline:2px solid #ffcc80;outline-offset:2px}',
+    '@media (max-height:460px){#loadingMask{padding:8px}.lm-languages{margin-top:10px}.lm-portal{display:none}}',
     /* 遮罩期间隐藏游客提示条：它由 main.js 创建、z-index:3000，会浮在品牌遮罩之上，
        而遮罩本身就屏蔽点击 → 上面的「登录/注册」按钮看得见却点不动（观感差） */
     'body.lm-masking #guestBanner{display:none !important}',
@@ -127,20 +135,25 @@
     '.lm-title{font-size:20px}.lm-tip{font-size:12px;margin-bottom:18px}.lm-bar{width:78%;max-width:78%}}'
   ].join('');
 
-  /* ---------- 结构（追加到 <body>） ----------
-     data-lm-fallback：语言包缺该键时的兜底文案（见 _healI18n）。
-     i18n.t() 在缺键时**返回 key 原文**，而 translatePage() 会把它整段写进 textContent →
-     若线上语言包没同步，遮罩上会出现 "world.loadTitle" 这种字样，故必须自带兜底。 */
+  // 语言包尚未返回时，首帧也使用玩家语言。缺键时保留同语言文案。
+  var fallback = {
+    loadTitle: ['正在开启你的', 'Opening your'],
+    loadTitleEm: ['世界', 'world'],
+    loadTip: ['首次进入需要加载场景资源，稍等几秒', 'Your first visit may take a few seconds.'],
+    loadBuilding: ['正在构建世界', 'Building your world']
+  };
   var HTML = '<div class="lm-portal">' +
       '<span class="lm-ring lm-r1"></span><span class="lm-ring lm-r2"></span>' +
       '<span class="lm-ring lm-r3"></span><span class="lm-core"></span>' +
     '</div>' +
     '<div class="lm-brand">GENESIS · <b>创世</b></div>' +
-    '<h3 class="lm-title"><span data-i18n="world.loadTitle" data-lm-fallback="正在开启你的">正在开启你的</span>' +
-      '<em data-i18n="world.loadTitleEm" data-lm-fallback="世界">世界</em></h3>' +
-    '<p class="lm-tip" data-i18n="world.loadTip" data-lm-fallback="首次进入需要加载场景资源，稍等几秒">首次进入需要加载场景资源，稍等几秒</p>' +
+    '<h3 class="lm-title"><span data-lm="loadTitle"></span><em data-lm="loadTitleEm"></em></h3>' +
+    '<p class="lm-tip" data-lm="loadTip"></p>' +
     '<div class="lm-bar"><i></i></div>' +
-    '<div class="lm-pct"><span data-i18n="world.loadBuilding" data-lm-fallback="正在构建世界">正在构建世界</span> · <b>0%</b></div>';
+    '<div class="lm-pct" role="status"><span data-lm="loadBuilding"></span> · <b>0%</b></div>' +
+    '<div class="lm-languages" role="group" aria-label="语言 / Language">' +
+      '<button type="button" lang="zh-CN">中文</button><button type="button" lang="en-US">English</button>' +
+    '</div>';
 
   var el = null, barEl = null, pctEl = null, legacyEl = null;
   var phase = 'idle';        // idle | running | fading | done
@@ -152,7 +165,7 @@
   var pct = 0;
   var startedAt = 0, readyAt = 0;
   var fadeTimer = null, uiHidePatched = false;
-  var _lastHealAt = 0;
+  var choice = null;
 
   function _injectStyle() {
     if (document.getElementById('loadingMaskStyle')) return;
@@ -166,13 +179,19 @@
     if (el) return;
     el = document.createElement('div');
     el.id = 'loadingMask';
-    el.setAttribute('role', 'status');
-    el.setAttribute('aria-label', '正在开启世界');
-    el.setAttribute('data-pt-aria-label', '正在开启世界');
     // 免遮档（老玩家刷新）：连"解析到 DOMContentLoaded 之间闪一下"都不要——建好即为隐藏。
     // 同一个 task 内 appendChild + 置 display:none，浏览器不会渲染中间态。
     if (mode === 'skip') el.style.display = 'none';
     el.innerHTML = HTML;
+    var i18n = window.i18n;
+    document.documentElement.lang = i18n?.getCurrentLocale() || 'zh-CN';
+    _renderLanguage();
+    if (i18n) {
+      i18n.onLocaleChange(_renderLanguage);
+      el.querySelector('.lm-languages').addEventListener('click', _chooseLanguage);
+    } else {
+      el.querySelector('.lm-languages').remove();
+    }
     (document.body || document.documentElement).appendChild(el);
     barEl = el.querySelector('.lm-bar > i');
     pctEl = el.querySelector('.lm-pct b');
@@ -192,18 +211,35 @@
     uiHidePatched = true;
   }
 
-  // 语言包缺键自愈：translatePage() 会把 i18n.t() 的返回值（缺键时=key 原文）写进 textContent，
-  // 若线上 i18n json 未同步，遮罩会出现 "world.loadTitle" 字样 → 检测到 textContent === key
-  // 就换回 data-lm-fallback 的兜底文案。i18n 初始化是异步的，故每 tick 兜一次（极廉价）。
-  function _healI18n() {
-    if (!el) return;
-    var nodes = el.querySelectorAll('[data-i18n]');
-    for (var i = 0; i < nodes.length; i++) {
-      var n = nodes[i], k = n.getAttribute('data-i18n');
-      if (k && n.textContent.trim() === k) {
-        n.textContent = n.getAttribute('data-lm-fallback') || '';
-      }
+  function _renderLanguage() {
+    var i18n = window.i18n;
+    var locale = choice?.lang || i18n?.getCurrentLocale() || 'zh-CN';
+    var english = locale === 'en-US';
+    el.lang = locale;
+    for (var node of el.querySelectorAll('[data-lm]')) {
+      var key = 'world.' + node.dataset.lm;
+      var text = i18n?.initialized && !choice ? i18n.t(key) : key;
+      if (text === key) text = fallback[node.dataset.lm][english ? 1 : 0];
+      node.textContent = text + (english && key === 'world.loadTitle' ? ' ' : '');
     }
+    for (var button of el.querySelectorAll('.lm-languages button')) {
+      button.setAttribute('aria-pressed', String(button.lang === locale));
+    }
+  }
+
+  async function _chooseLanguage(event) {
+    var button = event.target.closest('button');
+    if (!button) return;
+    // 首屏已可点击时，后面的脚本可能还没开始初始化。先启动同步，让本次选择优先。
+    var request = choice = { lang: button.lang };
+    _renderLanguage();
+    window.i18n.init();
+    var ok = await window.i18n.setLocaleLocal(request.lang);
+    if (choice !== request) return;
+    choice = null;
+    _renderLanguage();
+    if (!ok) el.querySelector('.lm-tip').textContent = el.lang === 'en-US'
+      ? 'Could not switch languages. Please try again.' : '语言切换失败，请重试。';
   }
 
   // 【黑屏硬保险】撤罩前主动同步渲染一帧。
@@ -326,7 +362,6 @@
 
   function _tick() {
     if (!el) return;
-    if (Date.now() - _lastHealAt > 1000) { _lastHealAt = Date.now(); _healI18n(); }
 
     // 旧 #loadingScreen 的 inline display 是外部意图信号：
     //   'flex' = handleTeleportArrival（传送到达）→ 重新启用；'none' = showLoginScreen → 收工

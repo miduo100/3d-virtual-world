@@ -66,11 +66,12 @@ window.AdminWeapons = (() => {
           <div><h3></h3><p><i></i>${cfg.blade_color.toUpperCase()} <b>·</b> ${tr('刃长','Length')} ${Number(cfg.blade_length).toFixed(1)} <b>·</b> ${cfg.particle_type === 'none' ? tr('无粒子','No particles') : effectName(cfg.particle_type)}</p></div>
           <div class="wp-tools"><button class="wp-edit">${t('BtnEdit')}</button><button class="wp-trash" title="${t('BtnDelete')}" aria-label="${t('BtnDelete')}">${trashIcon}</button></div>
         </div>`;
-      card.querySelector('h3').textContent = w.name;
-      card.querySelector('.wp-poster').setAttribute('aria-label', t('BtnEdit') + ' ' + w.name);
+      const displayName = PlayerText.content('weapon', w.name);
+      card.querySelector('h3').textContent = displayName;
+      card.querySelector('.wp-poster').setAttribute('aria-label', t('BtnEdit') + ' ' + displayName);
       card.querySelector('.wp-poster').onclick = card.querySelector('.wp-edit').onclick = () => open(w);
       card.querySelector('.wp-trash').onclick = async () => {
-        if (!confirm(_tchTp('adminWeapons.wpnDeleteConfirm', { name: w.name }))) return;
+        if (!confirm(_tchTp('adminWeapons.wpnDeleteConfirm', { name: displayName }))) return;
         try {
           await request('/weapons/' + encodeURIComponent(w.id), 'DELETE');
           showToast(t('Deleted'));
@@ -217,7 +218,7 @@ window.AdminWeapons = (() => {
   }
 
   function caption() {
-    $('wp-title').textContent = draft.name.trim() || styleName(draft.cfg.saber_style);
+    $('wp-title').textContent = PlayerText.content('weapon', draft.name.trim()) || styleName(draft.cfg.saber_style);
   }
 
   function options() {
@@ -375,7 +376,7 @@ window.AdminWeapons = (() => {
       }
       const toggle = () => {
         fields.disabled = skill.is_confirmed;
-        card.querySelector('strong').textContent = skill.skill_name + ' ' + t(skill.is_confirmed ? 'SkillConfirmed' : 'SkillPending');
+        card.querySelector('strong').textContent = PlayerText.content('weapon', skill.skill_name) + ' ' + t(skill.is_confirmed ? 'SkillConfirmed' : 'SkillPending');
         card.querySelector('.wp-confirm').textContent = skill.is_confirmed ? t('BtnEdit') : tr('确认','Confirm');
       };
       toggle();

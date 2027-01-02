@@ -158,7 +158,9 @@ class I18n {
     if (!this.valid(locale)) return false;
     const account = this.account();
     const revision = ++this._revision;
-    if (!await this._loadTranslations(locale) || revision !== this._revision || !this.sameAccount(account)) return false;
+    // Pick up glossary changes made in a separate MCP conversation, even in an open tab.
+    const [loaded] = await Promise.all([this._loadTranslations(locale), this.refreshContent?.()]);
+    if (!loaded || revision !== this._revision || !this.sameAccount(account)) return false;
     if (persist) {
       try {
         if (account) {

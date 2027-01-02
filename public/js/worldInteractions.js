@@ -17,6 +17,9 @@
     interacting: false, busy: false, loadError: false, revision: 0,
   };
   const tr = (zh, en) => PlayerText.locale() === 'en-US' ? en : zh;
+  const homeNotice = data => data.pending
+    ? tr('已存当地，等待同步到家园。', 'Saved here. Delivery to your home inventory is pending.')
+    : data.sentHome ? tr('已存入家园和当地背包。', 'Saved at home and in this world.') : '';
   const taskText = value => esc(PlayerText.content('task', value));
   const step = task => task.objectives[task.objective_index];
   const active = task => task.status === 'active' && step(task);
@@ -279,6 +282,8 @@
     }
     if (r.data.reward) {
       if (r.data.reward.deduped) html += '<br>🎁 ' + PlayerText.t("该奖励已领取过（幂等，不重复发）");
+      else if (!r.data.reward.ok) html += '<br>' + tr('领取失败，请稍后重试。', 'Could not claim this reward. Try again later.');
+      else if (homeNotice(r.data.reward)) html += '<br>🎁 ' + homeNotice(r.data.reward);
       else if (r.data.reward.code) html += '<br>🎁 ' + PlayerText.t("获得兑换码：") + '<b style="color:#ffd97f">' + esc(r.data.reward.code) + '</b>' + PlayerText.t("（可在玩法面板兑换进背包，或送给朋友）");
       else html += '<br>🎁 ' + PlayerText.t("已登记奖励");
     }
@@ -497,7 +502,7 @@
       state.revision++;
       if (reward) {
         toast(r.data.deduped ? tr('这份奖励已领取。', 'You already claimed this reward.') :
-          tr('奖励已放入背包。', 'Reward added to your inventory.'));
+          homeNotice(r.data) || tr('奖励已放入背包。', 'Reward added to your inventory.'));
         if (document.getElementById('inventory-page')?.offsetHeight) window.loadInventoryData?.();
       } else if (claim) {
         state.tracked = String(id);
@@ -547,7 +552,7 @@
     const r = await api('/api/inventory/redeem', 'POST', { code });
     state.lastResult = { at: Date.now(), kind: 'redeem', data: r.data };
     if (!r.ok) { toast('❌ ' + esc(r.data.error || PlayerText.t("兑换失败"))); return; }
-    toast('🎉 ' + esc(PlayerText.message(r.data.message) || PlayerText.t("兑换成功")) + (r.data.item ? '<br>🎁 ' + esc(PlayerText.content('reward', r.data.item.rewardName) || '') : ''), 5200);
+    toast('🎉 ' + esc(homeNotice(r.data) || PlayerText.message(r.data.message) || PlayerText.t("兑换成功")) + (r.data.item ? '<br>🎁 ' + esc(PlayerText.content('reward', r.data.item.rewardName) || '') : ''), 5200);
     if (codeEl.value.trim() === code) codeEl.value = '';
   }
 

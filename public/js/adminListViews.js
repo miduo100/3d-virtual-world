@@ -126,7 +126,7 @@ window.AdminListViews = (() => {
         host: 'issued-content', path: '/api/admin/issued-rewards', dateLabel: claimed,
         filters: [search, ['pool', pool], statusFilter('used', 'unused')],
         headers: [user, reward, code, pool, claimed, status],
-        cells: r => [r.username || r.user_id, r.reward_name, r.code, r.pool_name, date(r.acquired_at),
+        cells: r => [r.username || r.user_id, window.i18n.content('reward', r.reward_name), r.code, window.i18n.content('rewardPool', r.pool_name), date(r.acquired_at),
           r.is_used ? states.used : states.unused]
       };
       case 'codes': return {
@@ -134,7 +134,7 @@ window.AdminListViews = (() => {
         dateLabel: t('导入时间', 'Imported'),
         filters: [search, statusFilter('claimed', 'unclaimed')],
         headers: [reward, code, status, user, t('导入时间', 'Imported'), claimed],
-        cells: r => [r.reward_name, r.code, r.is_claimed ? states.claimed : states.unclaimed,
+        cells: r => [window.i18n.content('reward', r.reward_name), r.code, r.is_claimed ? states.claimed : states.unclaimed,
           r.username, date(r.created_at), date(r.claimed_at)]
       };
       case 'pickups': return {
@@ -143,7 +143,7 @@ window.AdminListViews = (() => {
         filters: [['q', t('用户或奖励名', 'User or reward')], ['pool', pool],
           statusFilter('active', 'picked', 'expired', 'cleared')],
         headers: [t('轮次', 'Round'), status, pool, reward, user, 'X / Z', t('发放时间', 'Distributed'), claimed],
-        cells: r => [r.round_no, states[r.status] || r.status, r.pool_name, r.reward_name, r.username,
+        cells: r => [r.round_no, states[r.status] || r.status, window.i18n.content('rewardPool', r.pool_name), window.i18n.content('reward', r.reward_name), r.username,
           [r.position?.x, r.position?.z].join(' / '), date(r.spawned_at), date(r.picked_at)]
       };
       case 'orders': return {

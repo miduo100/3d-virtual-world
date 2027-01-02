@@ -4,6 +4,7 @@ const {query} = require('../database/db');
 const {authenticateAdminToken} = require('../middleware/adminAuth');
 const {authenticateToken} = require('../middleware/auth');
 const service = require('../services/translationService');
+const {kinds,entries} = require('../services/displayTranslations');
 
 const router = express.Router();
 const admin = express.Router();
@@ -35,12 +36,10 @@ function personal(kind, auth, getId) {
 personal('admin',authenticateAdminToken,req => req.adminUser.id);
 personal('player',authenticateToken,req => req.userId);
 
-router.get('/display-translations',handle(async () => {
-  const result = await query('SELECT kind,original,source_locale AS "sourceLocale",translation FROM display_translations ORDER BY kind,original');
-  return {items:result.rows};
-}));
+router.get('/display-translations',handle(async () => ({items:await entries(query)})));
 
 router.use('/admin/translations',authenticateAdminToken,admin);
+admin.get('/entries',handle(async () => ({items:await entries(query,true)})));
 admin.get('/settings',handle(async () => {
   const [config, providers, usage, site] = await Promise.all([
     service.readSettings(), service.providers(),
@@ -52,7 +51,6 @@ admin.get('/settings',handle(async () => {
 admin.put('/settings',handle(req => service.writeSettings(req.body || {})));
 admin.post('/draft',handle(req => service.translate(req.body || {})));
 
-const kinds = ['character','scene','reward','region','task','intro','interaction'];
 function check(body) {
   const {kind, original} = body;
   if (!kinds.includes(kind) || typeof original !== 'string' || !original.trim() ||

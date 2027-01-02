@@ -45,6 +45,14 @@ function short(value, limit = 70) {
 }
 function describe(tool, preview) {
   const { target, before, after, impact } = preview;
+  if (tool === 'admin_translate_batch') {
+    const edits = preview.changes.filter(item=>item.before).length;
+    return { summary: `批量翻译 · 新增 ${preview.changes.length-edits} 条，修订 ${edits} 条`, risk: impact };
+  }
+  if (tool === 'admin_review_pets') {
+    const approved = after.filter(item => item.status === 'building').length;
+    return { summary: `审核待审宠物 ${after.length} 只 · 通过 ${approved} 只，拒绝 ${after.length - approved} 只`, risk: impact };
+  }
   const parts = [actions[tool] || tool];
   if (tool === 'admin_translate') parts.push(short(preview.original));
   else if (target || preview.id != null) parts.push(short(target || preview.id, 140));

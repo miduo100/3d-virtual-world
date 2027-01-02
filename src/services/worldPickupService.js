@@ -19,6 +19,7 @@
 
 const { v4: uuidv4 } = require('uuid');
 const { query, pool } = require('../database/db');
+const rewardTransfer = require('./rewardTransfer');
 
 const TICK_MS = 10 * 1000;
 const PICK_RADIUS_SERVER = 4.5;   // 服务端容差（客户端在 2.5m 触发，留出移动/延迟余量；2D 水平距离）
@@ -383,8 +384,9 @@ async function listActivePickups() {
  * @param {string} pickupId
  * @param {string} userId
  * @param {{x:number,y?:number,z:number}} [clientPos]
+ * @param {object|null} [transfer] 当前玩家会话的家园投递信息
  */
-async function pickPickup(pickupId, userId, clientPos) {
+async function pickPickup(pickupId, userId, clientPos, transfer = null) {
   if (!UUID_RE.test(String(pickupId || ''))) return bad('PICKUP_NOT_FOUND', '拾取物不存在');
   if (!UUID_RE.test(String(userId || ''))) return bad('USER_REQUIRED', '用户身份无效');
 
@@ -462,7 +464,9 @@ async function pickPickup(pickupId, userId, clientPos) {
       `INSERT INTO player_inventory (id, user_id, code_id) VALUES ($1,$2,$3)
        ON CONFLICT (user_id, code_id) DO NOTHING RETURNING id`, [invId, userId, code.id]);
     let inventoryId = ins.rows.length ? ins.rows[0].id : null;
-    if (!inventoryId) {
+    if (inventoryId) {
+      await rewardTransfer.stage(cli, transfer, userId, inventoryId, code);
+    } else {
       const ex = await cli.query('SELECT id FROM player_inventory WHERE user_id=$1 AND code_id=$2', [userId, code.id]);
       inventoryId = ex.rows.length ? ex.rows[0].id : null;
     }

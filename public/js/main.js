@@ -91,12 +91,15 @@ const bootGame = async () => {
       }
     } catch (e) { /* 读开关失败保持默认关闭 */ }
 
-    // 优先检测跨世界传送参数
-    const urlParams = new URLSearchParams(window.location.search);
-    const isTeleport = urlParams.get('teleport') === 'true';
-    const teleportToken = urlParams.get('token');
-
-    if (isTeleport && teleportToken) {
+    let teleportToken;
+    try {
+      teleportToken = FederationTravel.takeArrival();
+    } catch (error) {
+      showLoginScreen();
+      UI.showNotification('⚠️ ' + PlayerText.t('传送失败'), FederationTravel.errorMessage(error), 5000);
+      return;
+    }
+    if (teleportToken) {
       // 有传送Token，直接验证并登录，不显示登录页
       await handleTeleportArrival(teleportToken);
       return;
@@ -144,15 +147,24 @@ async function handleTeleportArrival(teleportToken) {
   }
 
   try {
+    const request = FederationTravel.receiveRequest(teleportToken);
     const response = await fetch('/api/federation/teleport/receive', {
+      mode: 'same-origin', redirect: 'error', cache: 'no-store', credentials: 'omit',
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ teleportToken })
+      headers: { 'Content-Type': 'application/json', ...request.headers },
+      body: JSON.stringify(request.body)
     });
     const data = await response.json();
 
     if (data.success) {
       // 保存登录信息
+      // 新会话在本世界换取凭据，旧版跨域缓存不能沿用到另一个玩家。
+      const homeToken = await FederationTravel.homeLoginOnReturn(data);
+      if (homeToken) {
+        data.token = homeToken;
+        data.inventoryInfo = null;
+      }
+      FederationTravel.newSession(data.inventoryInfo, data.user?.id);
       localStorage.setItem('token', data.token);
       rememberPetVisit(data.pets);
       localStorage.setItem('userId', data.user?.id || '');
@@ -210,37 +222,6 @@ async function handleTeleportArrival(teleportToken) {
         }
       }
 
-      // ── 写入源世界背包API信息（目标世界背包将直接读取源世界数据）──
-      // 语义澄清：federatedInventoryApiUrl 存的是「上一跳签发 token 的世界」
-      // （inv.apiBaseUrl = 签 token 时的 window.location.origin），每次传送都会覆盖更新；
-      // 真正的「家园世界」是下面的 homeWorldApiUrl（首次锁定后不覆盖）。两者别混。
-      const inv = data.inventoryInfo;
-      if (inv && inv.apiBaseUrl && inv.userId) {
-        localStorage.setItem('federatedInventoryApiUrl', inv.apiBaseUrl);
-        localStorage.setItem('federatedUserId',          inv.userId);
-        localStorage.setItem('federatedToken',           inv.token || '');
-        console.log('✅ [Teleport] 背包API已指向源世界:', inv.apiBaseUrl);
-
-        // ── 家园世界模式：homeWorld* 只在第一次（没有时）写入，多跳时永远不覆盖 ──
-        // homeWorldApiUrl 存的是玩家注册的那个"家园世界"，不随多跳而改变
-        if (!localStorage.getItem('homeWorldApiUrl') && inv.homeWorldApiUrl) {
-          localStorage.setItem('homeWorldApiUrl',  inv.homeWorldApiUrl);
-          localStorage.setItem('homeWorldUserId',  inv.homeWorldUserId || inv.userId);
-          localStorage.setItem('homeWorldToken',   inv.homeWorldToken  || inv.token || '');
-          console.log('✅ [Teleport] 家园世界已锁定:', inv.homeWorldApiUrl);
-        } else if (localStorage.getItem('homeWorldApiUrl')) {
-          console.log('✅ [Teleport] 家园世界保持不变:', localStorage.getItem('homeWorldApiUrl'));
-        }
-      } else {
-        localStorage.removeItem('federatedInventoryApiUrl');
-        localStorage.removeItem('federatedUserId');
-        localStorage.removeItem('federatedToken');
-        // 离开联邦模式（回到家园世界）时清除 homeWorld* 记录
-        localStorage.removeItem('homeWorldApiUrl');
-        localStorage.removeItem('homeWorldUserId');
-        localStorage.removeItem('homeWorldToken');
-      }
-
       // ── 落地坐标：源世界在 token 的 context.position 里给的 ──
       // null/缺失 = 「出生点模式」，落到本世界自己的 world_spawn_point（initializeGame 默认行为）
       try {
@@ -258,9 +239,6 @@ async function handleTeleportArrival(teleportToken) {
         console.warn('[Teleport] 解析落地坐标失败:', e);
       }
 
-      // 清除URL参数后初始化世界
-      const cleanUrl = window.location.origin + window.location.pathname;
-      window.history.replaceState({}, document.title, cleanUrl);
       window.i18n?.syncAccount?.();
 
       // 兜底看门狗：initializeGame 内部若有某个 await 长期挂起（既不 resolve 也不 reject），
@@ -278,7 +256,16 @@ async function handleTeleportArrival(teleportToken) {
 
       // 世界初始化后显示欢迎消息
       setTimeout(() => {
-        UI.showNotification('🌀 ' + PlayerText.t("传送成功"), (PlayerText.locale() === 'zh-CN' && data.message) || PlayerText.t("欢迎来到新世界！"), 4000);
+        const legacyAccount = data.inventoryInfo?.legacyAccount;
+        const message = legacyAccount
+          ? (PlayerText.locale() === 'en-US'
+            ? 'Signed in from an older world. Sign in again at home to access your home inventory and rewards.'
+            : '已从旧版世界传入账号。请在家园重新登录，恢复家园背包和奖励同步。')
+          : (PlayerText.locale() === 'zh-CN' && data.message) || PlayerText.t("欢迎来到新世界！");
+        const bag = FederationTravel.bagMessage(data.legacyBagResult);
+        const greeting = bag && !legacyAccount ? bag : message;
+        UI.showNotification('🌀 ' + PlayerText.t("传送成功"), bag && legacyAccount ? greeting + ' ' + bag : greeting,
+          legacyAccount || bag ? 8000 : 4000);
         // 🐾 宠物随行：带过来 N 只宠物
         if (data.pets && data.pets.brought > 0) {
           setTimeout(() => {
@@ -291,8 +278,6 @@ async function handleTeleportArrival(teleportToken) {
       console.warn('传送验证失败:', data.error);
       // 清掉残留的落地坐标，避免玩家之后以游客/手动登录进来被拉到别处
       try { sessionStorage.removeItem('teleportArrival'); } catch (_) {}
-      // 清除URL参数
-      window.history.replaceState({}, document.title, window.location.origin + window.location.pathname);
       showLoginScreen();
       setTimeout(() => {
         UI.showNotification('⚠️ ' + PlayerText.t("传送失败"), PlayerText.message(data.error, data.code) || PlayerText.t("传送验证失败，请手动登录"), 4000);
@@ -300,7 +285,7 @@ async function handleTeleportArrival(teleportToken) {
     }
   } catch (error) {
     console.error('传送到达处理失败:', error);
-    window.history.replaceState({}, document.title, window.location.origin + window.location.pathname);
+    try { sessionStorage.removeItem('teleportArrival'); } catch (_) {}
     showLoginScreen();
   }
 }
@@ -401,7 +386,10 @@ async function initializeGameAsGuest() {
       initializeCopyCoordinates();
     }, 500);
 
-    // 显示游客提示条（常驻顶部）
+    // 直通进入时先等文案，不阻塞渲染。慢网下用内置短文案保留登录入口。
+    if (!window.i18n.initialized) {
+      await Promise.race([window.i18n.init(), new Promise(resolve => setTimeout(resolve, 2000))]);
+    }
     showGuestBanner();
   } catch (error) {
     console.error('游客初始化失败:', error);
@@ -416,9 +404,10 @@ function showGuestBanner() {
 
   const banner = document.createElement('div');
   banner.id = 'guestBanner';
-  const guestBannerText = _t('guestBanner.text');
-  const loginBtnText = _t('guestBanner.loginBtn');
-  const registerBtnText = _t('guestBanner.registerBtn');
+  const ready = window.i18n.initialized;
+  const guestBannerText = ready ? _t('guestBanner.text') : PlayerText.t('游览模式');
+  const loginBtnText = ready ? _t('guestBanner.loginBtn') : PlayerText.t('登录');
+  const registerBtnText = ready ? _t('guestBanner.registerBtn') : PlayerText.t('注册');
   banner.innerHTML =
     '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 16px;">' +
       '<span style="display:flex;align-items:center;gap:6px;">' +
@@ -564,6 +553,7 @@ async function initializeGame() {
     GAME_STATE.characterId = localStorage.getItem('characterId');
     if (!GAME_STATE.characterId || GAME_STATE.characterId === 'undefined') {
       rememberPetVisit(null);
+      FederationTravel.resetInventory();
       localStorage.removeItem('token');
       localStorage.removeItem('userId');
       localStorage.removeItem('characterId');
@@ -897,6 +887,8 @@ async function initializeGame() {
     UI.hideLoadingScreen();
 
     // Welcome message
+    window.HomeProfile?.mark(characterData.profilePolicy);
+    window.HomeProfile?.remind();
     UI.addChatMessage(PlayerText.t("系统"), `${PlayerText.t("欢迎")} ${characterData.character.name} ${PlayerText.t("加入虚拟世界！")}`);
     UI.showNotification(PlayerText.t("连接成功"), PlayerText.t("虚拟世界已初始化 - 点击画面启用控制"), 2000);
 
@@ -962,7 +954,7 @@ async function loadWorldEntities() {
 
 async function loadPortals() {
   try {
-    const portals = await API.get('/portal');
+    const portals = await PortalManager.publicPortals();
     if (!Array.isArray(portals)) {
       console.warn('⚠️ 传送门数据格式异常:', portals);
       return;
@@ -1561,6 +1553,7 @@ function showLoginScreen() {
     try {
       const result = await API.login(username, password);
       rememberPetVisit(null);
+      FederationTravel.newSession(null, result.userId);
       localStorage.setItem('token', result.token);
       localStorage.setItem('userId', result.userId);
       localStorage.setItem('characterId', result.characterId);
@@ -2151,6 +2144,7 @@ function showRegisterDialog(loginScreen) {
     try {
       const result = await API.register(username, email, password, securityQuestionId, securityAnswer);
       rememberPetVisit(null);
+      FederationTravel.newSession(null, result.userId);
       localStorage.setItem('token', result.token);
       localStorage.setItem('userId', result.userId);
       localStorage.setItem('characterId', result.characterId);
@@ -2336,6 +2330,7 @@ function openProfilePage() {
  * 关闭个人资料面板
  */
 function closeProfilePage() {
+  window.HomeProfile?.close();
   const profilePage = document.getElementById('profile-page');
   if (profilePage) {
     profilePage.style.display = 'none';
@@ -2348,46 +2343,26 @@ function closeProfilePage() {
  * 从API获取用户信息和角色模板
  */
 async function loadProfileData() {
-  try {
-    // 获取当前用户信息
-    const userId = localStorage.getItem('userId');
-    const characterId = localStorage.getItem('characterId');
-
-    if (!userId || !characterId) {
-      console.warn('[Profile] 用户未登录');
-      return;
-    }
-
-    // 加载角色数据
-    const characterData = await API.getCharacter(characterId);
-    if (characterData && characterData.character) {
-      const char = characterData.character;
-
-      // 填充表单
-      document.getElementById('profile-nickname').value = char.name || '';
-      document.getElementById('profile-realname').value = char.realname || '';
-      document.getElementById('profile-email').value = char.user_email || '';
-      document.getElementById('profile-bio').value = char.bio || '';
-      document.getElementById('profile-userid').textContent = userId.substring(0, 8) + '...';
-      document.getElementById('profile-level').textContent = char.level || 1;
-      document.getElementById('profile-joindate').textContent = new Date(char.created_at).toLocaleDateString(PlayerText.locale());
-
-      // 左栏显示角色名：填完即摘掉 data-i18n，否则切语言时会被占位文案覆盖
-      const pfNameEl = document.getElementById('pf-name-text');
-      if (pfNameEl) {
-        pfNameEl.textContent = char.name || '-';
-        pfNameEl.removeAttribute('data-i18n');
+  const userId = localStorage.getItem('userId');
+  const characterId = localStorage.getItem('characterId');
+  if (!userId || !characterId) return;
+  loadCharacterTemplates();
+  await HomeProfile.open({
+    userId,
+    read: () => API.getCharacter(characterId),
+    write: body => {
+      if (localStorage.getItem('userId') !== userId || localStorage.getItem('characterId') !== characterId) {
+        throw new Error(PlayerText.t('请重新登录'));
       }
-    }
-
-    // 加载角色模板列表
-    loadCharacterTemplates();
-
-    console.log('[Profile] 个人资料数据加载完成');
-  } catch (error) {
-    console.error('[Profile] 加载个人资料失败:', error);
-    UI.showNotification(PlayerText.t("错误"), PlayerText.t("加载个人资料失败"), 3000);
-  }
+      return API.request('PUT', `/users/character/${characterId}/profile`, body);
+    },
+    updatePublic(name, bio) {
+      if (GAME_STATE.characterId !== characterId) return;
+      if (GAME_STATE.characterData?.character) Object.assign(GAME_STATE.characterData.character, { name, bio });
+      gameWorld?.updatePlayerName?.(characterId, name);
+    },
+    close: closeProfilePage
+  });
 }
 
 /**
@@ -2407,14 +2382,17 @@ async function loadCharacterTemplates() {
 
     if (data.templates && templateGrid) {
       templateGrid.innerHTML = '';
+      const infoEl = document.getElementById('template-selected-info');
+      const currentId = localStorage.getItem('selectedTemplateId');
+      if (infoEl) infoEl.innerHTML = '';
 
       data.templates.forEach(template => {
         const templateEl = document.createElement('div');
         templateEl.className = 'template-option';
         // 样式全部交给 CSS（.pf-tpl-grid .template-option），此处不再写内联样式
-        const _curTplId = localStorage.getItem('selectedTemplateId');
-        if (_curTplId && String(_curTplId) === String(template.id)) {
+        if (currentId && currentId === String(template.id)) {
           templateEl.classList.add('on');
+          if (infoEl) infoEl.innerHTML = PlayerText.templateInfoHtml(template);
         }
         templateEl.innerHTML = `
           <div class="pf-tpl-thumb">${template.icon || '🎭'}</div>
@@ -2478,10 +2456,7 @@ async function loadCharacterTemplates() {
           }
 
           // 显示选中信息
-          const infoEl = document.getElementById('template-selected-info');
-          if (infoEl) {
-            infoEl.textContent = `${PlayerText.t("已选择:")} ${PlayerText.content('character', template.name)}`;
-          }
+          if (infoEl) infoEl.innerHTML = PlayerText.templateInfoHtml(template);
 
           console.log('[Profile] 选择角色模板:', template.name,
             '| GLB:', validGlbUrl || '(无)',
@@ -2594,59 +2569,32 @@ function closeInventoryPage() {
  */
 async function loadInventoryData() {
   try {
-    // 家园世界模式：优先查家园世界背包（玩家注册的那个世界）
-    const homeWorldApiUrl  = localStorage.getItem('homeWorldApiUrl');
-    const homeWorldUserId  = localStorage.getItem('homeWorldUserId');
-    const homeWorldToken   = localStorage.getItem('homeWorldToken');
-
-    // 兼容旧联邦模式字段（未有 homeWorld* 时回退）
-    const federatedApiUrl  = localStorage.getItem('federatedInventoryApiUrl');
-    const federatedUserId  = localStorage.getItem('federatedUserId');
-    const federatedToken   = localStorage.getItem('federatedToken');
-
-    const localUserId      = localStorage.getItem('userId');
-
-    // 优先级：家园世界 > 旧联邦 > 本地
-    let apiUrl, fetchOptions, logTag;
-    if (homeWorldApiUrl && homeWorldUserId) {
-      apiUrl       = `${homeWorldApiUrl}/api/inventory/bag/${homeWorldUserId}`;
-      fetchOptions = homeWorldToken ? { headers: { 'Authorization': `Bearer ${homeWorldToken}` } } : {};
-      logTag       = `[${PlayerText.t("家园世界")} ${homeWorldApiUrl.replace(/https?:\/\//, '')}]`;
-    } else if (federatedApiUrl && federatedUserId) {
-      apiUrl       = `${federatedApiUrl}/api/inventory/bag/${federatedUserId}`;
-      fetchOptions = federatedToken ? { headers: { 'Authorization': `Bearer ${federatedToken}` } } : {};
-      logTag       = `[${PlayerText.t("源世界")} ${federatedApiUrl.replace(/https?:\/\//, '')}]`;
-    } else if (localUserId) {
-      apiUrl       = `/api/inventory/bag/${localUserId}`;
-      fetchOptions = { headers: { Authorization: 'Bearer ' + localStorage.getItem('token') } };
-      logTag       = '[' + PlayerText.t("本地") + ']';
-    } else {
-      console.warn('[Inventory] 用户未登录');
-      return;
-    }
-
     // 显示加载状态
     const listEl = document.getElementById('inventory-list');
     if (listEl) {
       listEl.innerHTML = '<div style="grid-column: 1 / -1; text-align: center; padding: 40px;"><div style="font-size: 32px; margin-bottom: 10px;">⏳</div><div data-pt="加载中...">' + PlayerText.t("加载中...") + '</div></div>';
     }
 
-    console.log(`[Inventory] ${logTag} 查询背包: ${apiUrl}`);
-    const response = await fetch(apiUrl, fetchOptions);
-    if (!response.ok) throw new Error('HTTP ' + response.status);
-    const data = await response.json();
-
-    if (data.items) {
-      renderInventoryItems(data.items);
-      updateInventoryStats(data.items);
+    const data = await FederationTravel.inventory();
+    if (!Array.isArray(data.items)) throw new Error(PlayerText.t('加载失败，请重试'));
+    renderInventoryItems(data.items);
+    updateInventoryStats(data.items);
+    if (listEl && Number.isSafeInteger(data.pendingCount) && data.pendingCount > 0) {
+      const notice = document.createElement('div');
+      notice.setAttribute('role', 'status');
+      notice.style.cssText = 'grid-column:1/-1;text-align:center;padding:10px;color:#ffda86';
+      notice.textContent = PortalLocale.t('还有 ' + data.pendingCount + ' 份奖励待同步，系统会自动重试。',
+        data.pendingCount + ' rewards awaiting sync. We will retry automatically.');
+      listEl.prepend(notice);
     }
-
-    console.log(`[Inventory] ${logTag} 背包加载完成: ${data.items?.length || 0} 个物品`);
   } catch (error) {
-    console.error('[Inventory] 加载背包数据失败:', error);
+    updateInventoryStats([]);
     const listEl = document.getElementById('inventory-list');
     if (listEl) {
-      listEl.innerHTML = '<div style="grid-column: 1 / -1; text-align: center; padding: 40px; color: #ff4444;"><div style="font-size: 32px; margin-bottom: 10px;">❌</div><div data-pt="加载失败，请重试">' + PlayerText.t("加载失败，请重试") + '</div></div>';
+      const message = document.createElement('div');
+      message.style.cssText = 'grid-column: 1 / -1; text-align: center; padding: 40px; color: #ff7777;';
+      message.textContent = '⚠️ ' + FederationTravel.errorMessage(error);
+      listEl.replaceChildren(message);
     }
   }
 }
@@ -2690,6 +2638,7 @@ function renderInventoryItems(items) {
       <div class="inventory-item-desc">${PlayerText.labelHtml(item.is_used ? '已使用' : '未使用')}</div>
     `;
 
+    FederationTravel.labelVoucher(itemEl, item);
     // 点击显示详情
     itemEl.addEventListener('click', () => {
       showItemDetail(item);
@@ -2724,6 +2673,7 @@ function updateInventoryStats(items) {
 function showItemDetail(item) {
   // 创建详情弹窗
   const modal = document.createElement('div');
+  const platformUrl = !item.legacy_external && /^https?:\/\//i.test(String(item.platform_url || '')) ? item.platform_url : '';
   modal.style.cssText = `
     position: fixed;
     top: 0;
@@ -2745,10 +2695,14 @@ function showItemDetail(item) {
       padding: 30px;
       max-width: 400px;
       width: 90%;
+      box-sizing: border-box;
+      max-height: 90vh;
+      overflow: auto;
+      overflow-wrap: anywhere;
       color: #ffc107;
       font-family: 'Courier New', monospace;
     ">
-      <div style="text-align: center; margin-bottom: 20px;">
+      <div data-voucher-origin style="text-align: center; margin-bottom: 20px;">
         <div style="font-size: 48px; margin-bottom: 10px;">🎁</div>
         <div style="font-size: 20px; font-weight: bold;">${PlayerText.contentHtml('reward', item.reward_name, '未知物品')}</div>
       </div>
@@ -2756,7 +2710,7 @@ function showItemDetail(item) {
       <div style="background: rgba(255, 193, 7, 0.1); border-radius: 8px; padding: 15px; margin-bottom: 20px;">
         <div style="margin-bottom: 10px;">
           <span style="color: #888;" data-pt="描述：">${PlayerText.t("描述：")}</span>
-          <span style="color: #ffeb3b;">${PlayerText.contentHtml('reward', item.reward_desc, '暂无描述')}</span>
+          <span style="color: #ffeb3b;">${PlayerText.rewardDescHtml(item)}</span>
         </div>
         <div style="margin-bottom: 10px;">
           <span style="color: #888;" data-pt="状态：">${PlayerText.t("状态：")}</span>
@@ -2766,16 +2720,16 @@ function showItemDetail(item) {
           <span style="color: #888;" data-pt="获得时间：">${PlayerText.t("获得时间：")}</span>
           <span>${new Date(item.acquired_at).toLocaleString(PlayerText.locale())}</span>
         </div>
-        ${item.platform_url ? `
+        ${platformUrl ? `
         <div style="margin-bottom: 10px;">
           <span style="color: #888;" data-pt="兑换平台：">${PlayerText.t("兑换平台：")}</span>
-          <a href="${item.platform_url}" target="_blank" style="color: #00ffff;" data-pt='点击访问'>${PlayerText.t("点击访问")}</a>
+          <a href="${PortalLocale.escape(platformUrl)}" target="_blank" rel="noopener" style="color: #00ffff;" data-pt='点击访问'>${PlayerText.t("点击访问")}</a>
         </div>
         ` : ''}
         ${item.code ? `
         <div style="margin-top: 15px; padding: 10px; background: rgba(0, 0, 0, 0.5); border-radius: 5px;">
           <div style="color: #888; font-size: 11px; margin-bottom: 5px;" data-pt="兑换码：">${PlayerText.t("兑换码：")}</div>
-          <div style="font-size: 18px; font-weight: bold; color: #00ff00; letter-spacing: 2px;">${item.code}</div>
+          <div style="font-size: 18px; font-weight: bold; color: #00ff00; letter-spacing: 2px;">${PortalLocale.escape(item.code)}</div>
         </div>
         ` : ''}
       </div>
@@ -2809,19 +2763,13 @@ function showItemDetail(item) {
     </div>
   `;
 
+  FederationTravel.labelVoucher(modal.querySelector('[data-voucher-origin]'), item, true);
   document.body.appendChild(modal);
 
   // 复制兑换码功能
   const copyBtn = modal.querySelector('#copy-code-btn');
   if (copyBtn && item.code) {
-    copyBtn.addEventListener('click', () => {
-      navigator.clipboard.writeText(item.code).then(() => {
-        copyBtn.textContent = '✅ ' + PlayerText.t("已复制！");
-        setTimeout(() => {
-          copyBtn.textContent = '📋 ' + PlayerText.t("复制兑换码");
-        }, 2000);
-      });
-    });
+    copyBtn.addEventListener('click', () => FederationTravel.copyCode(copyBtn, item.code));
   }
 
   // 关闭按钮
@@ -2871,24 +2819,14 @@ function initializeProfilePage() {
     backBtn.addEventListener('click', closeProfilePage);
   }
 
-  // 保存按钮
-  const saveBtn = document.getElementById('save-profile-btn');
-  if (saveBtn) {
-    saveBtn.addEventListener('click', async (e) => {
-      e.preventDefault();
-      await saveProfileData();
-    });
-  }
-
   // 退出登录按钮
   const logoutBtn = document.getElementById('logout-btn');
   if (logoutBtn) {
     logoutBtn.addEventListener('click', () => {
       rememberPetVisit(null);
       // 仅注销玩家及其跨世界会话，保留同源后台登录与语言偏好。
-      const sessionKeys = new Set(['token', 'userId', 'characterId', 'userInfo',
-        'federatedInventoryApiUrl', 'federatedUserId', 'federatedToken',
-        'homeWorldApiUrl', 'homeWorldUserId', 'homeWorldToken']);
+      FederationTravel.resetInventory();
+      const sessionKeys = new Set(['token', 'userId', 'characterId', 'userInfo']);
       for (const key of Object.keys(localStorage)) {
         if (sessionKeys.has(key) || key.startsWith('gs_token_') || key.startsWith('selectedTemplate')) {
           localStorage.removeItem(key);
@@ -2990,44 +2928,6 @@ function initializeInventoryPage() {
         refreshBtn.textContent = '🔄 ' + PlayerText.t("刷新");
       });
     });
-  }
-}
-
-/**
- * 保存个人资料数据
- */
-async function saveProfileData() {
-  try {
-    const characterId = localStorage.getItem('characterId');
-    if (!characterId) return;
-
-    const nickname = document.getElementById('profile-nickname').value;
-    const realname = document.getElementById('profile-realname').value;
-    const email = document.getElementById('profile-email').value;
-    const bio = document.getElementById('profile-bio').value;
-
-    // 调用后端API保存个人资料
-    const response = await fetch(`/api/users/character/${characterId}/profile`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${localStorage.getItem('token')}`
-      },
-      body: JSON.stringify({ name: nickname, realname, email, bio })
-    });
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      throw new Error(data.error || PlayerText.t("保存失败"));
-    }
-
-    UI.showNotification(PlayerText.t("成功"), PlayerText.t("个人资料已保存"), 2000);
-    closeProfilePage();
-    // 注：角色模板已在选择时立即应用并广播 MODEL_UPDATE，保存时无需重复操作
-  } catch (error) {
-    console.error('[Profile] 保存失败:', error);
-    UI.showNotification(PlayerText.t("错误"), PlayerText.t("保存失败：") + PlayerText.message(error.message, error.code), 3000);
   }
 }
 

@@ -74,7 +74,7 @@ const RoleLibrary = (() => {
       const t=items.find(x=>String(x.id)===b.dataset.id);
       if(!t)return;
       if(b.dataset.remove!=='1'){openTemplateModal(t.id);return}
-      if(!confirm(_tchTp('adminCharacters.deleteConfirm',{name:t.name})))return;
+      if(!confirm(_tchTp('adminCharacters.deleteConfirm',{name:PlayerText.content('character',t.name)})))return;
       b.disabled=true;
       try{
         await request('/'+encodeURIComponent(t.id),'DELETE');
@@ -106,8 +106,9 @@ const RoleLibrary = (() => {
     const states={ok:tr('可用','Available'),missing:tr('文件缺失','Missing'),unavailable:tr('加载异常','Unavailable'),pending:tr('检查中','Checking'),unknown:tr('未检查','Unchecked')};
     for(const t of items){
       if(accessKey&&t.access_level!==accessKey||roleKey&&t.character_role!==roleKey)continue;
-      const displayName=window.i18n?.content?.('character',t.name)||t.name;
-      if(q&&![t.name, displayName, t.description].some(v=>String(v||'').toLowerCase().includes(q)))continue;
+      const displayName=PlayerText.content('character',t.name);
+      const description=PlayerText.content('character',t.description);
+      if(q&&![t.name, displayName, t.description, description].some(v=>String(v||'').toLowerCase().includes(q)))continue;
       const info=summary(t), model=t.glb_url, state=status.get(model)||'unknown';
       if(filter&&!(filter==='inactive'?!t.is_active:filter==='bones'?model&&!info.bones:filter==='calibration'?model&&!info.calibrated:model&&state===filter))continue;
       const row=body.insertRow();
@@ -124,11 +125,11 @@ const RoleLibrary = (() => {
       }
       const bio=node('div','rc-bio');
       const btn=node('button','rc-name',displayName);btn.dataset.id=t.id;
-      if(displayName!==t.name)btn.title=t.name;
+      btn.title=description||displayName;
       bio.append(btn);
       if(t.is_default)bio.append(node('small','rc-mark',tr('默认','Default')));
       bio.append(node('div','rc-muted', [acl[t.access_level]||t.access_level,who[t.character_role]||t.character_role].join(' · ')));
-      if(t.description)bio.title=t.description;
+      if(description)bio.title=description;
       title.append(pic,bio);name.append(title);
       const modelCell=cell(!model?tr('内置角色','Built-in'):states[state],!model?'rc-muted':state==='ok'?'rc-ok':['missing','unavailable'].includes(state)?'rc-warning':'');
       if(model)modelCell.title=model.split('/').pop();

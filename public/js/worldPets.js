@@ -10,13 +10,13 @@
  *   - 按距离加载：<60m 唤醒渲染、>80m 休眠释放（只保留逻辑坐标，参考 entitySleepManager）
  *   - 贴地：gameWorld.getGroundHeight()；照片态 billboard 轮换；模型态 GLTFLoader + AnimationMixer
  *   - 行为阶段：服务端 /api/pets/world 下发 behavior，广播 PET_BEHAVIOR_CHANGE 即时切换；
- *     一只宠物从头到尾同一个实体，位置连续累积，切阶段只重算目标、绝不 setPosition
+ *     按服务器时钟采样 petMotion.js 的共享轨迹，重新进入或远处休眠不影响位置
  *   - 点击：canvas capture 阶段 Raycaster（先于 world.js 的 bubble 监听）→ 弹面板（名字+寄语+点赞+抚摸）
  */
 (function () {
   'use strict';
   const PlayerText = window.PlayerText || {
-    t: key => key, bind: (el, key) => { el.textContent = key; }
+    t: key => key, contentHtml: (_, value) => esc(value)
   };
   var LOG = '[WorldPets]';
 
@@ -37,8 +37,10 @@
   var rootGroup = null;
   var pets = [];                  // 逻辑宠物数组（含 rt 运行时）
   var behavior = null;            // { phaseKey, phaseType, gather:{x,z}, roamRadius, roamCenter, gatherMax, gatherRadius, ... }
-  var lastRoamKey = null;         // 记录上次已撒开的 roam 阶段 key，避免每 20s 轮询重复重铺
-  var lastGatherKey = null;       // 记录上次已分配的 gather 容量 key，避免每 20s 轮询重排
+  var motionPlan = null;
+  var motionKey = null;
+  var behaviorRevision = 0;       // 广播先于在途 HTTP 响应抵达时，保留广播中的新阶段
+  var serverOffset = null;        // 服务器 Unix 毫秒 - 本机单调时钟毫秒
   var clock = null;
   var raycaster = null;
   var canvas = null;
@@ -60,10 +62,17 @@
 
   function isLoggedIn() { try { return !!localStorage.getItem('token'); } catch (_) { return false; } }
 
-  function hashStr(s) {
-    var h = 0;
-    for (var i = 0; i < s.length; i++) { h = (h * 31 + s.charCodeAt(i)) | 0; }
-    return Math.abs(h);
+  function serverNow() {
+    return serverOffset == null ? Date.now() : performance.now() + serverOffset;
+  }
+
+  function syncTime(res, sent) {
+    var stamp = Number(res.headers.get('X-Pet-Time'));
+    if (!Number.isFinite(stamp) || stamp <= 0) return;
+    var received = performance.now();
+    // 以往返中点估计时差。后台挂起或异常慢的请求不覆盖已有校时。
+    if (serverOffset != null && received - sent > 2000) return;
+    serverOffset = stamp - (sent + received) / 2;
   }
 
   // ==================== 数据拉取 ====================
@@ -77,16 +86,20 @@
     var removed = pendingRemovals = new Set();
     try {
       var headers = lastEtag ? { 'If-None-Match': lastEtag } : {};
+      var revision = behaviorRevision;
+      var sent = performance.now();
       var res = await fetch('/api/pets/world', { cache: lastEtag ? 'no-cache' : 'no-store', headers: headers });
-      if (request !== refreshId || res.status === 304) return;
+      if (request !== refreshId) return;
+      if (res.status === 304 || res.status === 200) syncTime(res, sent);
+      if (res.status === 304) return;
       var data = await res.json();
       // 手动刷新和定期轮询可重叠。旧列表不得把已移除的宠物重新排入下载和预热。
       if (request === refreshId && data && data.success) {
         // 拉取期间收到的离场只过滤本次响应，不丢掉同时到达的其他宠物。
         var list = data.pets || [];
         var visible = removed.size ? list.filter(function (p) { return !removed.has(p.id); }) : list;
-        lastEtag = visible.length === list.length ? res.headers.get('ETag') || '' : '';
-        applyServer(visible, data.behavior || null);
+        applyServer(visible, revision === behaviorRevision ? data.behavior : null);
+        lastEtag = visible.length === list.length && revision === behaviorRevision ? res.headers.get('ETag') || '' : '';
       }
     } catch (e) { /* 世界尚未就绪时静默 */ }
     finally { if (request === refreshId) pendingRemovals = null; }
@@ -104,10 +117,10 @@
     return pets.length !== before;
   }
 
-  // 首次连上或重连时可能漏过离场广播。只校准包含外来宠物或尚未返回的快照。
+  // 重连期间可能漏过离场和切阶段广播。即便未变化，304 响应头也能重新校时。
   function onWorldState() {
     if (!started || visitRefresh !== null) return;
-    if (pendingRemovals || pets.some(function (p) { return p.visiting; })) fetchPets();
+    fetchPets();
   }
 
   function onVisitChange(payload) {
@@ -116,26 +129,38 @@
       var ids = new Set(payload.removed);
       if (pendingRemovals) ids.forEach(function (id) { pendingRemovals.add(id); });
       // 本地删过的列表不再对应旧 ETag，重连后即使名单恢复原样也要能重新加载。
-      if (removePets(function (p) { return ids.has(p.id); })) lastEtag = '';
+      if (removePets(function (p) { return ids.has(p.id); })) {
+        lastEtag = '';
+        rebuildPlan();
+      }
     }
-    // 只有主人收到新增通知；合并重连、重复登记和即将触发的轮询。
+    // 合并短时间内的新增通知、重复登记和即将触发的轮询。
     if (payload.added && started && visitRefresh === null) visitRefresh = setTimeout(fetchPets, 120);
   }
 
   function applyServer(serverPets, serverBehavior) {
     if (serverBehavior) setBehavior(serverBehavior);
-    // 同步宠物：新来的建档，已存在保留连续坐标（不 reset），消失的移除
-    var known = {};
+    // 同步元数据和出生锚点；保留已建好的模型、照片和在途资源。
+    var known = new Set();
+    var current = new Map(pets.map(function (p) { return [p.id, p]; }));
     serverPets.forEach(function (p) {
-      known[p.id] = p;
-      var existing = pets.find(function (x) { return x.id === p.id; });
+      known.add(p.id);
+      var existing = current.get(p.id);
       if (!existing) {
         p.rt = newRuntime(p);
         pets.push(p);
       } else {
-        // 更新展示字段（名字/寄语/照片/模型/计数可能变），保留连续坐标
+        existing.pos_x = p.pos_x;
+        existing.pos_y = p.pos_y;
+        existing.pos_z = p.pos_z;
+        existing.owner_alias = p.owner_alias;
+        existing.appearance = p.appearance;
         existing.name = p.name;
         existing.message = p.message;
+        if (panelPet === existing) {
+          panel.querySelector('[data-profile]').innerHTML = profileHtml(existing);
+          positionPanel();
+        }
         existing.sound_profile = p.sound_profile;
         // 照片列表变化 → 重置轮换索引，让下一帧重新取新图
         if (JSON.stringify(existing.photos) !== JSON.stringify(p.photos)) existing.rt.photoIdx = -1;
@@ -157,26 +182,22 @@
             !(existing.rt.modelFailedUrl === p.model_url && Date.now() - existing.rt.modelFailedAt < MODEL_RETRY_MS)) {
           existing.rt.mode = 'model';
           releaseMesh(existing);
-          ensureMesh(existing);
         }
       }
     });
-    removePets(function (p) { return !known[p.id]; });
-    // 轮询路径：若已进入 roam 阶段（含半径/中心改动），在宠物列表同步后撒开并重算目标
-    if (behavior && behavior.phaseType === 'roam') spreadRoam();
-    recomputeAllTargets();
+    removePets(function (p) { return !known.has(p.id); });
+    rebuildPlan();
   }
 
   function newRuntime(p) {
     var x = Number(p.pos_x) || 0, z = Number(p.pos_z) || 0;
     return {
       x: x, z: z,
-      y: 0,
-      homeX: x, homeZ: z,
+      y: Number(p.pos_y) || 0,
       mode: p.model_url ? 'model' : 'photo',
-      target: null,
-      speed: 0.5,
-      idleUntil: 0,
+      speed: 0,
+      heading: 0,
+      variant: null,
       loading: false,       // 模型加载在途（防每帧重入 buildModel 叠出孤儿立牌）
       warmJob: null,
       loadToken: 0,         // 加载代际：release/重载后过期回调作废
@@ -191,39 +212,68 @@
       extraClips: [],           // 待机随机变体池（Lounge / Lie down / Arch 等未被占用的动作）
       actions: null,            // clip -> AnimationAction 缓存（Map，懒建）
       curAction: null,
-      stopVariant: null,        // 本次停顿抽中的变体 clip（walk() 到点时决定，起身清空）
-      lastVariant: null,        // 上次抽过的变体（避免连续重复同一支）
       holdPose: false,          // 当前是否「播一次定格」型姿势（Lie down 等）
       animState: 'idle',  // 当前播放态：idle | variant | walk | run
       photoIdx: -1,     // 当前贴的照片索引，-1=尚未决定（避免每帧重复 load）
       photoAt: 0,
       groundAt: 0,      // 上次贴地重算时间戳
-      groundX: null, groundZ: null, // 上次贴地时的坐标，用于判断是否移动够远
-      groupKey: null,   // groups 阶段的队 key
-      teamCenter: null
+      groundX: null, groundZ: null // 上次贴地时的坐标，用于判断是否移动够远
     };
   }
 
   // ==================== 行为阶段 ====================
   function setBehavior(payload) {
-    var prev = behavior || {};
-    behavior = {
-      phaseKey: payload.phaseKey,
-      phaseType: payload.phaseType,
-      name: payload.name,
-      gather: payload.gather || null,
-      roamRadius: payload.roamRadius !== undefined ? payload.roamRadius : prev.roamRadius,
-      roamCenter: payload.roamCenter || prev.roamCenter || null,
-      gatherMax: payload.gatherMax !== undefined ? payload.gatherMax : prev.gatherMax,
-      gatherRadius: payload.gatherRadius !== undefined ? payload.gatherRadius : prev.gatherRadius
-    };
+    // 新版服务端每次发完整阶段。旧服若无时钟字段，沿用本次进入该阶段的时间。
+    var old = behavior;
+    behavior = Object.assign({}, payload);
+    if (!('since' in payload) && !payload.motionVersion) {
+      behavior.since = old && old.phaseKey === payload.phaseKey && old.phaseType === payload.phaseType
+        ? old.since : serverNow();
+    }
   }
 
   function onBehaviorChange(payload) {
     if (!payload) return;
+    behaviorRevision++;
+    // 广播改变了本地快照。即使重连前服务器又切回旧阶段，也不能沿用旧 ETag。
+    lastEtag = '';
     setBehavior(payload);
-    if (behavior.phaseType === 'roam') spreadRoam();
-    recomputeAllTargets();
+    rebuildPlan();
+  }
+
+  function rebuildPlan() {
+    var motion = window.PetMotion;
+    if (motion && behavior && (!behavior.motionVersion || behavior.motionVersion === 1)) {
+      var key = motion.planKey?.(pets, behavior);
+      if (motionPlan && key != null && key === motionKey) return;
+      motionPlan = motion.buildPlan(pets, behavior);
+      motionKey = key;
+    } else {
+      motionPlan = null;
+      motionKey = null;
+    }
+    var now = serverNow();
+    pets.forEach(function (p) { samplePosition(p, now); });
+  }
+
+  function samplePosition(p, now) {
+    var rt = p.rt;
+    var pose = motionPlan && window.PetMotion.sample(motionPlan, p.id, now);
+    // 旧页面缺少共享脚本或阶段数据时，仍在原落点展示并允许互动。
+    rt.x = pose ? pose.x : Number(p.pos_x) || 0;
+    rt.z = pose ? pose.z : Number(p.pos_z) || 0;
+    rt.speed = pose ? pose.speed : 0;
+    rt.heading = pose ? pose.heading : 0;
+    rt.variant = pose ? pose.variant : null;
+  }
+
+  function positionOf(id) {
+    var p = pets.find(function (item) { return item.id === id; });
+    if (!p) return null;
+    var rt = p.rt;
+    var pose = motionPlan && window.PetMotion.sample(motionPlan, id, serverNow());
+    var y = rt.group && rt.groundX != null ? rt.y : Number(p.pos_y) || 0;
+    return { x: pose ? pose.x : rt.x, y: y, z: pose ? pose.z : rt.z };
   }
 
   function phaseType() { return (behavior && behavior.phaseType) || 'free'; }
@@ -236,28 +286,6 @@
     var c = behavior && behavior.roamCenter;
     return (c && Number.isFinite(Number(c.x)) && Number.isFinite(Number(c.z))) ? { x: Number(c.x), z: Number(c.z) } : { x: 0, z: 0 };
   }
-  // 进入 roam 阶段：把每只宠物坐标一次性均匀撒到圆内（面积均匀 sqrt(r)），
-  // 只改逻辑坐标 + 释放旧 mesh（远处本就不渲染，玩家几乎无瞬移感），home 也跟着挪过去
-  function spreadRoam() {
-    var center = roamCenter(), R = roamRadius();
-    // key 含 radius/center：后台改半径或中心时也能立即重新铺开
-    var key = [((behavior && behavior.phaseKey) || 'roam'), R, center.x, center.z].join('|');
-    if (lastRoamKey === key) return;
-    lastRoamKey = key;
-    pets.forEach(function (p) {
-      var a = Math.random() * Math.PI * 2;
-      var r = Math.sqrt(Math.random()) * R; // 面积均匀，避免全挤圆心
-      var x = center.x + Math.cos(a) * r;
-      var z = center.z + Math.sin(a) * r;
-      var rt = p.rt;
-      rt.x = x; rt.z = z;
-      rt.homeX = x; rt.homeZ = z;
-      rt.target = null;
-      rt.groundX = null; rt.groundZ = null;
-      releaseMesh(p); // 坐标瞬移，旧 mesh 位置作废，下一帧按新距离重新唤醒
-    });
-  }
-
   function gatherPoint() {
     if (behavior && behavior.gather && Number.isFinite(Number(behavior.gather.x))) return behavior.gather;
     return { x: 0, z: 0 };
@@ -270,89 +298,6 @@
   function gatherRadius() {
     var r = Number(behavior && behavior.gatherRadius);
     return Number.isFinite(r) && r > 0 ? Math.min(60, Math.max(10, r)) : 60;
-  }
-
-  // 聚集容量分配：以聚集点为圆心、gatherRadius 内最多 gatherMax 只（核心圈，面积均匀撒开），
-  // 超出的标记 gatherCore=false，目标放到聚集点之外的外围带，避免 60m 可见范围内堆成一坨
-  function assignGather() {
-    var g = gatherPoint(), R = gatherRadius(), maxN = gatherMax();
-    var key = [((behavior && behavior.phaseKey) || 'gather'), g.x, g.z, R, maxN, pets.length].join('|');
-    if (lastGatherKey === key) return;
-    lastGatherKey = key;
-    // 稳定排序：按 petId，保证每次进聚集是同一批宠物进核心圈，不抖动
-    var sorted = pets.slice().sort(function (a, b) { return String(a.id) < String(b.id) ? -1 : (String(a.id) > String(b.id) ? 1 : 0); });
-    sorted.forEach(function (p, idx) {
-      var rt = p.rt;
-      if (idx < maxN) {
-        var a = Math.random() * Math.PI * 2;
-        var r = Math.sqrt(Math.random()) * R; // 面积均匀，避免全挤圆心
-        rt.gatherSpot = { x: g.x + Math.cos(a) * r, z: g.z + Math.sin(a) * r };
-        rt.gatherCore = true;
-      } else {
-        // 外围带：聚集点外 R+10 ~ R+70 之间，仍在 roamRadius 内
-        var ao = Math.random() * Math.PI * 2;
-        var ro = (R + 10) + Math.random() * 60;
-        rt.gatherSpot = { x: g.x + Math.cos(ao) * ro, z: g.z + Math.sin(ao) * ro };
-        rt.gatherCore = false;
-      }
-      rt.target = null;
-    });
-  }
-
-  function recomputeAllTargets() {
-    var t = phaseType();
-    if (t === 'groups') computeGroups();
-    if (t === 'gather') assignGather();
-    pets.forEach(function (p) {
-      p.rt.target = computeTarget(p, t);
-    });
-  }
-
-  // groups 阶段：按 petId 哈希分队（每阶段 seed 用当前阶段 key，成员会变）
-  function computeGroups() {
-    var seed = (behavior && behavior.phaseKey) || 'groups';
-    var byTeam = {};
-    pets.forEach(function (p) {
-      var k = 't' + (hashStr(p.id + '|' + seed) % Math.max(1, Math.ceil(pets.length / 3)));
-      if (!byTeam[k]) byTeam[k] = [];
-      byTeam[k].push(p);
-      p.rt.groupKey = k;
-    });
-    for (var k in byTeam) {
-      var members = byTeam[k];
-      var cx = 0, cz = 0;
-      members.forEach(function (m) { cx += m.rt.x; cz += m.rt.z; });
-      cx /= members.length; cz /= members.length;
-      members.forEach(function (m) {
-        // 队目标 = 队员当前位置附近点（所以是"走到一起"，不是一起瞬移）
-        m.rt.teamCenter = { x: cx + (Math.random() - 0.5) * 8, z: cz + (Math.random() - 0.5) * 8 };
-      });
-    }
-  }
-
-  function computeTarget(p, t) {
-    if (t === 'free') {
-      var a = Math.random() * Math.PI * 2, r = 10 + Math.random() * 10;
-      return { x: p.rt.homeX + Math.cos(a) * r, z: p.rt.homeZ + Math.sin(a) * r };
-    }
-    if (t === 'groups') {
-      var tc = p.rt.teamCenter || { x: p.rt.x, z: p.rt.z };
-      var off = 0.6 + Math.random() * 1.4;
-      var b = Math.random() * Math.PI * 2;
-      return { x: tc.x + Math.cos(b) * off, z: tc.z + Math.sin(b) * off };
-    }
-    if (t === 'gather') {
-      // 已由 assignGather 按容量分层分配固定落点，之后围绕该落点小范围慢逛
-      var spot = p.rt.gatherSpot || gatherPoint();
-      var ga = Math.random() * Math.PI * 2, gr = 1 + Math.random() * 2;
-      return { x: spot.x + Math.cos(ga) * gr, z: spot.z + Math.sin(ga) * gr };
-    }
-    if (t === 'roam') {
-      // 已由 spreadRoam 撒到圆内，之后围绕新落点小范围慢逛
-      var ra = Math.random() * Math.PI * 2, rr = 8 + Math.random() * 12;
-      return { x: p.rt.homeX + Math.cos(ra) * rr, z: p.rt.homeZ + Math.sin(ra) * rr };
-    }
-    return { x: p.rt.x, z: p.rt.z };
   }
 
   // ==================== 渲染生命周期 ====================
@@ -413,7 +358,7 @@
     if (!photos.length) { if (rt.photoIdx !== -2) { rt.photoIdx = -2; paintEmoji(rt.mesh); } return; }
     // 前 3 张轮换，每 PHOTO_ROTATE_MS 一张（按时间戳，无需每只计时器）
     var n = Math.min(3, photos.length);
-    var idx = Math.floor((Date.now() / PHOTO_ROTATE_MS)) % n;
+    var idx = Math.floor(serverNow() / PHOTO_ROTATE_MS) % n;
     // P2 DPR 多档 + 远处降级：近处(≤20m)高分屏用 512 mid，其余用 256 thumb
     var ph = photos[idx];
     var dpr = window.devicePixelRatio || 1;
@@ -625,7 +570,7 @@
       rt.mixer = new THREE.AnimationMixer(rt.mesh);
       detectClips(rt, p.model_anims || {});
       rt.actions = new Map();
-      rt.stopVariant = null; rt.lastVariant = null; rt.holdPose = false;
+      rt.holdPose = false;
       rt.curClip = rt.idleClip;
       rt.curAction = ensureAct(rt, rt.idleClip);
       try { rt.curAction.play(); } catch (_) {}
@@ -733,7 +678,6 @@
 
   var POSE_ONCE_RE = /lie|lay|down|sleep|rest|sit/i; // 「躺/趴/睡」类：播一次定格到最后一帧
   var RUN_SPEED_MIN = 0.75;   // ≥ 这个速度用 Run，否则用 Walk
-  var VARIANT_CHANCE = 0.6;   // 每次停下抽随机变体的概率
 
   // 切换当前动作：默认 0.15s 淡入淡出；从定格姿势起身慢一点（0.45s）不突兀
   function switchModelClip(rt, clip, fade) {
@@ -770,12 +714,12 @@
     var moving = rt.speed > 0.05;
     var clip = rt.idleClip, state = 'idle';
     if (moving) {
-      rt.stopVariant = null;
       if (rt.runClip && rt.speed >= RUN_SPEED_MIN) { clip = rt.runClip; state = 'run'; }
       else if (rt.walkClip) { clip = rt.walkClip; state = 'walk'; }
       else if (rt.runClip) { clip = rt.runClip; state = 'run'; }
-    } else if (rt.stopVariant) {
-      clip = rt.stopVariant; state = 'variant';
+    } else if (rt.variant != null && rt.extraClips.length) {
+      clip = rt.extraClips[Math.floor(rt.variant * rt.extraClips.length)];
+      state = 'variant';
     }
     if (clip !== rt.curClip) switchModelClip(rt, clip, state === 'variant' ? 0.3 : 0.15);
     rt.animState = state;
@@ -813,7 +757,7 @@
       rt.idleClip = null; rt.walkClip = null; rt.runClip = null;
       rt.extraClips = [];
       rt.actions = null; rt.curAction = null;
-      rt.stopVariant = null; rt.lastVariant = null; rt.holdPose = false;
+      rt.holdPose = false;
       rt.animState = 'idle';
     }
   }
@@ -841,19 +785,17 @@
     var px = window.player.position.x, pz = window.player.position.z;
     var now = performance.now();
 
-    // 阶段切换（每 500ms 检查一次，走几步就换目标，连续不瞬移）
-    if (behavior && Date.now() - (behavior._checkedAt || 0) > 500) {
-      behavior._checkedAt = Date.now();
-    }
-
-    // 距离排序：近的优先渲染（同屏 ≤60）
-    var near = [], far = [];
+    // 先按同一时刻定位所有宠物，再决定唤醒。远处不建模、不贴地，也不参加近邻推挤。
+    var time = serverNow();
+    var near = [];
     pets.forEach(function (p) {
       var rt = p.rt;
+      samplePosition(p, time);
       var dx = rt.x - px, dz = rt.z - pz;
       var d2 = dx * dx + dz * dz;
-      if (d2 < WAKE_DIST * WAKE_DIST) near.push(p);
-      else far.push(p);
+      var limit = rt.group || rt.loading ? SLEEP_DIST : WAKE_DIST;
+      if (d2 < limit * limit) near.push(p);
+      else releaseMesh(p);
     });
     near.sort(function (a, b) {
       var da = (a.rt.x - px) * (a.rt.x - px) + (a.rt.z - pz) * (a.rt.z - pz);
@@ -861,23 +803,14 @@
       return da - db;
     });
 
-    var renderCount = 0;
-    near.forEach(function (p) {
+    near.forEach(function (p, i) {
+      if (i >= MAX_RENDER) { releaseMesh(p); return; }
       var rt = p.rt;
       var dx = rt.x - px, dz = rt.z - pz;
-      var d = Math.sqrt(dx * dx + dz * dz);
-      if (d > SLEEP_DIST) { releaseMesh(p); return; }
-      if (renderCount < MAX_RENDER) {
-        renderCount++;
-        ensureMesh(p);
-        walk(p, dt);
-        positionMesh(p, now);
-        if (rt.mode === 'photo') applyPhotoTexture(p, d);
-      } else {
-        releaseMesh(p);
-      }
+      ensureMesh(p);
+      positionMesh(p, now);
+      if (rt.mode === 'photo') applyPhotoTexture(p, Math.sqrt(dx * dx + dz * dz));
     });
-    far.forEach(function (p) { releaseMesh(p); });
     window.PetAudio?.update(near, now, petDistance);
 
     // 模型态动画更新：走动播 Walk/Run、停下播 Idle 或随机变体（0.15s 淡入淡出）
@@ -891,65 +824,6 @@
 
     // 面板打开后玩家走远超过点击距离 → 自动收起
     if (panelPet && panel && panel.style.display === 'block' && petDistance(panelPet) > CLICK_DIST) hidePanel();
-  }
-
-  function walk(p, dt) {
-    var rt = p.rt;
-    var now = performance.now();
-    if (!rt.target) rt.target = computeTarget(p, phaseType());
-    var moving = true;
-    var dx = rt.target.x - rt.x, dz = rt.target.z - rt.z;
-    var dist = Math.sqrt(dx * dx + dz * dz);
-    if (dist < 0.3) {
-      // 到达 → 先停 2-5s（idle），停完再换新目标。
-      // 旧写法到达当帧就直接换目标，idleUntil 到那会儿早已过期 → 停 2-5s 从没生效过（一直滑步）。
-      if (!rt.idleUntil) {
-        var stopMs = 2000 + Math.random() * 3000; // 普通停 2~5s
-        rt.stopVariant = null;
-        // 模型宠有额外动作（Lounge / Lie down / Arch…）：每次停下约 60% 概率抽一支来播，抽中就多歇一会儿
-        if (rt.mode === 'model' && rt.extraClips && rt.extraClips.length && Math.random() < VARIANT_CHANCE) {
-          var pool = rt.extraClips;
-          var vi = Math.floor(Math.random() * pool.length);
-          if (pool.length > 1 && pool[vi] === rt.lastVariant) vi = (vi + 1) % pool.length;
-          rt.stopVariant = pool[vi];
-          rt.lastVariant = pool[vi];
-          var dur = Number(rt.stopVariant.duration) || 3;
-          stopMs = Math.max(5000, Math.min(12000, dur * 1000 + 1500 + Math.random() * 2500));
-        }
-        rt.idleUntil = now + stopMs;
-      }
-      if (now < rt.idleUntil) moving = false;
-      else { rt.target = computeTarget(p, phaseType()); rt.idleUntil = 0; rt.stopVariant = null; moving = true; }
-    }
-    if (moving && dist > 0.001) {
-      var pt = phaseType();
-      var speed = (pt === 'free' || pt === 'roam') ? (0.4 + Math.random() * 0.2) : (0.8 + Math.random() * 0.4);
-      rt.speed = speed;
-      var step = Math.min(speed * dt, dist);
-      rt.x += dx / dist * step;
-      rt.z += dz / dist * step;
-    } else if (!moving) {
-      rt.speed = 0;
-    }
-    // 邻居 <0.6m 微推防重叠
-    pushApart(p, dt);
-  }
-
-  function pushApart(p, dt) {
-    var rt = p.rt;
-    for (var i = 0; i < pets.length; i++) {
-      var q = pets[i];
-      if (q === p) continue;
-      var qrt = q.rt;
-      var dx = rt.x - qrt.x, dz = rt.z - qrt.z;
-      var d2 = dx * dx + dz * dz;
-      if (d2 > 0.000001 && d2 < 0.36) { // 0.6²，先平方剪枝避免绝大多数 sqrt
-        var d = Math.sqrt(d2);
-        var push = (0.6 - d) * 0.5 * dt;
-        rt.x += dx / d * push;
-        rt.z += dz / d * push;
-      }
-    }
   }
 
   function positionMesh(p, now) {
@@ -972,11 +846,8 @@
     if (rt.mode === 'photo' && world.camera) {
       rt.group.rotation.y = Math.atan2(world.camera.position.x - rt.x, world.camera.position.z - rt.z);
     }
-    // 模型态：面朝移动方向（简化，仅水平）
-    if (rt.mode === 'model' && rt.target && rt.speed > 0.01) {
-      var ang = Math.atan2(rt.target.x - rt.x, rt.target.z - rt.z);
-      rt.group.rotation.y = ang;
-    }
+    // 休息时沿用走来时的朝向，新进入的玩家也能看到相同方向。
+    if (rt.mode === 'model') rt.group.rotation.y = rt.heading;
   }
 
   // ==================== 点击交互 ====================
@@ -1033,30 +904,47 @@
     if (panel) return panel;
     panel = document.createElement('div');
     panel.id = 'pet-panel';
-    panel.style.cssText = 'position:fixed;z-index:99990;min-width:220px;max-width:260px;background:#0f1814;border:1px solid rgba(61,220,151,.35);border-radius:14px;padding:14px 16px;color:#eaf7f0;box-shadow:0 16px 50px rgba(0,0,0,.6);display:none;font-family:inherit';
+    panel.style.cssText = 'position:fixed;z-index:99990;min-width:220px;max-width:min(280px,calc(100vw - 58px));max-height:calc(100vh - 58px);overflow:auto;overflow-wrap:anywhere;background:#0f1814;border:1px solid rgba(61,220,151,.35);border-radius:14px;padding:14px 16px;color:#eaf7f0;box-shadow:0 16px 50px rgba(0,0,0,.6);display:none;font-family:inherit';
     document.body.appendChild(panel);
+    window.addEventListener?.('genesis:locale', positionPanel);
     return panel;
   }
 
   var panelPet = null; // 当前面板绑定的宠物，用于走远自动收起
+  var panelX, panelY;
+  // 切换语言后仍锚定原点击位置，保留按钮、计数与正在进行的互动。
+  function positionPanel() {
+    if (!panelPet) return;
+    var w = panel.offsetWidth || 240, h = panel.offsetHeight || 130;
+    var x = Math.min(panelX + 12, window.innerWidth - w - 12);
+    var y = Math.min(panelY - h - 12, window.innerHeight - h - 12);
+    panel.style.left = Math.max(12, x) + 'px';
+    panel.style.top = Math.max(12, y) + 'px';
+  }
+
+  function profileHtml(p) {
+    var alias = String(p.owner_alias || '').trim();
+    var appearance = String(p.appearance || '').trim();
+    var msg = p.message ? PlayerText.contentHtml('pet', p.message) : '<span style="color:#5f776c" data-pt="（未写寄语）">' + PlayerText.t("（未写寄语）") + '</span>';
+    return '<div style="font-size:15px;font-weight:700;margin-bottom:6px">' + PlayerText.contentHtml('pet', p.name) + '</div>' +
+      (alias ? '<div style="margin-bottom:4px"><span data-pt="主人">' + esc(PlayerText.t('主人')) + '</span> · ' + esc(alias) + '</div>' : '') +
+      (appearance ? '<div style="margin-bottom:6px;color:#b8cfc4"><span data-pt="外貌">' + esc(PlayerText.t('外貌')) + '</span> · ' + PlayerText.contentHtml('pet', appearance) + '</div>' : '') +
+      '<div style="color:#8aa79a">' + msg + '</div>';
+  }
+
   function showPanel(p, cx, cy) {
     panelPet = p;
     var el = ensurePanel();
-    var msg = p.message ? esc(p.message) : '<span style="color:#5f776c" data-pt="（未写寄语）">' + PlayerText.t("（未写寄语）") + '</span>';
     el.innerHTML =
-      '<div style="font-size:15px;font-weight:700;margin-bottom:6px">' + esc(p.name) + '</div>' +
-      '<div style="font-size:12px;color:#8aa79a;margin-bottom:12px;line-height:1.5">' + msg + '</div>' +
+      '<div data-profile style="font-size:12px;margin-bottom:12px;line-height:1.5;max-height:45vh;overflow:auto">' + profileHtml(p) + '</div>' +
       '<div style="display:flex;gap:8px">' +
       '<button data-act="like" style="flex:1;height:32px;border-radius:8px;border:1px solid rgba(61,220,151,.4);background:rgba(61,220,151,.08);color:#7cf5c4;font-size:12px;cursor:pointer">❤ <span data-pt="点赞">' + PlayerText.t("点赞") + '</span> <span data-cnt="like">' + (p.like_count || 0) + '</span></button>' +
       '<button data-act="pet" style="flex:1;height:32px;border-radius:8px;border:1px solid rgba(255,209,102,.4);background:rgba(255,209,102,.08);color:#ffd166;font-size:12px;cursor:pointer">✋ <span data-pt="抚摸">' + PlayerText.t("抚摸") + '</span> <span data-cnt="pet">' + (p.pet_count || 0) + '</span></button>' +
       '</div>';
     el.style.display = 'block';
-    // 定位（跟随点击，限制在视口内）
-    var w = el.offsetWidth || 240, h = el.offsetHeight || 130;
-    var x = Math.min(cx + 12, window.innerWidth - w - 12);
-    var y = Math.min(cy - h - 12, window.innerHeight - h - 12);
-    el.style.left = Math.max(12, x) + 'px';
-    el.style.top = Math.max(12, y) + 'px';
+    panelX = cx;
+    panelY = cy;
+    positionPanel();
 
     el.querySelector('[data-act="like"]').onclick = function () { interact(p, 'like', el); };
     el.querySelector('[data-act="pet"]').onclick = function () { interact(p, 'pet', el); };
@@ -1102,8 +990,17 @@
         }
         var le = el.querySelector('[data-cnt="like"]'); if (le) le.textContent = p.like_count;
         var pe = el.querySelector('[data-cnt="pet"]'); if (pe) pe.textContent = p.pet_count;
+        return;
+      }
+      if (panelPet !== p) return;
+      if (res.status === 401 || res.status === 403) {
+        window.UI?.showNotification?.('🔒 ' + PlayerText.t('需要登录'), PlayerText.t('登录后才能点赞/抚摸宠物'), 3000);
+        return;
       }
     } catch (e) {}
+    if (panelPet === p) {
+      window.UI?.showNotification?.('🐾 ' + PlayerText.t(type === 'like' ? '点赞' : '抚摸'), PlayerText.t('互动失败'), 2500);
+    }
   }
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -1116,8 +1013,8 @@
     update(dt);
     advanceWarm();
     // 定期重拉
-    if (Date.now() - lastRefresh > REFRESH_MS) {
-      lastRefresh = Date.now();
+    if (performance.now() - lastRefresh > REFRESH_MS) {
+      lastRefresh = performance.now();
       fetchPets();
     }
   }
@@ -1135,12 +1032,13 @@
     started = true;
     initClick();
     fetchPets();
-    lastRefresh = Date.now();
+    lastRefresh = performance.now();
     log('已接管主世界宠物渲染');
     loop();
   }
 
   window.WorldPets = {
+    positionOf: positionOf,
     onBehaviorChange: onBehaviorChange,
     onVisitChange: onVisitChange,
     onWorldState: onWorldState,
@@ -1172,10 +1070,10 @@
       var g = gatherPoint(), R = gatherRadius(), maxN = gatherMax();
       var core = 0, outer = 0;
       var list = pets.map(function (p) {
-        var rt = p.rt;
-        var spot = rt.gatherSpot || { x: rt.x, z: rt.z };
+        var track = motionPlan && motionPlan.tracks.get(p.id);
+        var spot = track ? track.home : p.rt;
         var d = Math.hypot(spot.x - g.x, spot.z - g.z);
-        var isCore = rt.gatherCore === true;
+        var isCore = !!track && track.core === true;
         if (isCore) core++; else outer++;
         return { name: p.name, core: isCore, dist: Number(d.toFixed(2)) };
       });

@@ -86,6 +86,7 @@ async function interact(o) {
   if (it.interaction_type === 'reward_grant') {
     const pl = it.payload || {};
     reward = await rewardService.grantToActor({
+      transfer: p.transfer,
       worldId: p.worldId || it.world_id,
       actorType: p.actorType, actorId: p.actorId,
       interactionId: it.id, interactionKey: it.interaction_type + ':' + it.key,

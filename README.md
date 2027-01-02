@@ -67,7 +67,7 @@ It is not a cloud service hosted on a platform, but **your own independent node*
 
 - **Independent World** — 100% of data belongs to you. Whether on a computer or server, you can deploy this world. This world is your private asset. Place it on a server or an IPv6-enabled computer to make it public, accessible via domain name or IP.
 - **Asset Privatization** — Virtual assets exist only on your computer or server.
-- **Cross-World Acquisition** — Items obtained in other worlds are attributed to the server where the current user is registered.
+- **Cross-world rewards** — Items belong to the server where the player registered. Worlds supporting the [home reward protocol](./docs/联邦家园奖励协议.md) send rewards home immediately, keep a local copy and retry after an outage. Older worlds may store rewards locally until an authorized return trip.
 - **Cross-World Teleport** — During cross-world teleport, the user's currently configured character style, skeleton, animations, sounds, model style, etc., still take effect in the target world, and appear to others as your configured style.
 - **Extreme Performance** — Two-stage auto compression on upload (gltfpack geometry + sharp textures) cuts model size by 70%+ and VRAM by up to 75%, paired with a smart priority loading queue and graded progress feedback for a smooth experience even on low-end machines.
 - **AI work hosting** — generate a 3D scene or interactive work with AI (a zip with a static `index.html`), upload it in the admin panel, and it is live inside the world: account, character, cloud saves, leaderboard, presence and teleport come for free. No backend needed on the work side. See the [Genesis work integration spec](./docs/%E5%88%9B%E4%B8%96%E4%BD%9C%E5%93%81%E6%8E%A5%E5%85%A5%E8%A7%84%E8%8C%83.md).

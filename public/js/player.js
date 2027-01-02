@@ -1865,29 +1865,16 @@ class Player {
       if (portalData._isAdSlot && portalData._meta) {
         const meta = portalData._meta;
         console.log('🔗 广告位传送门:', meta);
+        if (meta.portal_type === 'world') {
+          await PortalManager.teleportToAdWorld(meta, false);
+          return;
+        }
         
-        setTimeout(() => {
+        setTimeout(async () => {
           if (meta.portal_type === 'link' && meta.target_url) {
             // 打开外部链接（新标签页）
             window.open(meta.target_url, '_blank');
             PortalLocale.system(`🔗 ${PortalLocale.t('正在打开: ', 'Opening: ')}${PortalLocale.sign(meta.name)}`);
-          } else if (meta.portal_type === 'world') {
-            // 跳转到其他世界
-            if (meta.target_world_url) {
-              const worldUrl = new URL(meta.target_world_url);
-              // 【2026-12-26 游客放行】游客不带 characterId，过去即对方世界的游客态/出生点
-              if (typeof GAME_STATE !== 'undefined' && !GAME_STATE.isGuest && GAME_STATE.characterId) {
-                worldUrl.searchParams.set('characterId', GAME_STATE.characterId);
-              }
-              PortalLocale.system(`🌍 ${PortalLocale.t('正在传送到: ', 'Teleporting to ')}${meta.target_world_name || PortalLocale.sign(meta.name)}`);
-              window.location.href = worldUrl.toString();
-            } else if (meta.target_world_id) {
-              // 通过世界ID跳转
-              PortalLocale.system(`🌍 ${PortalLocale.t('正在传送到: ', 'Teleporting to ')}${meta.target_world_name || PortalLocale.sign(meta.name)}`);
-              window.location.href = `/?worldId=${meta.target_world_id}`;
-            } else {
-              PortalLocale.system(PortalLocale.t('⚠️ 目标世界未配置', '⚠️ No destination world is set.'));
-            }
           } else if (meta.portal_type === 'app' && meta.deep_link) {
             // 尝试拉起应用
             window.location.href = meta.deep_link;
@@ -1903,71 +1890,16 @@ class Player {
         return;
       }
       
-      // 跨服传送门：必须走联邦 token
-      // ⚠️ 原来拼的是 `?token=<本地JWT>&portal=true`：
-      //    ① 对方世界只认 `?teleport=true&token=`（参数名都不同，等于白传）
-      //    ② 本地 JWT 是 JWT_SECRET 签的 HS256，对方世界要拿本世界 RSA 公钥验签 → 必失败
-      //    结果是玩家以「游客」身份进对方世界，落在出生点。
-      if (portalData.portalType === 'remote' && portalData.targetWorldUrl) {
-        // 【2026-12-26 游客放行】游客直接跳目标世界主页，不带 teleport/token/坐标，
-        // 目标世界 bootGame 无令牌 → initializeGameAsGuest() → 游客态 + 出生点。
-        // 登录用户仍走下方联邦令牌链路，一字未改。
-        if (GAME_STATE && GAME_STATE.isGuest) {
-          PortalLocale.system(`🌍 ${PortalLocale.t('正在进入：', 'Entering ')}${portalData.targetWorldName || PortalLocale.t('远程世界', 'Remote world')}…`);
-          try {
-            window.location.href = portalData.targetWorldUrl;
-          } catch (e) {
-            console.error('[Portal] 游客跳转目标地址非法:', portalData.targetWorldUrl, e);
-            PortalLocale.system(PortalLocale.t('⚠️ 目标世界地址无效', '⚠️ Invalid world address.'));
-            this.isTeleporting = false;
-          }
-          return;
-        }
-
-        PortalLocale.system(`${PortalLocale.t('正在传送到 ', 'Teleporting to ')}${portalData.targetWorldName || PortalLocale.t('远程世界', 'Remote world')}…`);
-
-        let fed = null;
-        try {
-          // 坐标 / 等级 / 冷却全部由服务端按 portalId 从库里取，前端不参与
-          // 角色外观随门一起跨世界：与联邦列表传送共用同一实现
-          // （FederationPayload.buildContext，定义在 federationUI.js）。
-          // 不传 context 的话对方世界只拿到一个坐标，角色会以 T-Pose 落地（无任何动画）。
-          // position 传 null：落地坐标由服务端按门的 target_position 决定。
-          fed = await API.post('/federation/teleport/generate', {
-            portalId,
-            context: (window.FederationPayload && typeof window.FederationPayload.buildContext === 'function')
-              ? window.FederationPayload.buildContext(null)
-              : undefined
-          });
-        } catch (err) {
-          const msg = err && err.message ? err.message : PortalLocale.t('无法生成传送凭证', 'Unable to create a teleport pass.');
-          PortalLocale.system(`⚠️ ${PortalLocale.error(msg)}`);
-          console.warn('[Portal] 联邦传送凭证生成失败:', err);
-          return;
-        }
-
-        if (!fed || !fed.success || !fed.teleportToken || !fed.targetUrl) {
-          PortalLocale.system(PortalLocale.t('⚠️ 传送凭证生成失败，请稍后再试', '⚠️ Unable to create a teleport pass. Try again later.'));
-          return;
-        }
-
-        // teleportToken 只有 5 分钟有效期，别在这里加动画延迟
-        try {
-          const u = new URL(fed.targetUrl);
-          u.searchParams.set('teleport', 'true');
-          u.searchParams.set('token', fed.teleportToken);
-          PortalLocale.system(`🌍 ${PortalLocale.t('正在进入：', 'Entering ')}${fed.targetWorldName || PortalLocale.t('远程世界', 'Remote world')}`);
-          const _jumpUrl = u.toString();
-          // 诊断：token 走 URL 参数，Nginx 默认 8KB 上限，超了会 414（Express 直连约 16KB）
-          console.log('[Portal] 联邦 token 长度:', fed.teleportToken.length, '| 跳转 URL 总长:', _jumpUrl.length);
-          window.location.href = _jumpUrl;
-        } catch (e) {
-          console.error('[Portal] 目标地址非法:', fed.targetUrl, e);
-          PortalLocale.system(`⚠️ ${PortalLocale.t('目标世界地址无效：', 'Invalid world address: ')}${fed.targetUrl}`);
+      if (portalData.portalType === 'remote') {
+        if (GAME_STATE.isGuest) {
+          await FederationTravel.visit(portalData.targetWorldUrl, portalData.targetWorldId);
+        } else {
+          // 坐标、等级、冷却由本地服务端按 portalId 校验。
+          if (!await FederationTravel.travel({ portalId }, null, portalData.targetWorldUrl)) this.lastTeleportTime = 0;
         }
         return;
       }
-      
+
       // 【2026-12-26 游客放行】游客本世界门：前端直接读门对象 targetPosition 瞬移，
       // 不调 /api/portal/use（该接口要 JWT + characters.level + 写 portal_logs，游客无角色）。
       // 登录用户走下方原流程，一字未改。
@@ -2028,8 +1960,10 @@ class Player {
       }
     } catch (error) {
       console.error('❌ 传送失败，详细错误:', error);
-      
-      if (error.message.includes('401')) {
+      if (portalData.portalType === 'remote') {
+        this.lastTeleportTime = 0;
+        PortalManager.showTravelError(error);
+      } else if (error.message.includes('401')) {
         PortalLocale.system(PortalLocale.t('传送失败：身份验证过期，请重新登录', 'Teleport failed. Please sign in again.'));
       } else if (error.message.includes('403')) {
         PortalLocale.system(PortalLocale.t('传送失败：等级不足或权限不够', 'Teleport failed. Check your level and access.'));
@@ -2334,121 +2268,27 @@ class Player {
     }
   }
 
-  /**
-   * 自动拾取掉落物并写入背包
-   * 家园世界模式：
-   *   步骤1 - 调用当前世界 mark-picked，标记 world_drops 已拾取（不写 player_inventory）
-   *   步骤2 - 调用家园世界 remote-add，把奖励写入玩家注册的那个世界的 player_inventory
-   * 本地模式（未传送）：
-   *   直接调用当前世界 pick 接口（原有逻辑）
-   */
+  // 当前世界负责预留和家园入账。等待同步时不可显示为已到账。
   async _autoPickDrop(drop, userId) {
     try {
-      if (!userId) {
-        userId = GAME_STATE.userId || localStorage.getItem('userId');
+      userId = userId || GAME_STATE.userId || localStorage.getItem('userId');
+      if (!userId || !drop.dropId) return;
+      FederationTravel.requireCurrentSession();
+      if (userId !== localStorage.getItem('userId')) {
+        throw new Error(PortalLocale.t('账号已切换，请刷新页面后重试。', 'Your account changed. Reload to continue.'));
       }
-      if (!userId) return;
-
-      const apiBase = (typeof CONFIG !== 'undefined' && CONFIG.API_BASE)
-        ? CONFIG.API_BASE
-        : (window.location.origin + '/api');
-
-      const homeWorldApiUrl = localStorage.getItem('homeWorldApiUrl');
-      const homeWorldUserId = localStorage.getItem('homeWorldUserId');
-      const homeWorldToken  = localStorage.getItem('homeWorldToken');
-      const localToken      = localStorage.getItem('token') || '';
-
-      const isHomeWorldMode = !!(homeWorldApiUrl && homeWorldUserId &&
-                                 homeWorldApiUrl !== window.location.origin);
-
-      if (isHomeWorldMode) {
-        // ────────────────────────────────────────────────
-        // 家园世界模式：两步拾取
-        // ────────────────────────────────────────────────
-
-        // 步骤1：标记当前世界掉落物已被拾取（只更新 world_drops，不写 player_inventory）
-        let itemData = null;
-        try {
-          const markRes = await fetch(`${apiBase}/inventory/drops/${drop.dropId}/mark-picked`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${localToken}`
-            },
-            body: JSON.stringify({ userId })
-          });
-          const markData = await markRes.json();
-          if (markData.item) {
-            itemData = markData.item;
-          } else {
-            console.warn('[Drop] mark-picked 失败:', markData.error);
-            return;
-          }
-        } catch (e) {
-          console.error('[Drop] mark-picked 请求失败:', e);
-          return;
-        }
-
-        // 步骤2：把奖励远程写入家园世界 player_inventory
-        try {
-          const remoteRes = await fetch(`${homeWorldApiUrl}/api/inventory/remote-add`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${homeWorldToken}`
-            },
-            body: JSON.stringify({
-              homeUserId:    homeWorldUserId,
-              rewardName:    itemData.rewardName  || drop.rewardName || '奖励',
-              rewardDesc:    itemData.rewardDesc  || '',
-              code:          itemData.code        || drop.code || '',
-              platformUrl:   itemData.platformUrl || '',
-              sourceWorldUrl: window.location.origin
-            })
-          });
-          const remoteData = await remoteRes.json();
-
-          if (remoteData.inserted || remoteData.message?.includes('已存在')) {
-            const itemName = PortalLocale.escape(PlayerText.content('reward', itemData.rewardName || drop.rewardName) || PlayerText.t('奖励'));
-            if (typeof UI !== 'undefined' && UI.showNotification) {
-              UI.showNotification('🎁 ' + PlayerText.t('获得奖励'), PortalLocale.t(`${itemName} 已写入家园世界背包！`, `${itemName} was added to your home world inventory!`), 4000);
-            }
-            console.log('[Drop] 家园世界写入成功:', itemName, '→', homeWorldApiUrl);
-          } else {
-            console.warn('[Drop] 家园世界写入返回:', remoteData);
-          }
-        } catch (e) {
-          console.error('[Drop] 家园世界 remote-add 失败:', e);
-          // 步骤2失败不影响步骤1（掉落物已标记拾取），仅通知用户
-          if (typeof UI !== 'undefined' && UI.showNotification) {
-            UI.showNotification(PortalLocale.t('⚠️ 背包同步失败', '⚠️ Inventory sync failed'), PortalLocale.t('奖励已拾取但写入家园世界失败，请稍后重试', 'Reward collected, but your home inventory did not sync. Try again later.'), 5000);
-          }
-        }
-
-      } else {
-        // ────────────────────────────────────────────────
-        // 本地模式（未传送或在家园世界本身）：原有逻辑
-        // ────────────────────────────────────────────────
-        const res = await fetch(`${apiBase}/inventory/drops/${drop.dropId}/pick`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${localToken}`
-          },
-          body: JSON.stringify({ userId })
-        });
-        const data = await res.json();
-
-        if (data.message === '拾取成功' && data.item) {
-          const itemName = PortalLocale.escape(PlayerText.content('reward', data.item.rewardName || drop.rewardName) || PlayerText.t('奖励'));
-          if (typeof UI !== 'undefined' && UI.showNotification) {
-            UI.showNotification('🎁 ' + PlayerText.t('获得奖励'), PortalLocale.t(`${itemName} 已加入背包！`, `${itemName} was added to your inventory!`), 4000);
-          }
-          console.log('[Drop] 自动拾取成功:', itemName, data.item);
-        }
+      const data = await API.post('/inventory/drops/' + encodeURIComponent(drop.dropId) + '/pick', {});
+      if (data.pending) {
+        UI.showNotification(PortalLocale.t('🎁 奖励待同步', '🎁 Reward pending'),
+          PortalLocale.t('奖励已预留，正在同步到家园背包。', 'Reward reserved. Syncing to your home inventory.'), 5000);
+      } else if (data.item) {
+        const name = PortalLocale.escape(PlayerText.content('reward', data.item.rewardName || drop.rewardName) || PlayerText.t('奖励'));
+        UI.showNotification('🎁 ' + PlayerText.t('获得奖励'),
+          PortalLocale.t(name + ' 已加入背包！', name + ' was added to your inventory!'), 4000);
       }
-    } catch (e) {
-      console.error('[Drop] 自动拾取失败:', e);
+    } catch (error) {
+      UI.showNotification(PortalLocale.t('⚠️ 拾取失败', '⚠️ Pickup failed'),
+        PortalLocale.escape(FederationTravel.errorMessage(error)), 5000);
     }
   }
 

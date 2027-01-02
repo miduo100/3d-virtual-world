@@ -11,11 +11,12 @@
  */
 'use strict';
 
-const { query, pool } = require('../database/db');
+const { pool } = require('../database/db');
+const rewardTransfer = require('./rewardTransfer');
 
 function bad(code, reason) { return { ok: false, code, reason }; }
 
-async function redeemByCode(userId, rawCode) {
+async function redeemByCode(userId, rawCode, transfer = null) {
   const code = String(rawCode || '').trim();
   if (!userId) return bad('USER_REQUIRED', '缺少用户身份');
   if (!code) return bad('CODE_REQUIRED', '缺少兑换码');
@@ -57,15 +58,23 @@ async function redeemByCode(userId, rawCode) {
        ON CONFLICT (user_id, code_id) DO NOTHING RETURNING id`,
       [String(userId), row.id]
     );
+    // 只有本次新入库的兑换码可以发往家园。历史库存和重复请求不补建投递。
+    let inventoryId = inv.rows[0]?.id;
+    if (inventoryId) {
+      await rewardTransfer.stage(client, transfer, userId, inventoryId, upd.rows[0]);
+    } else {
+      const existing = await client.query('SELECT id FROM player_inventory WHERE user_id=$1 AND code_id=$2', [userId, row.id]);
+      inventoryId = existing.rows[0]?.id || null;
+    }
     await client.query('COMMIT');
     return {
-      ok: true, deduped: false,
-      inventoryId: inv.rows.length ? inv.rows[0].id : null,
+      ok: true, deduped: !inv.rows.length, inventoryId,
       item: pubItem(upd.rows[0]),
     };
   } catch (e) {
     try { await client.query('ROLLBACK'); } catch (e2) { /* 已回滚 */ }
-    return bad('REDEEM_FAILED', '兑换失败：' + e.message);
+    if (e.status && e.code) throw e;
+    return bad('REDEEM_FAILED', '兑换失败');
   } finally {
     client.release();
   }

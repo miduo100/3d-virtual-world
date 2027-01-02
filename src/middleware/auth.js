@@ -14,7 +14,7 @@ function authenticateToken(req, res, next) {
     return res.status(401).json({ error: '未授权：缺少token' });
   }
 
-  jwt.verify(token, process.env.JWT_SECRET, (err, user) => {
+  jwt.verify(token, process.env.JWT_SECRET, async (err, user) => {
     if (err) {
       return res.status(403).json({ error: '无效的token' });
     }
@@ -22,6 +22,14 @@ function authenticateToken(req, res, next) {
     // 主世界接口一律拒绝：否则 AI 生成的不受信作品页拿场景令牌就能调主世界的玩家接口
     if (!user || user.scope === 'scene') {
       return res.status(403).json({ error: '无效的token' });
+    }
+    // 背包、领奖和跨世界传送均取同一份家园会话。失效时禁止回落到本站背包。
+    if (user.fedSessionId && /^\/api\/(?:inventory\/|world-pickups\/|gameplay\/|federation\/teleport\/generate)/i.test((req.baseUrl || '') + req.path)) {
+      try {
+        user.fedHome = await require('../services/federatedHome').loadSession(req, user.fedSessionId, user.userId, user.travelUntil);
+      } catch (e) {
+        return require('../services/federationTravel').safeError(res, e);
+      }
     }
     req.user = user;
     // 安全修复：portal.js 等处用 req.userId（此前只设 req.user，导致 created_by 恒 null、
@@ -33,9 +41,9 @@ function authenticateToken(req, res, next) {
     // 保证活跃用户永不掉登录
     const RENEW_THRESHOLD_MS = 24 * 60 * 60 * 1000;
     const remaining = user.exp ? user.exp * 1000 - Date.now() : Infinity;
-    if (remaining < RENEW_THRESHOLD_MS) {
+    if (!user.travelUntil && remaining < RENEW_THRESHOLD_MS) {
       try {
-        const payload = { userId: user.userId, username: user.username };
+        const payload = { userId: user.userId, username: user.username, fedSessionId: user.fedSessionId };
         const newToken = jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: '7d' });
         res.setHeader('X-Renewed-Token', newToken);
       } catch (e) {
@@ -49,6 +57,7 @@ function authenticateToken(req, res, next) {
 
 // 管理员权限验证中间件
 async function isAdmin(req, res, next) {
+  if (req.user?.travelUntil) return res.status(403).json({ error: '临时传送会话不能执行管理员操作' });
   try {
     const userId = req.user.userId;
     const result = await query('SELECT role FROM users WHERE id = $1', [userId]);

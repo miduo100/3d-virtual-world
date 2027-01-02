@@ -98,6 +98,8 @@ async function initializeDatabase() {
     'migrations/add_agents.sql',
     'migrations/add_agent_sessions.sql',
     'migrations/add_world_chat_log.sql',
+    'migrations/add_federation_travel.sql',
+    'migrations/add_federation_delivery.sql',
     'migrations/add_federation_nonce.sql',  // P5: 联邦传送 nonce 防重放 + transient session 表
     'migrations/add_agent_push_tier.sql',   // P8 后续: 每个 Key Agent 独立推送档 + 删除能力
     'migrations/add_world_objects_agent_description.sql',  // 🤖 AI 物体描述（observe 下发给 Agent）
@@ -168,6 +170,7 @@ async function initializeDatabase() {
     // ★ 2026-12-26 公共宠物空间一期：pet_profiles + custom_npcs.click_action
     'migrations/20261226_pets.sql',
     'migrations/20261230_pet_sound_profile.sql',
+    'migrations/20270101_pet_profiles.sql',
     'migrations/add_localization.sql', // 管理 MCP 可以先于网页访问译文库
     'migrations/add_mcp_admin.sql',
     'migrations/add_monster_management.sql', // 主世界怪物活动时段、重生计划、巡逻和击杀计数

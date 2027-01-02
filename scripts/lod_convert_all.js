@@ -86,7 +86,7 @@ function collectGlb(dir, depth, out) {
 async function pruneUselessLow(dry) {
   const byBase = new Map();
   collectGlb(UPLOAD_DIR, 0, []).forEach((abs) => {
-    if (/(_mid|_lod)\.glb$/i.test(abs)) return;
+    if (/(_high|_mid|_lod)\.glb$/i.test(abs)) return;
     const p = lodPaths(abs);
     const key = (path.dirname(abs) + '|' + p.base).toLowerCase();
     const isDec = /_dec\.glb$/i.test(abs);

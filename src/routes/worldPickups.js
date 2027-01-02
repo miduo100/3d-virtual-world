@@ -23,6 +23,7 @@ const express = require('express');
 const { authenticateToken } = require('../middleware/auth');
 const { authenticateAdminToken } = require('../middleware/adminAuth');
 const svc = require('../services/worldPickupService');
+const rewardTransfer = require('../services/rewardTransfer');
 
 const playerRouter = express.Router();
 const adminRouter = express.Router();
@@ -45,7 +46,8 @@ playerRouter.post('/:id/pick', authenticateToken, async (req, res) => {
     const userId = req.user && req.user.userId;
     if (!userId) return res.status(401).json({ error: '未授权：缺少玩家token' });
     const { x, y, z } = req.body || {};
-    const r = await svc.pickPickup(req.params.id, String(userId), { x: Number(x), y: Number(y), z: Number(z) });
+    const transfer = rewardTransfer.from(req);
+    const r = await svc.pickPickup(req.params.id, String(userId), { x: Number(x), y: Number(y), z: Number(z) }, transfer);
     if (!r.ok) {
       const map = {
         PICKUP_NOT_FOUND: [404, r.reason || '拾取物不存在'],
@@ -60,9 +62,10 @@ playerRouter.post('/:id/pick', authenticateToken, async (req, res) => {
       const m = map[r.code] || [400, r.reason || '拾取失败'];
       return res.status(m[0]).json({ error: m[1], code: r.code });
     }
-    res.json({ message: '拾取成功', item: r.item });
+    res.json({ message: '拾取成功', item: r.item, ...await rewardTransfer.send(transfer) });
   } catch (e) {
-    console.error('[world-pickups pick]', e);
+    if (e.status && e.code) return res.status(e.status).json({ error: e.message, code: e.code });
+    console.error('[world-pickups pick]', e.code);
     res.status(500).json({ error: '拾取失败' });
   }
 });

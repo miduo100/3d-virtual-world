@@ -377,11 +377,11 @@ function handlePlayerJoin(connectionId, ws, payload) {
     lastUpdate: new Date(),
   });
 
-  // 仅向到达者提示刷新，其他客户端通过原有轮询发现新增。凭据不入玩家名册。
+  // 分组和聚集需要同一份名单。只发刷新信号，不传主人资料或传送凭据。
   const change = petVisits.join(ws, payload);
   if (change) {
     notifyPetDepartures(change.removed);
-    if (change.added) ws.send(JSON.stringify({ type: 'PET_VISIT_CHANGE', payload: { added: true, removed: [] } }));
+    if (change.added) broadcastToAll({ type: 'PET_VISIT_CHANGE', payload: { added: true, removed: [] } });
   }
 
   // 访客统计：记录本次「进入世界」（幂等——wsPresenceGuard 会重发 JOIN）

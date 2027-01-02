@@ -27,6 +27,7 @@ const permissionService = require('./agentPermissionService');
 // （"明确禁止"与"拼写错/不存在"是两种不同信号，不能合并成同一个 code）。
 const { FORBIDDEN_SCOPES } = require('./agentSchema');
 const tierService = require('./agentTierService');
+const agentPets = require('./agentPetService');
 const presenceBridge = require('./agentPresenceBridge');
 const wsServer = require('../websocket/wsServer');
 const chatLogService = require('./chatLogService');
@@ -42,6 +43,8 @@ const CHAT_NEARBY_RANGE = 30;
 // openapi /action enum / public/llms.txt 的 "WS actions" 行 —— 改这里要同步那几处
 // （scripts/accept_agent_discovery_layer.js 的 D6a 与 accept_agent_p6.js 的 P6/P7 会守住）。
 const AGENT_ACTIONS = ['move', 'walk_to', 'follow', 'rotate', 'jump', 'say', 'interact', 'stop'];
+// 查找宠物会跨一次异步读取；停下、离场或新移动指令都应使旧读取失效。
+const pendingPetMoves = new Map();
 
 // ==================== 主分发入口 ====================
 
@@ -91,6 +94,15 @@ async function dispatch(ctx, payload) {
     return reject(requestId, 'scope_denied', `动作 ${action} 不在 Agent 权限集中`);
   }
 
+  if ((scopeForAction === 'move' && action !== 'stop') || action === 'jump') pendingPetMoves.delete(connectionId);
+  // 存在 petId 时必须在宠物分支内成功或拒绝，不能误触脚下的世界交互点。
+  if (Object.hasOwn(payload, 'petId') || payload.targetType === 'pet') {
+    if (!['walk_to', 'follow', 'interact'].includes(action)) {
+      return reject(requestId, 'invalid_action', '该动作不支持宠物目标');
+    }
+    return handlePet({ ...ctx, tier }, payload);
+  }
+
   // 2.5) 移动类互斥（缺陷 C）：follow 与 move/walk_to/jump 互相打断
   //      —— 同一连接同一时刻只允许一个移动任务（follow 内部会取消既有移动任务与旧 follow）
   //      注意：`stop` **故意不列在此处** —— 它要取消 follow 并给旧指令发 reason='stopped'
@@ -116,6 +128,39 @@ async function dispatch(ctx, payload) {
 
 // ==================== 八动作 ====================
 
+async function handlePet(ctx, payload) {
+  const { connectionId, agent, session } = ctx;
+  const { action, requestId } = payload;
+  const id = Object.hasOwn(payload, 'petId') ? payload.petId : payload.targetId;
+  const pending = { requestId };
+  try {
+    if (action === 'interact') {
+      return { completed: true, requestId, result: await agentPets.pat(ctx, id) };
+    }
+    pendingPetMoves.set(connectionId, pending);
+    const { pet, radius } = await agentPets.locate(ctx, id);
+    if (pendingPetMoves.get(connectionId) !== pending) {
+      return reject(requestId, 'superseded', '移动已被后续动作取消');
+    }
+    const approachOnly = action === 'walk_to';
+    const result = followService.startFollow(connectionId, agent, session, {
+      targetId: pet.id, petRadius: radius, approachOnly,
+      stopDistance: approachOnly ? 1 : payload.stopDistance,
+      maxDurationMs: payload.maxDurationMs, requestId, reply: ctx.reply
+    });
+    if (!result.ok) return reject(requestId, result.error, '宠物已离开，请重新观察');
+    return {
+      accepted: true, requestId,
+      result: { targetId: pet.id, targetType: 'pet', stopDistance: result.stopDistance, maxDurationMs: result.maxDurationMs }
+    };
+  } catch (err) {
+    const e = agentPets.toPublicError(err);
+    return reject(requestId, e.code, e.message);
+  } finally {
+    if (pendingPetMoves.get(connectionId) === pending) pendingPetMoves.delete(connectionId);
+  }
+}
+
 /**
  * 新增动作 `stop`（缺陷 v2-4，用户决策 D1-A）
  *
@@ -136,10 +181,11 @@ async function dispatch(ctx, payload) {
  */
 function handleStop(ctx, payload) {
   const { connectionId } = ctx;
+  const pending = pendingPetMoves.delete(connectionId);
   // 先取消 follow、再取消移动任务：两者各自给旧 requestId 补 reason='stopped'
   const followWasActive = followService.cancelFollow(connectionId, 'stopped');
   const move = movement.stopMove(connectionId, 'stopped');
-  const wasMoving = Boolean((move && move.wasMoving) || followWasActive);
+  const wasMoving = Boolean((move && move.wasMoving) || followWasActive || pending);
   return { completed: true, requestId: payload.requestId, result: { wasMoving } };
 }
 
@@ -400,13 +446,22 @@ function rejectTarget(requestId, ctx, action, code, targetId) {
 
 // ==================== 停止 / 取消（WS 断开时调用）====================
 
+// MCP 等待回执到期时只清理本次请求，不打断同连接随后发起的新任务。
+function expirePetApproach(connectionId, requestId) {
+  if (pendingPetMoves.get(connectionId)?.requestId === requestId) pendingPetMoves.delete(connectionId);
+  const task = followService.getTask(connectionId);
+  if (task?.approachOnly && task.requestId === requestId) followService.cancelFollow(connectionId, 'timeout');
+}
+
 function cleanup(connectionId) {
+  pendingPetMoves.delete(connectionId);
   followService.cancelFollow(connectionId, 'disconnected');
   movement.cancelMovement(connectionId, 'disconnected');
 }
 
 module.exports = {
   dispatch,
+  expirePetApproach,
   cleanup,
   SAY_MAX_LEN,
   INTERACT_MAX_DISTANCE

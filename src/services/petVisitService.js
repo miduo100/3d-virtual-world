@@ -92,4 +92,4 @@ function join(socket, { petVisit, characterId, isGuest }) {
   return { added: !!valid, removed: removed.filter(id => !online.has(id)) };
 }
 
-module.exports = { issue, join, leave, activeIds };
+module.exports = { issue, join, leave, activeIds, isActive: id => online.has(id) };

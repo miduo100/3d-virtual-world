@@ -3,6 +3,7 @@ window.AdminEconomy = (() => {
   'use strict';
   const id = name => document.getElementById(name);
   const t = (zh, en) => window.adminText(zh, en);
+  const poolText = text => window.i18n.content('rewardPool', text);
   const node = (tag, cls, value) => {
     const el = document.createElement(tag);
     if (cls) el.className = cls;
@@ -59,8 +60,9 @@ window.AdminEconomy = (() => {
     const row = node('article', 'eco-row');
     const grid = node('div', 'eco-pool-grid');
     const title = node('div');
-    title.append(node('strong', '', pool.pool_name));
-    if (pool.description) title.append(node('div', 'eco-muted', pool.description));
+    const name = poolText(pool.pool_name);
+    title.append(node('strong', '', name));
+    if (pool.description) title.append(node('div', 'eco-muted', poolText(pool.description)));
     const total = number(pool.total_codes), claimed = number(pool.claimed_codes);
     title.append(node('div', 'eco-muted', t('共 ' + total + ' 张 · 已领 ' + claimed + ' 张', total + ' total · ' + claimed + ' claimed')));
     // Expires and reserved drops mean "available" cannot be inferred from total - claimed.
@@ -86,14 +88,14 @@ window.AdminEconomy = (() => {
     });
     more.setAttribute('aria-controls',menu.id);
     more.setAttribute('aria-expanded','false');
-    more.setAttribute('aria-label', t('更多操作 · ','More actions · ') + pool.pool_name);
+    more.setAttribute('aria-label', t('更多操作 · ','More actions · ') + name);
     actions.append(
-      button(t('查看码', 'View codes'), () => AdminListViews.details('codes',pool.id,t('兑换码 · ','Codes · ') + pool.pool_name), 'link'),
+      button(t('查看码', 'View codes'), () => AdminListViews.details('codes',pool.id,t('兑换码 · ','Codes · ') + name), 'link'),
       button(t('导入兑换码','Import codes'), () => openImport(pool)),
       button(t('配置发放','Set up distribution'), () => showPickupRuleModal(pool.id)), more);
     const del = button(t('删除奖励池','Delete pool'), async () => {
-      if (!confirm(t('删除「' + pool.pool_name + '」将移除池内全部 ' + total + ' 张兑换码、对应的玩家背包记录，以及绑定此池的 AI 作品奖励规则和领取记录。此操作无法撤销，确认删除？',
-          'Delete “' + pool.pool_name + '”? This permanently removes all ' + total + ' codes, related inventory entries, and linked AI content reward rules and claims.'))) return;
+      if (!confirm(t('删除「' + name + '」将移除池内全部 ' + total + ' 张兑换码、对应的玩家背包记录，以及绑定此池的 AI 作品奖励规则和领取记录。此操作无法撤销，确认删除？',
+          'Delete “' + name + '”? This permanently removes all ' + total + ' codes, related inventory entries, and linked AI content reward rules and claims.'))) return;
       del.disabled = true;
       try {
         const r = await fetch('/api/inventory/pools/' + pool.id, { method:'DELETE' });
@@ -145,9 +147,12 @@ window.AdminEconomy = (() => {
     id('eco-import-options').open = false;
     id('import-result').textContent = '';
     id('eco-configure').hidden = true;
-    id('eco-target').textContent = t('目标奖池 · ','Target pool · ') + pool.pool_name;
+    renderImportTarget();
     updatePreview();
     open('eco-import-modal');
+  }
+  function renderImportTarget() {
+    id('eco-target').textContent = t('目标奖池 · ','Target pool · ') + poolText(importPool.pool_name);
   }
   function lines() {
     return id('import-codes-text').value.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
@@ -249,5 +254,19 @@ window.AdminEconomy = (() => {
     summary.classList.toggle('warn', warn);
   }
   id('pickup-rule-modal').addEventListener('input', ruleSummary);
+  window.addEventListener('genesis:locale', () => {
+    if (importPool) {
+      renderImportTarget();
+      if (!id('eco-import-modal').hasAttribute('aria-busy')) updatePreview();
+    }
+    if (id('pickup-rule-modal').classList.contains('is-open')) {
+      const select = id('pr-pool-add');
+      const selected = select.value;
+      prFillPoolSelect();
+      select.value = selected;
+      prRenderPools();
+      ruleSummary();
+    }
+  });
   return { open,close,renderPools,createPool,showClaims,ruleSummary };
 })();

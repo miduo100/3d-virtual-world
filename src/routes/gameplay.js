@@ -17,6 +17,7 @@
 'use strict';
 
 const express = require('express');
+const rewardTransfer = require('../services/rewardTransfer');
 const router = express.Router();
 const { authenticateToken } = require('../middleware/auth');
 const interactionService = require('../worldai/gameplay/interactionService');
@@ -51,6 +52,7 @@ router.post('/interact', authenticateToken, async (req, res) => {
     if (!uid) return res.status(401).json({ error: '未授权：缺少玩家token' });
     const cfg = await worldAiConfig.getConfig();
     const r = await interactionService.interact({
+      transfer: rewardTransfer.from(req),
       actorType: 'human', actorId: uid,
       position: { x: Number(req.body.x) || 0, z: Number(req.body.z) || 0 },
       interactionKey: req.body.interactionKey || undefined,
@@ -59,6 +61,7 @@ router.post('/interact', authenticateToken, async (req, res) => {
     });
     res.status(r.ok ? 200 : 400).json({ success: r.ok, ...r });
   } catch (e) {
+    if (e.status === 403) return res.status(403).json({ error: e.message });
     console.error('[gameplay interact]', e.message);
     res.status(500).json({ error: '交互失败' });
   }
@@ -72,7 +75,7 @@ function taskRoute(handler) {
       const result = await handler(await worldAiConfig.getWorldId(), uid, req);
       res.json({ success: true, ...result });
     } catch (error) {
-      if (error instanceof playerTasks.TaskError) return res.status(error.status).json({ error: error.message });
+      if (error instanceof playerTasks.TaskError || error.status === 403) return res.status(error.status).json({ error: error.message });
       console.error('[gameplay tasks]', error.message);
       res.status(500).json({ error: '任务操作失败，请稍后再试' });
     }
@@ -84,8 +87,11 @@ router.get('/tasks/mine', authenticateToken, taskRoute(async (world, uid) => ({
 })));
 router.post('/tasks/:id/claim', authenticateToken, taskRoute((world, uid, req) =>
   playerTasks.claim(world, uid, req.params.id)));
-router.post('/tasks/:id/reward', authenticateToken, taskRoute((world, uid, req) =>
-  playerTasks.claimReward(world, uid, req.params.id)));
+router.post('/tasks/:id/reward', authenticateToken, taskRoute(async (world, uid, req) => {
+  const transfer = rewardTransfer.from(req);
+  const result = await playerTasks.claimReward(world, uid, req.params.id, transfer);
+  return { ...result, ...await rewardTransfer.send(transfer) };
+}));
 router.post('/tasks/evaluate', authenticateToken, taskRoute((world, uid, req) =>
   playerTasks.advance(world, uid, req.body?.characterId)));
 router.post('/tasks/:id/inspect', authenticateToken, taskRoute((world, uid, req) =>
@@ -109,9 +115,10 @@ router.post('/activities/:id/join', authenticateToken, async (req, res) => {
   try {
     const uid = myId(req);
     if (!uid) return res.status(401).json({ error: '未授权：缺少玩家token' });
-    const r = await activityService.join(req.params.id, 'human', uid);
+    const r = await activityService.join(req.params.id, 'human', uid, rewardTransfer.from(req));
     res.status(r.ok ? 200 : 400).json({ success: r.ok, ...r });
   } catch (e) {
+    if (e.status === 403) return res.status(403).json({ error: e.message });
     console.error('[gameplay join]', e.message);
     res.status(500).json({ error: '加入失败' });
   }

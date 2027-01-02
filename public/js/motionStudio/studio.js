@@ -381,13 +381,18 @@
     if(!available.has('idle'))$('pose-mode').click();
     selectMotion(motions.has(preferred)?preferred:!available.has('idle')?'idle':available.has('walk')?'walk':'idle');
   }
+  function renderTemplateOptions() {
+    const picker=$('roles'), id=picker.value;
+    picker.replaceChildren(...templates.map(t=>new Option(window.i18n.content('character',t.name),t.id)));
+    if(id)picker.value=id;
+  }
   async function loadTemplates(newId) {
     try{
       const response=await fetch('/api/character-templates',{cache:'no-store'});
       const data=await response.json();
       if(!response.ok||!data.templates)throw Error(data.error||'HTTP '+response.status);
       templates=data.templates;
-      $('roles').replaceChildren(...templates.map(t=>new Option(t.name,t.id)));
+      renderTemplateOptions();
       if(!templates.length){message(tr('请先用左上角的 + 新建角色模板。','Use + to create your first character.'));return;}
       let saved=[];
       try{saved=JSON.parse(localStorage.getItem('genesis.motion.selection')||'[]')||[];}catch{}
@@ -442,6 +447,7 @@
   };
   function localize() {
     labels();
+    if(templates.length)renderTemplateOptions();
     if($('bone-count').textContent)$('bone-count').textContent=parseInt($('bone-count').textContent,10)+tr(' 根骨骼',' bones');
     if($('clip-info').textContent)$('clip-info').textContent=parseInt($('clip-info').textContent,10)+tr(' 条轨道',' tracks');
     $('motion-name').textContent=current().displayName;

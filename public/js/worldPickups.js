@@ -262,7 +262,11 @@
         removePickup(id);
         state.pickedCount += 1;
         const nm = PlayerText.content('reward', item.rewardName || p.rewardName) || PlayerText.t('奖励');
-        toast('🎁 ' + PlayerText.t("获得奖励"), nm + ' ' + PlayerText.t("已加入背包") + (item.code ? '（' + item.code + '）' : ''), 5200);
+        const en = PlayerText.locale() === 'en-US';
+        const status = j.pending ? (en ? 'Saved here. Delivery to your home inventory is pending.' : '已存当地，等待同步到家园。')
+          : j.sentHome ? (en ? 'Saved at home and in this world.' : '已存入家园和当地背包。')
+          : PlayerText.t("已加入背包") + (item.code ? '（' + item.code + '）' : '');
+        toast('🎁 ' + PlayerText.t("获得奖励"), nm + ' ' + status, 5200);
         try {
           const inv = document.getElementById('inventory-page');
           if (inv && inv.style.display !== 'none' && typeof window.loadInventoryData === 'function') window.loadInventoryData();

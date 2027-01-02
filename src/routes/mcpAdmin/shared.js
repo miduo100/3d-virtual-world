@@ -15,6 +15,14 @@ const scopes = [
   ['maintenance', '维护工具', 'Maintenance']
 ].map(([id,label,labelEn]) => ({id,label,labelEn}));
 
+// 额外授权不加入默认模块列表。只有管理员签发时显式勾选，令牌中才保存该标记。
+const petDirectScope = 'pet_review_direct';
+function canReviewPetsDirectly(ctx) {
+  return ctx?.mode === 'chat' && ctx.allowWrite === true &&
+    ctx.scopes.includes('library') && ctx.scopes.includes(petDirectScope);
+}
+function moduleScopes(granted) { return granted.filter(s => s !== petDirectScope); }
+
 class SafeError extends Error {
   constructor(message, code='INVALID_ARGUMENT', status=400) {
     super(message);
@@ -112,4 +120,5 @@ function guard(req,res,next) {
   }
   next();
 }
-module.exports={audit,guard,hmac,identity,transaction,SafeError,fault,reject,object,scopes,schema,uuid,validate};
+module.exports={audit,guard,hmac,identity,transaction,SafeError,fault,reject,object,scopes,schema,uuid,validate,
+  petDirectScope,canReviewPetsDirectly,moduleScopes};

@@ -20,8 +20,11 @@ const router = express.Router();
 
 const { query, pool } = require('../database/db');
 const { getFederationSystem } = require('./federation');
-const { findOrCreateFederatedUser } = require('../services/federationUserProvisioner');
+const travel = require('../services/federationTravel');
+const { findWorld } = require('../services/worldEntry');
+const homeProfile = require('../services/homeProfile');
 const sceneStore = require('../services/sceneStore');
+const { inventorySelect } = require('../services/displayTranslations');
 const { issueSceneToken, authenticateSceneToken, isGuestId } = require('../middleware/sceneAuth');
 const {
   loginRateLimiter, registerRateLimiter,
@@ -51,6 +54,7 @@ function fail(res, status, code, error) {
 
 function asyncRoute(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res, next)).catch((e) => {
+    if (e?.status && !res.headersSent) return travel.safeError(res, e);
     console.error('[scene] 路由异常:', req.method, req.originalUrl, e && e.message);
     if (!res.headersSent) res.status(500).json({ success: false, code: 'ERROR', error: '服务器内部错误' });
   });
@@ -152,7 +156,7 @@ router.post('/auth/login', loginRateLimiter('user'), asyncRoute(async (req, res)
     charResult = { rows: [{ id: characterId }] };
   }
 
-  const token = issueSceneToken({ userId: user.id, appId: scene.appId });
+  const token = issueSceneToken({ userId: user.id, appId: scene.appId, localProfile: true });
   res.json({
     success: true,
     token,
@@ -192,7 +196,7 @@ router.post('/auth/register', registerRateLimiter(), asyncRoute(async (req, res)
   await query('INSERT INTO character_appearance (character_id) VALUES ($1)', [characterId]);
   await onRegisterSuccess(clientIp, email, username);
 
-  const token = issueSceneToken({ userId, appId: scene.appId });
+  const token = issueSceneToken({ userId, appId: scene.appId, localProfile: true });
   const mainToken = jwt.sign({ userId, username }, process.env.JWT_SECRET, { expiresIn: '7d' });
   res.json({
     success: true,
@@ -232,11 +236,12 @@ router.post('/auth/exchange', asyncRoute(async (req, res) => {
   const ur = await query('SELECT id, username, email, role FROM users WHERE id = $1', [decoded.userId]);
   if (!ur.rows.length) return fail(res, 401, 'AUTH_REQUIRED', '用户不存在');
   const u = ur.rows[0];
-  const token = issueSceneToken({ userId: u.id, appId: scene.appId });
+  const token = issueSceneToken({ userId: u.id, appId: scene.appId, localProfile: homeProfile.direct(decoded),
+    fedSessionId: decoded.fedSessionId, travelUntil: decoded.travelUntil });
   res.json({
     success: true,
     token,
-    user: { id: u.id, username: u.username, nickname: u.username, email: u.email || null, role: u.role || 'user', guest: false },
+    user: { id: u.id, username: u.username, nickname: u.username, ...(homeProfile.direct(decoded) && { email: u.email || null }), role: u.role || 'user', guest: false },
   });
 }));
 
@@ -256,59 +261,35 @@ router.post('/teleport/receive', asyncRoute(async (req, res) => {
 
   const fed = getFederationSystem();
   if (!fed) return fail(res, 503, 'UNAVAILABLE', '联邦系统未初始化');
-  const verify = await fed.verifyTeleportToken(teleportToken);
-  if (!verify || !verify.success || !verify.user) {
-    return fail(res, 401, 'AUTH_REQUIRED', '传送令牌无效或已过期：' + ((verify && verify.error) || '验证失败'));
-  }
+  let verify;
+  try {
+    verify = await travel.receive(fed, req, teleportToken);
+  } catch (e) { return travel.safeError(res, e); }
+  res.set('Cache-Control', 'private, no-store');
   const tu = verify.user;
   const ctx = verify.context || {};
 
   try {
-    const provisioned = await findOrCreateFederatedUser({
-      email: tu.email,
-      username: tu.username,
-      worldName: tu.fromWorld && tu.fromWorld.name,
-      worldId: tu.fromWorld && tu.fromWorld.id,
-    });
-    const localUser = provisioned.user;
-
-    let localCharacter = null;
-    const charR = await query('SELECT * FROM characters WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1', [localUser.id]);
-    if (charR.rows.length) {
-      localCharacter = charR.rows[0];
-      const syncName = tu.characterName || localCharacter.name;
-      const syncRealname = tu.realname != null ? tu.realname : localCharacter.realname;
-      const syncBio = tu.bio != null ? tu.bio : localCharacter.bio;
-      if (syncName !== localCharacter.name || syncRealname !== localCharacter.realname || syncBio !== localCharacter.bio) {
-        const upd = await query(
-          'UPDATE characters SET name = $1, realname = $2, bio = $3, updated_at = NOW() WHERE id = $4 RETURNING *',
-          [syncName, syncRealname, syncBio, localCharacter.id]
-        );
-        if (upd.rows.length) localCharacter = upd.rows[0];
-      }
-    } else {
-      const displayName = tu.characterName || tu.username;
-      const newC = await query(
-        `INSERT INTO characters (user_id, name, realname, bio, level, health, max_health, attack_power, defense, experience, position, respawn_point, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, 1, 100, 100, 10, 5, 0, $5, $5, NOW(), NOW()) RETURNING *`,
-        [localUser.id, displayName, tu.realname || null, tu.bio || null, JSON.stringify({ x: 0, y: 0, z: 0 })]
-      );
-      localCharacter = newC.rows[0];
-    }
+    const { localUser, localCharacter, session, returnedHome } = await homeProfile.arrive(fed, verify);
     try {
       await query('INSERT INTO character_appearance (character_id) VALUES ($1) ON CONFLICT DO NOTHING', [localCharacter.id]);
     } catch (e) { /* 外观记录失败不影响到达 */ }
 
-    const token = issueSceneToken({ userId: localUser.id, appId: scene.appId });
+    const identity = { userId: localUser.id, fedSessionId: session.fedSessionId, travelUntil: verify.travelUntil };
+    const token = issueSceneToken({ ...identity, appId: scene.appId });
+    // 只交给同源外壳，不能通过 SDK 转交作品。
+    const mainToken = jwt.sign(identity, process.env.JWT_SECRET, {
+      expiresIn: verify.travelUntil ? verify.travelUntil - Math.floor(Date.now() / 1000) : '7d'
+    });
     res.json({
       success: true,
-      token,
+      token, mainToken, returnedHome,
+      legacyBagResult: await verify.collectLegacyItems?.(localUser.id),
       characterId: localCharacter.id,
       user: {
         id: localUser.id,
         username: localUser.username,
-        nickname: localUser.username,
-        email: localUser.email || null,
+        nickname: localCharacter.name,
         role: localUser.role || 'user',
         guest: false,
       },
@@ -325,6 +306,7 @@ router.post('/teleport/receive', asyncRoute(async (req, res) => {
       inventoryInfo: ctx.inventoryInfo || null,
     });
   } catch (e) {
+    if (e.status) return travel.safeError(res, e);
     console.error('[scene] teleport/receive 失败:', e && e.message);
     return fail(res, 500, 'ERROR', '接收传送失败：' + ((e && e.message) || '未知错误'));
   }
@@ -337,6 +319,7 @@ router.use(authenticateSceneToken);
 router.get('/session', asyncRoute(async (req, res) => {
   const scene = req.sceneApp;
   const su = req.sceneUser;
+  let profilePolicy = { mode: 'readonly' };
   let user;
   let character = null;
 
@@ -346,11 +329,13 @@ router.get('/session', asyncRoute(async (req, res) => {
     const ur = await query('SELECT id, username, email, role FROM users WHERE id = $1', [su.id]);
     if (!ur.rows.length) return fail(res, 401, 'AUTH_REQUIRED', '用户不存在');
     const row = ur.rows[0];
-    user = { id: row.id, username: row.username, nickname: row.username, email: row.email || null, role: row.role || 'user', guest: false };
+    user = { id: row.id, username: row.username, nickname: row.username, ...(homeProfile.direct(su) && { email: row.email || null }), role: row.role || 'user', guest: false };
 
     const cr = await query('SELECT * FROM characters WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1', [su.id]);
     if (cr.rows.length) {
       const c = cr.rows[0];
+      profilePolicy = await homeProfile.present(req, c);
+      user.nickname = c.name || row.username;
       let appearance = null;
       try {
         const ar = await query('SELECT * FROM character_appearance WHERE character_id = $1 LIMIT 1', [c.id]);
@@ -363,6 +348,7 @@ router.get('/session', asyncRoute(async (req, res) => {
       character = {
         id: c.id,
         name: c.name || user.username,
+        bio: c.bio || '',
         level: c.level || 1,
         experience: c.experience || 0,
         health: c.health ?? 100,
@@ -375,23 +361,30 @@ router.get('/session', asyncRoute(async (req, res) => {
     }
   }
 
-  res.json({ success: true, scene: publicScene(scene), user, character, isGuest: !!su.guest });
+  res.set('Cache-Control', 'private, no-store');
+  res.json({ success: true, scene: publicScene(scene), user, character, profilePolicy, isGuest: !!su.guest });
 }));
 
-// ---------------- 背包（读本世界 user_id 的 player_inventory；游客为空） ----------------
+// ---------------- 背包（来访读取最初家园，游客为空） ----------------
 
 router.get('/inventory', asyncRoute(async (req, res) => {
   if (req.sceneUser.guest) return res.json({ success: true, items: [] });
-  const r = await query(
-    `SELECT pi.id, pi.acquired_at, pi.is_used, pi.used_at,
-            rc.reward_name, rc.reward_desc, rc.code, rc.platform_url, rc.expires_at
-     FROM player_inventory pi
-     JOIN reward_codes rc ON rc.id = pi.code_id
-     WHERE pi.user_id = $1
-     ORDER BY pi.acquired_at DESC
-     LIMIT 200`,
-    [req.sceneUser.id]
-  );
+  res.set('Cache-Control', 'private, no-store');
+  const home = req.sceneUser.fedHome;
+  if (home) {
+    try {
+      const data = await require('../services/federatedHome').requestHome(home, 'bag');
+      if (!Array.isArray(data?.items)) return fail(res, 502, 'HOME_BAG_INVALID', '家园背包响应无效');
+      const pendingCount = await require('../services/homeDelivery').refreshGrant(home);
+      return res.json({ success: true, items: data.items, pendingCount });
+    } catch (err) {
+      return fail(res, err.status || 503, err.code || 'HOME_UNAVAILABLE', '暂时无法读取家园背包');
+    }
+  }
+  const r = await query(inventorySelect + ' LIMIT 200', [req.sceneUser.id]);
+  if (homeProfile.direct(req.sceneUser)) {
+    r.rows = await require('../services/legacyBagCopies').withCopies(req.sceneUser.id, r.rows, true);
+  }
   // 返回与主世界 GET /api/inventory/bag/:userId 完全同款的字段（reward_name/is_used/acquired_at/code/platform_url），
   // 外壳页直接复用主世界的背包 UI，零字段转换
   res.json({ success: true, items: r.rows });
@@ -547,6 +540,10 @@ router.post('/rewards/:claimId/claim', asyncRoute(async (req, res) => {
   if (!hitRate(`reward:claim:${userId}:${claimId}`, 400)) return fail(res, 429, 'RATE_LIMITED', '操作太频繁，请稍后再试');
 
   const rewardService = require('../worldai/gameplay/rewardService');
+  const rewardTransfer = require('../services/rewardTransfer');
+  let transfer, result;
+  try { transfer = rewardTransfer.from(req); }
+  catch (e) { return fail(res, e.status || 403, e.code || 'HOME_AUTH_REQUIRED', e.message); }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -597,7 +594,7 @@ router.post('/rewards/:claimId/claim', asyncRoute(async (req, res) => {
       }
     }
 
-    const picked = await rewardService.claimCode({ poolId: rule.pool_id, forUserId: userId, writeInventory: true, client });
+    const picked = await rewardService.claimCode({ transfer, poolId: rule.pool_id, forUserId: userId, writeInventory: true, client });
     if (!picked.ok) { await client.query('ROLLBACK'); return fail(res, 500, 'CLAIM_FAILED', picked.reason || '领取失败'); }
     if (!picked.code) {
       // 池空：不写 claim、不占码，pending 保留等补码
@@ -610,7 +607,7 @@ router.post('/rewards/:claimId/claim', asyncRoute(async (req, res) => {
       [picked.code.id, picked.inventoryId || null, claim.id]
     );
     await client.query('COMMIT');
-    res.json({
+    result = {
       success: true, deduped: false,
       title: rule.title,
       item: {
@@ -618,7 +615,7 @@ router.post('/rewards/:claimId/claim', asyncRoute(async (req, res) => {
         code: picked.code.code, platformUrl: picked.code.platform_url,
       },
       inventoryId: picked.inventoryId || null,
-    });
+    };
   } catch (e) {
     try { await client.query('ROLLBACK'); } catch (e2) { /* 已回滚 */ }
     console.error('[scene] claim 失败:', e && e.message);
@@ -626,6 +623,7 @@ router.post('/rewards/:claimId/claim', asyncRoute(async (req, res) => {
   } finally {
     client.release();
   }
+  res.json({ ...result, ...await rewardTransfer.send(transfer) });
 }));
 
 // ---------------- 个人资料（个人中心面板：角色模板 / 基本资料 / 账号信息） ----------------
@@ -637,14 +635,17 @@ router.get('/profile', asyncRoute(async (req, res) => {
   const u = ur.rows[0];
   const cr = await query('SELECT * FROM characters WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1', [req.sceneUser.id]);
   const c = cr.rows[0] || null;
+  const profilePolicy = await homeProfile.present(req, c);
+  res.set('Cache-Control', 'private, no-store');
   res.json({
     success: true,
+    profilePolicy,
     userId: u.id,
-    user: { id: u.id, username: u.username, email: u.email || '', role: u.role || 'user', createdAt: u.created_at },
+    user: { id: u.id, username: u.username, ...(profilePolicy.mode === 'home' && { email: u.email || '' }), role: u.role || 'user', createdAt: u.created_at },
     character: c ? {
       id: c.id,
       name: c.name || u.username,
-      realname: c.realname || '',
+      ...(profilePolicy.mode === 'home' && { realname: c.realname || '' }),
       bio: c.bio || '',
       level: c.level || 1,
       experience: c.experience || 0,
@@ -655,30 +656,9 @@ router.get('/profile', asyncRoute(async (req, res) => {
 
 router.put('/profile', asyncRoute(async (req, res) => {
   if (req.sceneUser.guest) return fail(res, 403, 'AUTH_REQUIRED', '游客不能修改个人资料，请先登录');
-  const { name, realname, bio, email } = req.body || {};
-  if (!name || String(name).trim() === '') return fail(res, 400, 'BAD_REQUEST', '昵称不能为空');
-  const nm = String(name).trim().slice(0, 50);
-
   const cr = await query('SELECT id FROM characters WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1', [req.sceneUser.id]);
-  let character = null;
-  if (cr.rows.length) {
-    const upd = await query(
-      'UPDATE characters SET name = $1, realname = $2, bio = $3, updated_at = NOW() WHERE id = $4 RETURNING *',
-      [nm, realname ? String(realname).slice(0, 100) : null, bio ? String(bio).slice(0, 500) : null, cr.rows[0].id]
-    );
-    character = upd.rows[0];
-  }
-  if (email !== undefined && email !== null) {
-    const em = String(email).trim();
-    if (em && !EMAIL_RE.test(em)) return fail(res, 400, 'BAD_REQUEST', '邮箱格式非法');
-    try {
-      await query('UPDATE users SET email = $1, updated_at = NOW() WHERE id = $2', [em || null, req.sceneUser.id]);
-    } catch (e) {
-      if (e && e.code === '23505') return fail(res, 409, 'CONFLICT', '该邮箱已被其他账号使用');
-      throw e;
-    }
-  }
-  res.json({ success: true, character });
+  res.set('Cache-Control', 'private, no-store');
+  res.json(await homeProfile.save(req, cr.rows[0]?.id));
 }));
 
 // ---------------- 云存档 ----------------
@@ -955,27 +935,18 @@ router.post('/teleport/prepare', asyncRoute(async (req, res) => {
     if (req.sceneUser.guest) return fail(res, 403, 'AUTH_REQUIRED', '游客不能跨世界传送，请先登录');
     const fed = getFederationSystem();
     if (!fed) return fail(res, 503, 'UNAVAILABLE', '联邦系统未初始化');
-    let target = null;
-    if (worldId) target = fed.trustedWorlds.get(String(worldId));
-    if (!target && worldUrl) {
-      const want = String(worldUrl).replace(/\/+$/, '');
-      for (const w of fed.trustedWorlds.values()) {
-        if (String(w.worldUrl || '').replace(/\/+$/, '') === want) { target = w; break; }
-      }
-    }
+    const target = findWorld(fed, worldId, worldUrl);
     if (!target) return fail(res, 404, 'NOT_FOUND', '目标世界未信任：请先在创世后台「联邦与传送」与对方世界握手');
 
     const ur = await query('SELECT id, username, email, role FROM users WHERE id = $1', [req.sceneUser.id]);
     if (!ur.rows.length) return fail(res, 401, 'AUTH_REQUIRED', '用户不存在');
     const userRow = ur.rows[0];
-    const cr = await query('SELECT name, realname, bio FROM characters WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1', [req.sceneUser.id]);
+    const cr = await query('SELECT name, bio FROM characters WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1', [req.sceneUser.id]);
     const cRow = cr.rows[0] || {};
-    const origin = req.protocol + '://' + req.get('host');
     const userObj = {
       id: userRow.id,
       username: userRow.username,
       characterName: cRow.name || userRow.username,
-      realname: cRow.realname || null,
       bio: cRow.bio || null,
       email: userRow.email,
       role: userRow.role || 'user',
@@ -989,20 +960,22 @@ router.post('/teleport/prepare', asyncRoute(async (req, res) => {
       inventory: [],
       achievements: [],
       customData: (req.body && req.body.data) || {},
-      characterConfig: null,
-      inventoryInfo: {
-        apiBaseUrl: origin,
-        userId: userRow.id,
-        homeWorldApiUrl: origin,
-        homeWorldUserId: userRow.id,
-        homeWorldToken: null,
-      },
+      characterConfig: req.body?.allowLegacyAccount === true ? req.body.characterConfig : null,
     };
-    const token = await fed.generateTeleportToken(userObj, target.worldId, ctx);
-    const base = String(target.worldUrl || '').replace(/\/+$/, '');
+    let destination;
+    try {
+      destination = await travel.start(fed, req, userObj, target, ctx);
+    } catch (e) { return travel.safeError(res, e); }
+    const url = new URL(destination.targetUrl);
+    if (!destination.guestOnly && !destination.legacyAccount) {
+      url.searchParams.set('teleport', 'true');
+      url.hash = new URLSearchParams({ token: destination.teleportToken }).toString();
+    }
+    res.set('Cache-Control', 'private, no-store');
     return res.json({
       success: true,
-      url: base + '/?teleport=true&token=' + encodeURIComponent(token),
+      ...destination,
+      url: url.href,
       worldId: target.worldId,
       worldName: target.worldName,
     });

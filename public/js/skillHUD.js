@@ -303,7 +303,7 @@ class SkillHUD {
     const icon = document.createElement('div');
     icon.className = 'sk-icon';
     const presetInfo = skill && window.skillManager
-      ? window.skillManager.FX_PRESET_INFO[skill.fx_preset] || { emoji: skill.icon_emoji || '⚡' }
+      ? window.skillManager.FX_PRESET_INFO?.[skill.fx_preset] || { emoji: skill.icon_emoji || '⚡' }
       : { emoji: '·' };
     icon.textContent = skill ? (skill.icon_emoji || presetInfo.emoji || '⚡') : '·';
     el.appendChild(icon);
@@ -311,7 +311,9 @@ class SkillHUD {
     // 名称
     const name = document.createElement('div');
     name.className = 'sk-name';
-    name.textContent = skill ? (skill.skill_name || PlayerText.t("技能") + slotIndex) : PlayerText.t("空");
+    name.innerHTML = !skill ? PlayerText.labelHtml("空") : skill.skill_name
+      ? PlayerText.contentHtml(skill.weapon_id ? 'weapon' : 'character', skill.skill_name)
+      : PlayerText.labelHtml("技能") + slotIndex;
     el.appendChild(name);
 
     // 冷却倒计时文字

@@ -76,12 +76,13 @@
       return;
     }
     var pets = data.pets || [];
+    canDescribe = !!data.can_auto_describe;
     renderList(root, pets);
   }
 
   function stepBar(status, rejectReason) {
     if (status === 'rejected') {
-      return '<div class="rej-reason">' + PlayerText.t("驳回原因：") + esc(rejectReason || PlayerText.t("未说明")) + '</div>';
+      return '<div class="rej-reason">' + PlayerText.labelHtml('驳回原因：') + (rejectReason ? esc(rejectReason) : PlayerText.labelHtml('未说明')) + '</div>';
     }
     var idx = { pending: 0, building: 1, ready: 2 }[status] || 0;
     var steps = ['已提交', '正在建模型', '已上线'];
@@ -140,10 +141,10 @@
         var id = el.getAttribute('data-id');
         if (act === 'upload') PetUpload.open();
         else if (act === 'qr') openQr();
-        else if (act === 'rename') renamePet(id);
+        else if (act === 'profile') openUpload(null, pets.find(p => p.id === id));
         else if (act === 'gosee') goSee(el);
         else if (act === 'delete') removePet(id);
-        else if (act === 'resubmit') PetUpload.open(id);
+        else if (act === 'resubmit') openUpload(id, pets.find(p => p.id === id));
         else if (act === 'fold') foldPet(id);
       });
     });
@@ -155,7 +156,7 @@
       ? '<div style="position:absolute;inset:0;background-size:contain;background-repeat:no-repeat;background-position:center;background-color:rgba(0,0,0,.25);background-image:url(\'' + esc(front.thumb) + '\')"></div>'
       : '<div style="font-size:40px">🐾</div>';
     var st = PlayerText.labelHtml(STATUS_TEXT[p.status] || p.status);
-    var originTag = p.origin_world_name ? ' <span style="font-size:9px;color:#b58cff;border:1px solid rgba(181,140,255,.4);border-radius:4px;padding:0 4px">' + PlayerText.t("来自") + ' ' + esc(p.origin_world_name) + '</span>' : '';
+    var originTag = p.origin_world_name ? ' <span style="font-size:9px;color:#b58cff;border:1px solid rgba(181,140,255,.4);border-radius:4px;padding:0 4px">' + PlayerText.labelHtml('来自') + ' ' + esc(p.origin_world_name) + '</span>' : '';
 
     var acts = '';
     var isCopy = !!(p.visiting || p.origin_world_name);
@@ -165,33 +166,27 @@
     } else if (isCopy) {
       acts = '<button class="mini" data-act="fold" data-id="' + p.id + '" data-pt="收起">' + PlayerText.t("收起") + '</button>';
     } else {
-      acts = '<button class="mini" data-act="rename" data-id="' + p.id + '" data-pt="改名字">' + PlayerText.t("改名字") + '</button>';
+      acts = '<button class="mini" data-act="profile" data-id="' + p.id + '" data-pt="编辑资料">' + PlayerText.t("编辑资料") + '</button>';
       if (p.status === 'building' || p.status === 'ready') acts += '<button class="mini" data-act="gosee" data-id="' + p.id + '" data-x="' + (p.pos_x == null ? '' : p.pos_x) + '" data-y="' + (p.pos_y == null ? '' : p.pos_y) + '" data-z="' + (p.pos_z == null ? '' : p.pos_z) + '" data-pt="📋 复制坐标">' + PlayerText.t("📋 复制坐标") + '</button>';
       acts += '<button class="mini danger" data-act="delete" data-id="' + p.id + '" data-pt="删除">' + PlayerText.t("删除") + '</button>';
     }
 
     var progress = stepBar(p.status, p.reject_reason);
-    var msg = p.message ? esc(p.message) : '<span style="color:#5f776c" data-pt="（未写寄语）">' + PlayerText.t("（未写寄语）") + '</span>';
+    const publicProfile = !p.hidden && (p.status === 'building' || p.status === 'ready');
+    const display = value => publicProfile ? PlayerText.contentHtml('pet', value) : esc(value);
+    var msg = p.message ? display(p.message) : '<span style="color:#5f776c" data-pt="（未写寄语）">' + PlayerText.t("（未写寄语）") + '</span>';
 
     return '<div style="background:#0c1511;border:1px solid rgba(255,255,255,.06);border-radius:12px;overflow:hidden;display:flex;flex-direction:column">' +
       '<div style="height:96px;position:relative;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#3b2f1e,#6b4f2a)">' + cover +
       '<span class="' + (STATUS_CLS[p.status] || 'st-pending') + '" style="position:absolute;top:8px;left:8px;font-size:10px;font-weight:700;border-radius:999px;padding:2px 8px;background:rgba(0,0,0,.5);color:#dfeee6">' + st + '</span></div>' +
       '<div style="padding:9px 11px 11px">' +
-      '<div style="font-size:13px;font-weight:700;color:#eaf7f0">' + esc(p.name) + originTag + '</div>' +
-      '<div style="font-size:11px;color:#7e978b;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + msg + '</div>' +
+      '<div style="font-size:13px;font-weight:700;color:#eaf7f0;overflow-wrap:anywhere">' + display(p.name) + originTag + '</div>' +
+      '<div style="font-size:11px;color:#7e978b;margin-top:3px;overflow-wrap:anywhere">' + msg + '</div>' +
+      (p.owner_alias ? '<div style="font-size:11px;color:#a9c9b8;margin-top:5px;overflow-wrap:anywhere">' + PlayerText.labelHtml('主人') + ' · ' + esc(p.owner_alias) + '</div>' : '') +
+      (p.appearance ? '<div style="font-size:12px;color:#c8ddd4;margin-top:5px;line-height:1.5;overflow-wrap:anywhere">' + display(p.appearance) + '</div>' : '') +
       progress +
       (isCopy ? '' : '<div style="margin-top:9px" data-pet-sound="' + esc(p.id) + '"></div>') +
       '<div style="display:flex;gap:6px;margin-top:9px;flex-wrap:wrap">' + acts + '</div></div></div>';
-  }
-
-  async function renamePet(id) {
-    var name = prompt(PlayerText.t("新名字（最多 20 字）"));
-    if (!name) return;
-    name = name.trim();
-    if (!name) return;
-    var data = await api('/api/pets/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name }) });
-    if (data.success) { toast(PlayerText.t("已改名")); loadList(); }
-    else toast(PlayerText.t("失败：") + (PlayerText.message(data.error, data.code) || data.__status));
   }
 
   function fmtCoord(x, y, z) {
@@ -215,7 +210,8 @@
   }
   function goSee(el) {
     var x = el.getAttribute('data-x'), y = el.getAttribute('data-y'), z = el.getAttribute('data-z');
-    var s = fmtCoord(x, y, z);
+    const pos = window.WorldPets?.positionOf?.(el.dataset.id);
+    var s = pos ? fmtCoord(pos.x, pos.y ?? y, pos.z) : fmtCoord(x, y, z);
     copyText(s);
     var tip = PlayerText.t("已复制坐标") + ' ' + s + PlayerText.t("，可直接粘到传送门");
     if (window.UI && window.UI.showNotification) window.UI.showNotification('🐾 ' + PlayerText.t("复制坐标"), tip, 4000);
@@ -225,13 +221,13 @@
   async function removePet(id) {
     if (!confirm(PlayerText.t("确定删除这只宠物吗？照片和模型会一起清除。"))) return;
     var data = await api('/api/pets/' + id, { method: 'DELETE' });
-    if (data.success) { toast(PlayerText.t("已删除")); loadList(); }
+    if (data.success) { window.WorldPets?.onVisitChange?.({ removed: [id] }); toast(PlayerText.t("已删除")); loadList(); }
     else toast(PlayerText.t("失败：") + (PlayerText.message(data.error, data.code) || data.__status));
   }
 
   async function foldPet(id) {
     var data = await api('/api/pets/' + id + '/hide', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hidden: true }) });
-    if (data.success) { toast(PlayerText.t("已收起")); loadList(); }
+    if (data.success) { window.WorldPets?.onVisitChange?.({ removed: [id] }); toast(PlayerText.t("已收起")); loadList(); }
     else toast(PlayerText.t("失败：") + (PlayerText.message(data.error, data.code) || data.__status));
   }
 
@@ -266,6 +262,18 @@
   // ==================== 上传弹层（可复用） ====================
   var uploadFiles = {};  // slot -> File
   var resubmitId = null;
+  let editingId = null, canDescribe = false, submitting = false;
+
+  function profileFields() {
+    return '<div class="pet-profile">' +
+      '<label for="pet-up-owner">' + PlayerText.labelHtml('主人公开称呼') + '</label>' +
+      '<input id="pet-up-owner" maxlength="20" data-pt-placeholder="留空则不公开主人" placeholder="' + PlayerText.t('留空则不公开主人') + '">' +
+      '<label for="pet-up-appearance">' + PlayerText.labelHtml('外貌') + '</label>' +
+      '<textarea id="pet-up-appearance" maxlength="120" rows="2" data-pt-placeholder="例如，橘白相间的小猫，尾巴有条纹（选填，最多 120 字）" placeholder="' + PlayerText.t('例如，橘白相间的小猫，尾巴有条纹（选填，最多 120 字）') + '"></textarea>' +
+      '<p>' + PlayerText.labelHtml('宠物公开后，玩家和 AI 可以看到照片、名字、寄语、外貌和你填写的称呼。') + '</p>' +
+      '<label id="pet-up-auto-row" hidden><input type="checkbox" id="pet-up-auto"> ' + PlayerText.labelHtml('将正面缩略图发送给本站配置的 AI 服务生成外貌描述，生成后可编辑。') + '</label>' +
+      '</div>';
+  }
 
   function buildUploadOverlay() {
     var o = document.createElement('div');
@@ -276,19 +284,20 @@
       '<div style="display:flex;align-items:center;gap:10px;margin-bottom:12px">' +
       '<button id="pet-up-back" style="width:28px;height:28px;border-radius:8px;border:1px solid rgba(255,255,255,.08);background:transparent;color:#8aa79c;cursor:pointer;font-size:14px">←</button>' +
       '<h3 style="font-size:16px;margin:0;color:#eaf7f0" data-pt="上传宠物">' + PlayerText.t("上传宠物") + '</h3>' +
-      '<span style="font-size:11px;color:#66837a" data-pt="提交后等后台审核，通过就会出现在世界里">' + PlayerText.t("提交后等后台审核，通过就会出现在世界里") + '</span></div>' +
-      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">' +
+      '<span id="pet-up-review" style="font-size:11px;color:#8aa79a" data-pt="提交后等后台审核，通过就会出现在世界里">' + PlayerText.t("提交后等后台审核，通过就会出现在世界里") + '</span></div>' +
+      '<div class="pet-name-message">' +
       '<div><label style="font-size:11px;color:#66837a">' + PlayerText.labelHtml('宠物名字') + ' <b style="color:#ff6b6b">*</b></label><input id="pet-up-name" maxlength="20" data-pt-placeholder="最多 20 字，比如：豆豆" placeholder="' + PlayerText.t("最多 20 字，比如：豆豆") + '" style="width:100%;height:34px;background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.08);border-radius:8px;color:#eaf7f0;padding:0 10px;font-size:12.5px;outline:none"></div>' +
       '<div><label style="font-size:11px;color:#66837a" data-pt="寄语">' + PlayerText.t("寄语") + '</label><input id="pet-up-msg" maxlength="60" data-pt-placeholder="一句话，别人点开宠物时能看到（选填）" placeholder="' + PlayerText.t("一句话，别人点开宠物时能看到（选填）") + '" style="width:100%;height:34px;background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.08);border-radius:8px;color:#eaf7f0;padding:0 10px;font-size:12.5px;outline:none"></div></div>' +
-      '<div id="pet-up-sound" style="margin-bottom:12px"></div>' +
+      profileFields() +
+      '<div id="pet-up-upload-fields"><div id="pet-up-sound" style="margin-bottom:12px"></div>' +
       '<div style="font-size:11px;color:#66837a;margin-bottom:6px" data-pt="照片 · 按角度上传，越全越容易建出好模型">' + PlayerText.t("照片 · 按角度上传，越全越容易建出好模型") + '</div>' +
       '<div id="pet-up-zone" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;justify-content:center;margin-bottom:8px"></div>' +
       '<div style="font-size:11px;color:#8aa79a;background:rgba(255,255,255,.025);border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:7px 10px;line-height:1.65;margin-bottom:10px">📸 ' + PlayerText.labelHtml("同一只宠物、同一背景光线，绕着它走一圈拍全身照；背景干净、和毛色反差大；别用滤镜。") + '<br>' + PlayerText.labelHtml("最少传 正图 + 任意其它角度 1 张（共 2 张）即可提交，多角度更利于建模型；底图不用传。") + '</div>' +
       '<label style="display:flex;align-items:flex-start;gap:8px;font-size:11.5px;color:#b7cbc0;margin-bottom:12px;cursor:pointer"><input type="checkbox" id="pet-up-agree" style="margin-top:2px;accent-color:#34e39b"><span data-pt="我确认照片是我本人拥有 / 有权上传，且照片里只有这只宠物、不含不当内容。">' + PlayerText.t("我确认照片是我本人拥有 / 有权上传，且照片里只有这只宠物、不含不当内容。") + '</span></label>' +
-      '<div style="display:flex;align-items:center;gap:10px">' +
+      '</div><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
       '<button id="pet-up-submit" disabled style="height:36px;padding:0 20px;border-radius:9px;border:0;background:#34e39b;color:#04150e;font-size:13px;font-weight:700;cursor:pointer" data-pt="提交审核">' + PlayerText.t("提交审核") + '</button>' +
       '<button id="pet-up-cancel" style="height:36px;padding:0 14px;border-radius:9px;border:1px solid rgba(255,255,255,.08);background:transparent;color:#9fb5aa;font-size:12px;cursor:pointer" data-pt="取消">' + PlayerText.t("取消") + '</button>' +
-      '<div style="font-size:10.5px;color:#5f776c;margin-left:auto;text-align:right">' + PlayerText.labelHtml("审核通过后立刻以照片态出现在世界；") + '<br>' + PlayerText.labelHtml("模型建好后变成 3D 模型。") + '</div></div>' +
+      '<div id="pet-up-upgrade" style="font-size:10.5px;color:#8aa79a;margin-left:auto;text-align:right">' + PlayerText.labelHtml("审核通过后立刻以照片态出现在世界；") + '<br>' + PlayerText.labelHtml("模型建好后变成 3D 模型。") + '</div></div>' +
       '<div id="pet-up-hint" style="font-size:11px;color:#ffb454;margin-top:8px;min-height:16px"></div>' +
       '<div id="pet-up-progress" style="display:none;margin-top:12px"><div style="height:6px;border-radius:99px;background:#16241e;overflow:hidden"><i id="pet-up-fill" style="display:block;height:100%;width:0;background:linear-gradient(90deg,#2bc984,#7df0bc)"></i></div><div id="pet-up-txt" style="font-size:10.5px;color:#8aa79a;margin-top:5px" data-pt="准备上传…">' + PlayerText.t("准备上传…") + '</div></div>' +
       '</div>';
@@ -299,6 +308,9 @@
     document.getElementById('pet-up-cancel').onclick = closeUpload;
     document.getElementById('pet-up-submit').onclick = submitUpload;
     document.getElementById('pet-up-name').addEventListener('input', validate);
+    document.getElementById('pet-up-auto').onchange = function () {
+      document.getElementById('pet-up-appearance').disabled = this.checked;
+    };
     document.getElementById('pet-up-agree').addEventListener('change', validate);
   }
 
@@ -369,41 +381,52 @@
     var n = Object.keys(uploadFiles).length;
     var missing = [];
     if (!name || !name.value.trim()) missing.push(PlayerText.t("宠物名字"));
-    if (!hasFront) missing.push(PlayerText.t("正图（必填）"));
-    if (n < 2) missing.push(PlayerText.t("至少再传") + ' ' + (2 - n) + ' ' + PlayerText.t("张照片（共 2 张起）"));
-    if (!agree || !agree.checked) missing.push(PlayerText.t("授权确认"));
+    if (!editingId) {
+      if (!hasFront) missing.push(PlayerText.t("正图（必填）"));
+      if (n < 2) missing.push(PlayerText.t("至少再传") + ' ' + (2 - n) + ' ' + PlayerText.t("张照片（共 2 张起）"));
+      if (!agree || !agree.checked) missing.push(PlayerText.t("授权确认"));
+    }
     var ready = missing.length === 0;
-    submit.disabled = !ready;
+    submit.disabled = submitting || !ready;
     if (hint) hint.textContent = ready ? '' : PlayerText.t("还不能提交：还差") + ' ' + missing.join(PlayerText.locale() === 'en-US' ? ', ' : '、');
   }
 
-  function resetUpload() {
+  function openUpload(petId, pet) {
+    if (submitting) return;
+    if (!document.getElementById('pet-upload-overlay')) buildUploadOverlay();
     uploadFiles = {};
-    resubmitId = null;
-    document.getElementById('pet-up-name').value = '';
-    document.getElementById('pet-up-msg').value = '';
+    resubmitId = petId || null;
+    editingId = !resubmitId && pet ? pet.id : null;
+    document.getElementById('pet-up-name').value = pet?.name || '';
+    document.getElementById('pet-up-msg').value = pet?.message || '';
+    document.getElementById('pet-up-owner').value = pet?.owner_alias || '';
+    document.getElementById('pet-up-appearance').value = resubmitId ? '' : pet?.appearance || '';
+    document.getElementById('pet-up-appearance').disabled = false;
+    document.getElementById('pet-up-auto').checked = false;
+    document.getElementById('pet-up-auto-row').hidden = !canDescribe;
+    for (const field of ['upload-fields', 'review', 'upgrade']) {
+      document.getElementById('pet-up-' + field).hidden = !!editingId;
+    }
     document.getElementById('pet-up-agree').checked = false;
     document.getElementById('pet-up-progress').style.display = 'none';
     document.getElementById('pet-up-fill').style.width = '0';
-    buildSlots();
-    validate();
-  }
-
-  function openUpload(petId) {
-    if (!document.getElementById('pet-upload-overlay')) buildUploadOverlay();
-    resetUpload();
-    resubmitId = petId || null;
+    if (!editingId) buildSlots();
     const sounds = document.getElementById('pet-up-sound');
     sounds.hidden = !!resubmitId;
-    if (!resubmitId) window.PetAudio?.mount(sounds, 'auto');
-    if (resubmitId) {
-      var h = document.querySelector('#pet-upload-overlay h3');
-      if (h) PlayerText.bind(h, '重新上传照片');
-    } else {
-      var h2 = document.querySelector('#pet-upload-overlay h3');
-      if (h2) PlayerText.bind(h2, '上传宠物');
+    if (!resubmitId && !editingId) window.PetAudio?.mount(sounds, 'auto');
+    const overlay = document.getElementById('pet-upload-overlay');
+    PlayerText.bind(overlay.querySelector('h3'), editingId ? '编辑资料' : resubmitId ? '重新上传照片' : '上传宠物');
+    PlayerText.bind(document.getElementById('pet-up-submit'), editingId ? '保存资料' : '提交审核');
+    validate();
+    overlay.style.display = 'flex';
+    overlay.scrollTop = 0;
+    // 世界中的入口也可直接打开表单，之前未必访问过个人中心。
+    if (!canDescribe && token()) {
+      api('/api/pets/mine').then(data => {
+        canDescribe = !!data.can_auto_describe;
+        document.getElementById('pet-up-auto-row').hidden = !canDescribe;
+      }).catch(() => {});
     }
-    document.getElementById('pet-upload-overlay').style.display = 'flex';
   }
 
   function closeUpload() {
@@ -412,16 +435,48 @@
     if (o) o.style.display = 'none';
   }
 
-  function submitUpload() {
+  function finishSubmission(data, auto) {
+    submitting = false;
+    if (!data?.success) {
+      validate();
+      document.getElementById('pet-up-progress').style.display = 'none';
+      toast(PlayerText.message(data?.error, data?.code) || PlayerText.t('上传失败，请检查网络'));
+      return;
+    }
+    closeUpload();
+    let note = editingId ? PlayerText.t('资料已保存') :
+      resubmitId ? PlayerText.t('已重新提交审核') : PlayerText.t('已提交审核，等待后台通过～');
+    if (auto) note += ' ' + (data.auto_describe_status === 'generated' ?
+      PlayerText.t('已生成外貌描述') : PlayerText.t('未能生成外貌描述，可稍后编辑。'));
+    toast(note);
+    loadList();
+    window.WorldPets?.refresh?.();
+  }
+
+  async function submitUpload() {
     var submit = document.getElementById('pet-up-submit');
     if (submit.disabled) return;
     var name = document.getElementById('pet-up-name').value.trim();
     var msg = document.getElementById('pet-up-msg').value.trim();
-    submit.disabled = true;
+    const auto = canDescribe && document.getElementById('pet-up-auto').checked;
+    const profile = {
+      name, message: msg,
+      owner_alias: document.getElementById('pet-up-owner').value.trim(),
+      appearance: auto ? '' : document.getElementById('pet-up-appearance').value.trim(),
+      auto_describe: auto
+    };
+    submit.disabled = submitting = true;
+    if (editingId) {
+      document.getElementById('pet-up-hint').textContent = auto ? PlayerText.t('正在识别外貌…') : PlayerText.t('保存中…');
+      const data = await api('/api/pets/' + editingId, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(profile)
+      }).catch(() => null);
+      finishSubmission(data, auto);
+      return;
+    }
 
     var fd = new FormData();
-    fd.append('name', name);
-    fd.append('message', msg);
+    for (const [field, value] of Object.entries(profile)) fd.append(field, value);
     if (!resubmitId) fd.append('sound_profile', document.querySelector('#pet-up-sound select')?.value || 'auto');
     fd.append('agree', '1');
     for (var slot in uploadFiles) fd.append('slot_' + slot, uploadFiles[slot]);
@@ -439,22 +494,16 @@
       if (e.lengthComputable) {
         var p = Math.round(e.loaded / e.total * 100);
         fill.style.width = p + '%';
-        txt.textContent = p < 100 ? (PlayerText.t("正在上传照片") + ' ' + p + '%…') : PlayerText.t("上传完成，提交审核…");
+        txt.textContent = p < 100 ? (PlayerText.t("正在上传照片") + ' ' + p + '%…') :
+          auto ? PlayerText.t('正在识别外貌…') : PlayerText.t("上传完成，提交审核…");
       }
     };
     xhr.onload = function () {
       var data = {};
       try { data = JSON.parse(xhr.responseText); } catch (_) {}
-      if (xhr.status >= 200 && xhr.status < 300 && data.success) {
-        closeUpload();
-        toast(resubmitId ? PlayerText.t("已重新提交审核") : PlayerText.t("已提交审核，等待后台通过～"));
-        loadList();
-      } else {
-        submit.disabled = false;
-        toast(PlayerText.t("失败：") + (PlayerText.message(data.error, data.code) || ('HTTP ' + xhr.status)));
-      }
+      finishSubmission(data, auto);
     };
-    xhr.onerror = function () { submit.disabled = false; toast(PlayerText.t("上传失败，请检查网络")); };
+    xhr.onerror = function () { finishSubmission(null, auto); };
     xhr.send(fd);
   }
 

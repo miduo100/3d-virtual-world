@@ -10,6 +10,9 @@
 (function() {
   'use strict';
 
+  const esc = value => String(value ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/'/g, '&#39;');
+
   const ANIM_KEY_LABELS = {
     idle: '🧍 待机',
     walk: '🚶 走路',
@@ -96,7 +99,7 @@
     // 渲染到标准页面容器
     const container = document.getElementById('anim-library-content');
     if (container) {
-      renderPage(container);
+      return renderPage(container);
     } else {
       console.error('未找到动作库内容容器 #anim-library-content');
     }
@@ -143,8 +146,8 @@
       </div>
     `;
 
-    // 加载动作列表
-    fetchAnimLibraryList('mixamo');
+    // 切换语言时保留当前平台。
+    return filterByPlatform(currentPlatformFilter, container.querySelector('[data-platform="' + currentPlatformFilter + '"]'));
   }
 
   /**
@@ -162,7 +165,7 @@
     btn.classList.add('btn-active');
     
     // 加载该平台的动作
-    fetchAnimLibraryList(platform === 'all' ? null : platform);
+    return fetchAnimLibraryList(platform === 'all' ? null : platform);
   }
 
   /**
@@ -186,8 +189,9 @@
       }
       
       const data = await response.json();
-      renderAnimLibraryList(data.animations || []);
+      if ((platform || 'all') === currentPlatformFilter) renderAnimLibraryList(data.animations || []);
     } catch (error) {
+      if ((platform || 'all') !== currentPlatformFilter) return;
       console.error('加载动作库失败:', error);
       const container = document.getElementById('anim-library-list');
       if (container) {
@@ -220,21 +224,12 @@
       return;
     }
 
-    // 按 anim_key 分组
-    const grouped = {};
-    animations.forEach(anim => {
-      if (!grouped[anim.anim_key]) {
-        grouped[anim.anim_key] = [];
-      }
-      grouped[anim.anim_key].push(anim);
-    });
-
     // 按平台分组显示
-    const byPlatform = {};
+    const byPlatform = Object.create(null);
     animations.forEach(anim => {
       const p = anim.platform || 'other';
       if (!byPlatform[p]) {
-        byPlatform[p] = {};
+        byPlatform[p] = Object.create(null);
       }
       if (!byPlatform[p][anim.anim_key]) {
         byPlatform[p][anim.anim_key] = [];
@@ -255,33 +250,36 @@
       html += `
         <div style="border: 1px solid var(--border); border-radius: 8px; overflow: hidden;">
           <div style="padding: 10px 14px; background: rgba(0,255,0,0.05); border-bottom: 1px solid var(--border); font-weight: 700; font-size: 12px; color: var(--green);">
-            ${platformNames[platform] || platform} (${_alTp('adminAnimLib.animCount', { count: Object.keys(group).length })})
+            ${esc(platformNames[platform] || platform)} (${_alTp('adminAnimLib.animCount', { count: Object.keys(group).length })})
           </div>
           <div style="padding: 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px;">
       `;
       
       Object.entries(group).forEach(([key, anims]) => {
         const anim = anims[0]; // 显示第一个
+        const title = PlayerText.content('action', anim.name || anim.label) || animLabel(key);
+        const label = PlayerText.content('action', anim.label);
+        const description = PlayerText.content('action', anim.description);
+        const details = [label && label !== title ? label : '', description].filter(Boolean).join(' · ');
         
         // 判断是否有音效
         const hasSound = anim.sound_url;
         const soundStatus = hasSound 
-          ? `<span style="color: var(--green);" title="${anim.sound_name || _alT('adminAnimLib.soundConfigured')}">🔊</span>` 
+          ? `<span style="color: var(--green);" title="${esc(anim.sound_name || _alT('adminAnimLib.soundConfigured'))}">🔊</span>`
           : `<span style="color: #ffb400; font-size: 9px;">${_alT('adminAnimLib.noSound')}</span>`;
         
         html += `
           <div style="padding: 10px; background: rgba(0,0,0,0.2); border: 1px solid var(--border); border-radius: 6px; position: relative;">
-            <div style="font-size: 10px; color: var(--muted); margin-bottom: 4px;">${key}</div>
-            <div style="font-size: 12px; font-weight: 600; color: var(--text); margin-bottom: 4px;">
-              ${anim.name || animLabel(key)}
-            </div>
+            <div style="font-size: 10px; color: var(--muted); margin-bottom: 12px;">${esc(key)}</div>
+            <div style="font-size: 12px; font-weight: 600; color: var(--text); margin-bottom: 4px; overflow-wrap:anywhere;">${esc(title)}</div>
+            ${details ? `<div style="font-size:11px;color:var(--muted);margin-bottom:6px;overflow-wrap:anywhere;">${esc(details)}</div>` : ''}
             <div style="font-size: 10px; color: var(--muted); display: flex; align-items: center; gap: 6px;">
               <span>${_alTp('adminAnimLib.versionCount', { count: anims.length })}</span>
               ${soundStatus}
             </div>
             <div style="position: absolute; top: 8px; right: 8px; display: flex; gap: 4px;">
               <button class="btn btn-sm" style="padding: 2px 6px; font-size: 9px;" onclick="AnimLibMenu.showEditModal('${anim.id}')">${_alT('adminAnimLib.edit')}</button>
-              <button class="btn btn-sm" style="padding: 2px 6px; font-size: 9px; background: rgba(255,60,60,0.15); color: #ff6b6b;" onclick="AnimLibMenu.deleteAnim('${anim.id}', '${(anim.name || key).replace(/'/g, "\\'")}')">${_alT('adminAnimLib.delete')}</button>
+              <button class="btn btn-sm" style="padding: 2px 6px; font-size: 9px; background: rgba(255,60,60,0.15); color: #ff6b6b;" data-name="${esc(title)}" onclick="AnimLibMenu.deleteAnim('${anim.id}', this.dataset.name)">${_alT('adminAnimLib.delete')}</button>
             </div>
           </div>
         `;
@@ -429,7 +427,7 @@
       const data = await response.json();
 
       if (data.success) {
-        showStatus('✅ ' + (data.message || _alT('adminAnimLib.uploadSuccess')), 'success');
+        showStatus('✅ ' + _alT('adminAnimLib.uploadSuccess'), 'success');
         
         // 延迟关闭并刷新
         setTimeout(() => {
@@ -556,7 +554,7 @@
             
             <div class="form-group">
               <label style="font-size: 11px; color: var(--muted); margin-bottom: 6px; display: block;">${_alT('adminAnimLib.animName')}</label>
-              <input type="text" id="anim-edit-name" value="${anim.name || ''}" placeholder="${_alT('adminAnimLib.animNamePlaceholder')}" 
+              <input type="text" id="anim-edit-name" value="${esc(anim.name)}" placeholder="${_alT('adminAnimLib.animNamePlaceholder')}"
                      style="width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text);">
             </div>
             
@@ -598,8 +596,8 @@
                       <span style="font-size: 16px;">🔊</span>
                       <div>
                         <div style="font-size: 11px; color: var(--green); font-weight: 600;">${_alT('adminAnimLib.soundConfigured')}</div>
-                        <div style="font-size: 10px; color: var(--muted); margin-top: 2px;" title="${anim.sound_name || anim.sound_url}">
-                          ${anim.sound_name || getFileNameFromUrl(anim.sound_url)}
+                        <div style="font-size: 10px; color: var(--muted); margin-top: 2px;" title="${esc(anim.sound_name || anim.sound_url)}">
+                          ${esc(anim.sound_name || getFileNameFromUrl(anim.sound_url))}
                         </div>
                       </div>
                     </div>

@@ -61,7 +61,8 @@ const MultiPlatformAnimLib = (() => {
         const def = ANIM_GROUPS_FLAT.find(a => a.key === key);
         if (!def) continue;
         // 顺序与服务端 attach-platform 相同，优先排序权重靠前的版本。
-        if (!groups.has(key)) groups.set(key, { def, url: animation.glb_url, versions: 0, sound: !!animation.sound_url });
+        if (!groups.has(key)) groups.set(key, { def, name: animation.name || animation.label,
+          url: animation.glb_url, versions: 0, sound: !!animation.sound_url });
         groups.get(key).versions++;
       }
       rows = [...groups.values()];

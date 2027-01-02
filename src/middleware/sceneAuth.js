@@ -17,11 +17,12 @@ const sceneStore = require('../services/sceneStore');
 const SCENE_TOKEN_TTL = '7d';
 
 /** 签发场景令牌 */
-function issueSceneToken({ userId, appId, guest = false }) {
+function issueSceneToken({ userId, appId, guest = false, fedSessionId, travelUntil, localProfile = false }) {
   return jwt.sign(
-    { scope: 'scene', appId, userId, guest: guest === true },
+    { scope: 'scene', appId, userId, guest: guest === true, fedSessionId, travelUntil,
+      localProfile: localProfile === true && !fedSessionId && !travelUntil && !guest },
     process.env.JWT_SECRET,
-    { expiresIn: SCENE_TOKEN_TTL }
+    { expiresIn: travelUntil ? travelUntil - Math.floor(Date.now() / 1000) : SCENE_TOKEN_TTL }
   );
 }
 
@@ -53,7 +54,17 @@ async function authenticateSceneToken(req, res, next) {
       return res.status(403).json({ success: false, code: 'SCENE_DISABLED', error: '场景已停用' });
     }
     req.sceneApp = scene;
-    req.sceneUser = { id: String(decoded.userId), guest: decoded.guest === true };
+    req.sceneUser = {
+      id: String(decoded.userId), scope: 'scene', guest: decoded.guest === true, travelUntil: decoded.travelUntil,
+      fedSessionId: decoded.fedSessionId, localProfile: decoded.localProfile === true
+    };
+    if (decoded.fedSessionId && /\/(?:teleport\/prepare|inventory|rewards\/[^/]+\/claim)\/?$/i.test(req.path)) {
+      try {
+        req.sceneUser.fedHome = await require('../services/federatedHome').loadSession(req, decoded.fedSessionId, decoded.userId, decoded.travelUntil);
+      } catch (e) {
+        return require('../services/federationTravel').safeError(res, e);
+      }
+    }
     return next();
   } catch (e) {
     console.error('[sceneAuth] 场景令牌校验失败:', e.message);

@@ -63,6 +63,7 @@ const AGENT_PUSH_TIER_LABELS = {
 const TIER_ACTION_RATES = {
   [AGENT_TIER_GUEST]: {
     observe: [1, 2000],
+    pet_detail: [1, 2000],
     say: [1, 5000],
     move: [1, 2000],
     walk_to: [1, 2000],

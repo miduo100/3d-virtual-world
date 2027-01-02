@@ -19,7 +19,7 @@ window.RoleEditor=(()=>{
   function refresh(){
     if(!active())return;
     const info=!creating && _tmplAnimData;
-    $('tmplModalTitle').textContent=info?info.name:tr('新建角色模板','New character template');
+    $('tmplModalTitle').textContent=info?PlayerText.content('character',info.name):tr('新建角色模板','New character template');
     $('rc-meta').textContent=info?[info.is_active?tr('已启用','Enabled'):tr('已停用','Disabled'), info.is_default?tr('默认模板','Default'):''].filter(Boolean).join(' · '):'';
     $('rc-info-title').textContent=creating?tr('基本信息','Basic info'):RoleView.name('info');
     $('rc-file-label').textContent=modelFile?tr('重新选择模型','Choose another file'):tr('上传 GLB 模型','Upload GLB model');
@@ -140,6 +140,11 @@ window.RoleEditor=(()=>{
       xhr.send(fd);
     });
   }
+  function showWeapons(value){
+    const list=_weaponsList.map(w=>[w.id,PlayerText.content('weapon',w.name)]);
+    if(value&&!list.some(([id])=>id===value))list.push([value,tr('当前武器（不可用）','Current weapon (unavailable)')]);
+    select($('tmpl-weapon-id'),[['',tr('无武器','No weapon')],...list],value||'');
+  }
   async function weapons(value){
     const el=$('tmpl-weapon-id'),seq=++weaponSeq, signal=session.signal;
     loadingWeapons=true;weaponReady=false;el.disabled=true;refresh();
@@ -147,9 +152,7 @@ window.RoleEditor=(()=>{
       const data=await request('/weapons','GET',null,signal);
       if(seq!==weaponSeq||signal.aborted)return;
       _weaponsList=data.weapons||[];
-      const list=_weaponsList.map(w=>[w.id,w.name]);
-      if(value&&!list.some(([id])=>id===value))list.push([value,tr('当前武器（不可用）','Current weapon (unavailable)')]);
-      select(el,[['',tr('无武器','No weapon')],...list],value||'');
+      showWeapons(value);
       weaponReady=true;el.disabled=false;RoleRig.refreshWeapon?.();
     }catch(e){
       if(!signal.aborted&&seq===weaponSeq)select(el,[['',tr('加载失败，请刷新','Load failed. Refresh to retry.')]]);
@@ -306,6 +309,7 @@ window.RoleEditor=(()=>{
   function translate(){
     if(!active())return;
     RoleView.translate();
+    if(weaponReady)showWeapons($('tmpl-weapon-id').value);
     if(!creating)go(tab);else refresh();
   }
   return {open,close,save,go,mark,refresh,translate};

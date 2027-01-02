@@ -872,7 +872,7 @@
     var html = '';
     (rwState.pools || []).forEach(function (p) {
       html += '<option value="' + esc(p.id) + '"' + (selectedId && String(selectedId) === String(p.id) ? ' selected' : '') + '>' +
-        esc(p.poolName) + ('（' + adminText("可用", "Available") + ' ') + (p.availableCodes || 0) + (' ' + adminText("/ 共", "/ total") + ' ') + (p.totalCodes || 0) + (' ' + adminText("张）", " codes）") + '</option>');
+        esc(window.i18n.content('rewardPool', p.poolName)) + ('（' + adminText("可用", "Available") + ' ') + (p.availableCodes || 0) + (' ' + adminText("/ 共", "/ total") + ' ') + (p.totalCodes || 0) + (' ' + adminText("张）", " codes）") + '</option>');
     });
     if (!html) html = ('<option value="">（' + adminText("还没有奖励池，请先到「经济 → 奖励管理」建池导码）", "Create a reward pool and import codes in Economy → Rewards first.）") + '</option>');
     sel.innerHTML = html;
@@ -888,8 +888,8 @@
     var rows = rwState.rules.map(function (r) {
       return '<tr>' +
         '<td><code>' + esc(r.ruleKey) + '</code></td>' +
-        '<td>' + esc(window.i18n?.content?.('reward', r.title) || r.title) + (r.desc ? '<div style="font-size:11px;color:var(--muted)">' + esc(r.desc) + '</div>' : '') + '</td>' +
-        '<td>' + esc(r.poolName) + ('<div style="font-size:11px;color:var(--muted)">' + adminText("可用", "Available") + ' ') + (r.availableCodes == null ? '-' : r.availableCodes) + (' ' + adminText("张", " codes") + '</div></td>') +
+        '<td>' + esc(window.i18n.content('reward', r.title)) + (r.desc ? '<div style="font-size:11px;color:var(--muted)">' + esc(window.i18n.content('reward', r.desc)) + '</div>' : '') + '</td>' +
+        '<td>' + esc(window.i18n.content('rewardPool', r.poolName)) + ('<div style="font-size:11px;color:var(--muted)">' + adminText("可用", "Available") + ' ') + (r.availableCodes == null ? '-' : r.availableCodes) + (' ' + adminText("张", " codes") + '</div></td>') +
         '<td>' + r.maxClaims + (' ' + adminText("次", " claims") + '</td>') +
         '<td>' + (r.totalCap == null ? adminText("不限", "Unlimited") : r.totalCap + (' ' + adminText("份", " rewards"))) + '</td>' +
         '<td>' + r.ttlHours + (' ' + adminText("小时", " h") + '</td>') +
@@ -1035,6 +1035,7 @@
       el('ga-rw-key').placeholder = adminText('或手动填，例如 clear-level-1', 'Or enter clear-level-1');
       el('ga-rw-cap').placeholder = adminText('不限', 'Unlimited');
       renderRewardRules();
+      renderPoolOptions(el('ga-rw-pool').value);
     }
   }
   window.addEventListener('genesis:locale', syncLocale);

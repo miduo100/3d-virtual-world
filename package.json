@@ -14,7 +14,7 @@
     "sync:samples": "node scripts/syncAgentSamples.js",
     "check:samples": "node scripts/syncAgentSamples.js --check",
     "check:i18n": "node scripts/check-bilingual.js",
-    "test:i18n": "npm run check:i18n && node --test scripts/test-world-language.js scripts/test-language-preferences.js scripts/test-portal-localization.js scripts/test-translation-panel.js scripts/test-translation-routes.js"
+    "test:i18n": "npm run check:i18n && node --test scripts/test-world-language.js scripts/test-language-preferences.js scripts/test-portal-localization.js scripts/test-translation-panel.js scripts/test-translation-routes.js scripts/test-mcp-translations.js scripts/test-library-localization.js scripts/test-pet-localization.js scripts/test-reward-localization.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1135.0",

@@ -138,7 +138,7 @@ const PortalManager = {
     try {
       listContainer.innerHTML = '<div style="text-align: center; padding: 10px; color: #888;">' + PortalLocale.t('加载中...', 'Loading…') + '</div>';
 
-      const portals = cached || await API.get('/portal');
+      const portals = cached || await this.publicPortals();
       this.portals = portals;
       
       const visiblePortals = portals.filter((p) => p.show_in_list !== false);
@@ -388,9 +388,18 @@ const PortalManager = {
   },
 
   /**
-   * 传送到传送门位置
+   * 查询公开的传送门配置，选择入口时不携带玩家身份。
    */
+  async publicPortals(portalId) {
+    const path = portalId == null ? '' : '/' + encodeURIComponent(String(portalId));
+    const response = await fetch('/api/portal' + path, { credentials: 'omit', redirect: 'error', cache: 'no-store' });
+    if (!response.ok) throw new Error(PortalLocale.t('传送门不可用', 'Portal unavailable.'));
+    return response.json();
+  },
+
   async teleportToPortal(portalId) {
+    if (this.teleporting) return;
+    this.teleporting = true;
     try {
       console.log('🌀 开始传送，传送门ID:', portalId);
       console.log('角色ID:', GAME_STATE.characterId);
@@ -407,21 +416,9 @@ const PortalManager = {
           PortalLocale.system(PortalLocale.t('无法获取玩家对象', 'Player unavailable.'));
           return;
         }
-        let portalInfo = null;
-        try {
-          portalInfo = await API.get('/portal/' + encodeURIComponent(String(portalId)));
-        } catch (e) {
-          console.warn('[Portal] 游客查询门类型失败:', e && e.message);
-        }
+        const portalInfo = await this.publicPortals(portalId);
         if (portalInfo && portalInfo.portal_type === 'remote') {
-          if (portalInfo.target_world_url) {
-            PortalLocale.system(`🌍 ${PortalLocale.t('正在进入：', 'Entering ')}${portalInfo.target_world_name || portalInfo.target_world_url}`);
-            window.location.href = portalInfo.target_world_url;
-          } else {
-            PortalLocale.system(PortalLocale.t('⚠️ 目标世界未配置', '⚠️ No destination world is set.'));
-          }
-          this.hide();
-          return;
+          return await this.teleportToRemotePortal(portalId, portalInfo);
         }
         if (portalInfo && portalInfo.portal_type === 'scene') {
           if (!portalInfo.target_scene_slug) {
@@ -465,12 +462,7 @@ const PortalManager = {
       //   - remote 跨服门：走联邦 token（/federation/teleport/generate）
       //   - scene 场景门：跳 /play/<slug>（target_position 恒为 NULL，/portal/use 必报「没有目标位置」）
       // （/portal/use 会写 portal_logs，再调 generate 会误判冷却；故这两类直接分流，不碰 /portal/use）
-      let portalInfo = null;
-      try {
-        portalInfo = await API.get('/portal/' + encodeURIComponent(String(portalId)));
-      } catch (e) {
-        console.warn('[Portal] 查询门类型失败，按本地门处理:', e && e.message);
-      }
+      const portalInfo = await this.publicPortals(portalId);
       if (portalInfo && portalInfo.portal_type === 'remote') {
         return await this.teleportToRemotePortal(portalId, portalInfo);
       }
@@ -516,10 +508,17 @@ const PortalManager = {
       }
     } catch (error) {
       console.error('❌ 传送失败，详细错误:', error);
-      const errorMsg = error.message || error.toString();
-      PortalLocale.system(`${PortalLocale.t('传送失败: ', 'Teleport failed: ')}${PortalLocale.error(errorMsg)}`);
-      alert(`${PortalLocale.t('传送失败: ', 'Teleport failed: ')}${PortalLocale.error(errorMsg)}`);
+      this.showTravelError(error);
+    } finally {
+      this.teleporting = false;
     }
+  },
+
+  showTravelError(error) {
+    const message = PortalLocale.error(FederationTravel.errorMessage(error));
+    const title = PortalLocale.t('传送失败', 'Teleport failed');
+    if (window.UI?.showNotification) UI.showNotification(title, PortalLocale.escape(message), 5000);
+    else PortalLocale.system(`${title} ${message}`);
   },
 
   /**
@@ -527,35 +526,36 @@ const PortalManager = {
    * 坐标 / 等级 / 冷却全部由服务端按 portalId 从库里取，前端不参与。
    */
   async teleportToRemotePortal(portalId, portalInfo) {
-    const targetName = portalInfo.target_world_name || portalInfo.target_world_url || PortalLocale.t('远程世界', 'Remote world');
-    PortalLocale.system(`${PortalLocale.t('正在传送到 ', 'Teleporting to ')}${targetName}…`);
-    let fed = null;
-    try {
-      fed = await API.post('/federation/teleport/generate', {
-        portalId,
-        context: (window.FederationPayload && typeof window.FederationPayload.buildContext === 'function')
-          ? window.FederationPayload.buildContext(null)
-          : undefined
-      });
-    } catch (err) {
-      const msg = err && err.message ? err.message : PortalLocale.t('无法生成传送凭证', 'Unable to create a teleport pass.');
-      PortalLocale.system(`⚠️ ${PortalLocale.error(msg)}`);
-      alert(`⚠️ ${PortalLocale.error(msg)}`);
-      return;
+    if (GAME_STATE.isGuest) {
+      if (!GAME_STATE.allowGuestTeleport) return;
+      await FederationTravel.visit(portalInfo.target_world_url, portalInfo.target_world_id);
+      this.hide();
+    } else if (await FederationTravel.travel({ portalId }, null, portalInfo.target_world_url)) {
+      this.hide();
     }
-    if (!fed || !fed.success || !fed.teleportToken || !fed.targetUrl) {
-      PortalLocale.system(PortalLocale.t('⚠️ 传送凭证生成失败，请稍后再试', '⚠️ Unable to create a teleport pass. Try again later.'));
-      return;
-    }
+  },
+
+  // 点击展位和走进展位使用同一个目标。走近时玩家已点过“开始传送”。
+  async teleportToAdWorld(meta, ask = true) {
+    if (this.teleporting) return;
+    this.teleporting = true;
     try {
-      const u = new URL(fed.targetUrl);
-      u.searchParams.set('teleport', 'true');
-      u.searchParams.set('token', fed.teleportToken);
-      PortalLocale.system(`🌍 ${PortalLocale.t('正在进入：', 'Entering ')}${fed.targetWorldName || targetName}`);
-      window.location.href = u.toString();
-    } catch (e) {
-      console.error('[Portal] 目标地址非法:', fed.targetUrl, e);
-      PortalLocale.system(`⚠️ ${PortalLocale.t('目标世界地址无效：', 'Invalid world address: ')}${fed.targetUrl}`);
+      const { target_world_url: url, target_world_id: id, target_world_name: name } = meta;
+      const destination = name || url || id;
+      if (!url && !id) throw new Error(PortalLocale.t('目标世界未配置', 'No destination world is set.'));
+      if (GAME_STATE.isGuest || !localStorage.getItem('token')) {
+        if (!GAME_STATE.allowGuestTeleport) throw new Error(PortalLocale.t('请先登录后再传送。', 'Sign in to use portals.'));
+        if (ask && !confirm(PortalLocale.t('以游客身份前往 ', 'Visit as a guest? ') + destination)) return;
+        await FederationTravel.visit(url, id);
+      } else {
+        const label = ask ? PortalLocale.t(`确定前往“${destination}”吗？`, `Travel to “${destination}”?`) : null;
+        const target = url ? { targetWorldUrl: url } : { targetWorldId: id };
+        await FederationTravel.travel(target, null, url, label);
+      }
+    } catch (error) {
+      this.showTravelError(error);
+    } finally {
+      this.teleporting = false;
     }
   },
 

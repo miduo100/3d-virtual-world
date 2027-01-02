@@ -72,6 +72,8 @@ async function claimCode(o) {
         [String(p.forUserId), row.id]
       );
       invId = inv.rows.length ? inv.rows[0].id : null;
+      if (p.transfer) await require('../../services/rewardTransfer').stage(
+        client, p.transfer, String(p.forUserId), invId, upd.rows[0]);
     }
     if (own) await client.query('COMMIT');
     return { ok: true, code: upd.rows[0], inventoryId: invId, reserved: !p.forUserId };
@@ -95,7 +97,7 @@ async function grantToActor(o) {
   const count = Math.max(1, Math.floor(Number(p.count) || 1));
 
   // 幂等闸：world_reward_grants 唯一键（两类 actor 都走同一张登记表）
-  const res = await query(
+  const register = run => run(
     `INSERT INTO world_reward_grants
        (world_id, actor_type, actor_id, interaction_id, interaction_key, region_key, code_id, code, count)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
@@ -105,6 +107,36 @@ async function grantToActor(o) {
       p.interactionId || null, String(p.interactionKey), p.regionKey || null,
       p.codeId || null, p.code || null, count]
   );
+  if (p.transfer && p.actorType === 'human' && (p.codeId || p.poolKey)) {
+    // 访客的发奖登记、领码、当地留存、家园待发必须一起提交或一起回滚。
+    const client = await pool.connect();
+    let result;
+    try {
+      await client.query('BEGIN');
+      const grant = await register(client.query.bind(client));
+      if (!grant.rowCount) {
+        await client.query('ROLLBACK');
+        return { ok: true, granted: false, deduped: true, row: null, notice: '该交互点已领取' };
+      }
+      const picked = await claimCode({ client, codeId: p.codeId, poolKey: p.poolKey,
+        forUserId: p.actorId, writeInventory: true, transfer: p.transfer });
+      if (!picked.ok || !picked.inventoryId) {
+        await client.query('ROLLBACK');
+        return picked.ok ? bad('POOL_EMPTY', '奖励暂时缺货，请稍后再试') : picked;
+      }
+      await client.query('COMMIT');
+      result = { ok: true, granted: true, deduped: false, row: grant.rows[0],
+        code: picked.code.code, inventoryId: picked.inventoryId };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+    const receipt = await require('../../services/rewardTransfer').send(p.transfer);
+    return { ...result, ...receipt, notice: receipt.sentHome ? '已发到家园和本地背包' : '已存本地，等待发往家园' };
+  }
+  const res = await register(query);
   if (!res.rows || !res.rows.length) {
     return { ok: true, granted: false, deduped: true, row: null, notice: '该Actor 对此交互点已领过，不重复发（幂等）' };
   }
@@ -160,11 +192,13 @@ async function grantTaskReward(o) {
   });
 }
 
-// 本地领取和跨世界预留复用同一事务。只有实际认领到兑换码后才能消耗掉落。
+// 远程发放也须绑定本地拾取人，否则 claimed_by=NULL 会被凭码兑换当作可领取的 Agent 预留券。
 async function pickDrop(dropId, userId, opts) {
   if (!dropId || !userId) return bad('PARAMS_REQUIRED', 'dropId 与 userId 必填');
-  const writeInventory = !!opts?.writeInventory;
-  const forUserId = writeInventory ? String(userId) : null;
+  const home = opts?.home;
+  // 发放地持有原券，家园的待发任务与本地入包同事务提交。
+  const writeInventory = true;
+  const forUserId = String(userId);
   const client = await pool.connect();
   let committed = false;
   try {
@@ -196,6 +230,7 @@ async function pickDrop(dropId, userId, opts) {
     if (!claimed.code?.code || (writeInventory && !claimed.inventoryId)) {
       return bad('CODE_UNAVAILABLE', '奖励码暂不可用');
     }
+    if (home) await require('../../services/homeDelivery').enqueue(client, drop, forUserId, home, claimed.code);
     const { reward_name, reward_desc, code, platform_url } = claimed.code;
     await client.query('COMMIT');
     committed = true;
